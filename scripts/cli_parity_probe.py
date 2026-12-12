@@ -26,8 +26,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append(request)
         command = self.server.commands.pop(0)
+        message = {'role': 'assistant', 'content': f'```mswea_bash_command\n{command}\n```'}
+        if request.get('tools'):
+            message = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'call_' + str(len(self.server.requests)), 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': command})}}]}
         body = json.dumps({
-            'choices': [{'message': {'role': 'assistant', 'content': f'```mswea_bash_command\n{command}\n```'}, 'finish_reason': 'stop'}],
+            'choices': [{'message': message, 'finish_reason': 'stop'}],
             'usage': {'cost': getattr(self.server, 'cost', 0.1), 'prompt_tokens': 10, 'completion_tokens': 10},
         }).encode()
         self.send_response(200)
@@ -144,7 +147,8 @@ def run_probes(binary):
                 if implementation == 'bashcrab':
                     assert not child_group_alive, 'interrupted command group survived'
                     assert not any('partial-output' in str(m.get('content', '')) and m.get('role') == 'user' for m in data['messages'])
-                    assert any(m.get('extra', {}).get('exception_info') == 'action was not executed' and m['extra'].get('returncode') == -1 for m in data['messages'])
+                assert not any(m.get('extra', {}).get('exception_info') == 'action was not executed' for m in data['messages']), data['messages']
+                assert len(data['messages']) == 8, data['messages']
                 results[implementation] = {'interrupt_seconds': round(elapsed, 3), 'exit': child.returncode, 'api_calls': 3, 'command_group_alive_after_interrupt': child_group_alive}
                 server.cost = 3.0
                 server.commands = ['echo limit-probe', 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done']

@@ -5,7 +5,7 @@ validates it, adds fields, and overrides `model_dump`. Rust callers can select a
 `Arc<dyn ConfigProvider<C>>` at runtime for the same operations. This executes
 Rust implementations; it does not load Python classes.
 
-```rust
+```no_run
 use std::sync::Arc;
 use bashcrab::{AgentConfig, ConfigProvider, DefaultAgent};
 use bashcrab::config::AppConfig;
@@ -32,10 +32,12 @@ impl ConfigProvider<AgentConfig> for ProjectConfig {
         value
     }
 }
-// Given model, environment and UI implementations:
-// let provider = Arc::new(ProjectConfig { project: "demo".into() });
-// let agent = DefaultAgent::with_config_provider(
-//     model, environment, provider, json!({"budget": 5.0}), ui)?;
+# fn build(model: Arc<dyn bashcrab::model::Model>, environment: Arc<dyn bashcrab::env::Environment>, ui: Box<dyn bashcrab::agent::UiSink>) -> Result<()> {
+let provider = Arc::new(ProjectConfig { project: "demo".into() });
+let agent = DefaultAgent::with_config_provider(
+    model, environment, provider, json!({"budget": 5.0}), ui)?;
+# Ok(())
+# }
 ```
 
 `configure` and `validate` run before constructing the agent. `serialize` receives

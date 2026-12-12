@@ -68,7 +68,7 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D210** `agent_class` short names + mini import paths (`resolve_agent_class`)
 - **D254 / D265 / D278** LitellmModel construction; default litellm; `model_kwargs.api_base` / `custom_llm_provider` as routing (not body)
 - **D393 / D420 / D465** responses finish_reason mapping; global call-limit predicate; format_error templates expose `actions`
-- **D059** `execute_actions` try/finally always adds observation messages (partial outputs preserved)
+- **D059** `execute_actions` finally retains completed outputs; tool-call formatters pad unexecuted actions, text formatters omit them
 - **D072** `Switched to {mode} mode.` on slash mode change
 - **D075** bare `bashcrab-extra config` prints help (`no_args_is_help`)
 - **D122** inspector loads list or `{messages:…}` traj
@@ -98,7 +98,7 @@ Oracle / code-path checks for previously Unverified IDs (docs inventory text not
 
 | ID | Check |
 |----|--------|
-| D059 | observation placeholders for unexecuted actions (`docs_owned_parity`) |
+| D059 | tool-call placeholders / text omission for unexecuted actions (`docs_owned_parity`, `cli_review_probe.py`) |
 | D072 | `Switched to yolo/human mode.` (`docs_owned_parity`) |
 | D075 | bare `config` help (`docs_owned_parity`) |
 | D122 / D123 | list/dict traj load + `Error loading …` (`docs_owned_parity`) |

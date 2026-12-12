@@ -353,7 +353,7 @@ impl bashcrab::Environment for InterruptedEnvironment {
 }
 
 #[tokio::test]
-async fn d059_completed_sibling_observations_survive_interruption() {
+async fn d059_text_completed_siblings_survive_without_unexecuted_observations() {
     let mut ui = ScriptUi::new(InteractiveMode::Yolo);
     ui.comments.push_back("continue".into());
     let mut a = agent(
@@ -376,11 +376,8 @@ async fn d059_completed_sibling_observations_survive_interruption() {
         .position(|m| m.extra.interrupt_type.as_deref() == Some("UserInterruption"))
         .unwrap();
     assert!(retained < interrupted);
-    let placeholders: Vec<_> = a.messages[retained + 1..interrupted].iter().collect();
-    assert_eq!(placeholders.len(), 2);
-    assert!(placeholders
-        .iter()
-        .all(|m| m.extra.returncode == Some(-1) && m.extra.raw_output.as_deref() == Some("")));
+    assert_eq!(interrupted, retained + 1);
+    assert!(!a.messages.iter().any(|m| m.extra.returncode == Some(-1)));
 }
 
 #[tokio::test]
@@ -406,6 +403,7 @@ fn review_help_defaults_advanced_group_and_hidden_extensions() {
     assert!(text.contains("[default:"));
     assert!(text.contains("last_mini_run.traj.json"));
     assert!(text.contains("Set to 0 to disable."));
+    assert!(text.contains("prompting."));
     for flag in [
         "--no-tui",
         "--base-url",
@@ -421,7 +419,15 @@ fn review_help_defaults_advanced_group_and_hidden_extensions() {
 fn review_environment_error_prints_config_specs_before_value_error() {
     let dir = tempfile::tempdir().unwrap();
     let run = cli("bashcrab", dir.path())
-        .args(["--environment-class", "not-real", "-t", "test"])
+        .env("OPENROUTER_API_KEY", "synthetic")
+        .args([
+            "--environment-class",
+            "not-real",
+            "-t",
+            "test",
+            "-m",
+            "test/mock",
+        ])
         .output()
         .unwrap();
     assert_eq!(run.status.code(), Some(1));
@@ -436,4 +442,20 @@ fn review_environment_error_prints_config_specs_before_value_error() {
         "{stderr}"
     );
     assert!(!stderr.contains("config error:"));
+}
+
+#[test]
+fn review_missing_model_error_precedes_environment_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = cli("bashcrab", dir.path())
+        .env_remove("BASHCRAB_MODEL")
+        .env_remove("MSWEA_MODEL_NAME")
+        .env_remove("MSWEA_MODEL")
+        .args(["--environment-class", "not-real", "-t", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(stderr.contains("model"), "{stderr}");
+    assert!(!stderr.contains("Unknown environment"), "{stderr}");
 }

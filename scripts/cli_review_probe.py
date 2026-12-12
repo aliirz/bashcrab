@@ -84,11 +84,11 @@ def run():
         output = root / 'trajectory.json'
         marker = root / 'running'
         finish = 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'
-        def launch(commands, *, plain=False, cost=0, confirm_exit=False, yolo=True):
+        def launch(commands, *, plain=False, cost=0, confirm_exit=False, yolo=True, model_class="openrouter_textbased"):
             server.commands = list(commands)
             server.cost = .1
             config.write_text(json.dumps({'agent': {'system_template':'test', 'instance_template':'{{task}}', 'cost_limit':cost, 'confirm_exit':confirm_exit},
-                'model': {'model_class':'openrouter_textbased', 'model_name':'test/mock', 'base_url':f'http://127.0.0.1:{server.server_port}'}}))
+                'model': {'model_class':model_class, 'model_name':'test/mock', 'base_url':f'http://127.0.0.1:{server.server_port}'}}))
             args = [binary, '-c', str(config), '-t', 'test', '-o', str(output)]
             if yolo: args += ['-y']
             if plain: args += ['--no-tui']
@@ -180,19 +180,30 @@ def run():
                 assert original not in json.dumps(data['messages'])
                 assert any('edited-command' in m.get('extra', {}).get('raw_output', '') for m in data['messages'])
             finally: child.close()
-            # Interrupted running command produces placeholders, but killpg stays.
-            child = launch([f'echo partial-output; touch {marker}; sleep 20', finish])
-            try:
-                deadline = time.monotonic() + 15
-                while not marker.exists():
-                    assert time.monotonic() < deadline
-                    time.sleep(.02)
-                child.send(b'\x03'); child.wait('Interrupted. Type a comment/command'); child.send(b'continue\n')
-                child.done()
-                data = json.loads(output.read_text())
-                assert any(m.get('extra', {}).get('exception_info') == 'action was not executed' and m['extra']['returncode'] == -1 and m['extra'].get('raw_output', '') == '' for m in data['messages'])
-                assert not any('partial-output' in str(m.get('content')) for m in data['messages'] if m['role'] == 'user')
-            finally: child.close()
+            # Text models omit interrupted/submit observations; tool calls pad both.
+            for model_class in ('litellm_textbased', 'openrouter_textbased', 'openrouter'):
+                for plain in (False, True):
+                    marker.unlink(missing_ok=True)
+                    child = launch([f'echo partial-output; touch {marker}; sleep 20', finish], plain=plain, model_class=model_class)
+                    try:
+                        deadline = time.monotonic() + 15
+                        while not marker.exists():
+                            assert time.monotonic() < deadline
+                            time.sleep(.02)
+                        child.send(b'\x03'); child.wait('Interrupted. Type a comment/command'); child.send(b'continue\n')
+                        child.done()
+                        data = json.loads(output.read_text())
+                        observations = [m for m in data['messages'] if m.get('extra', {}).get('exception_info') == 'action was not executed']
+                        if model_class == 'openrouter':
+                            assert len(data['messages']) == 8, data['messages']
+                            assert len(observations) == 2, data['messages']
+                            assert all(m['extra']['returncode'] == -1 and m['extra'].get('raw_output', '') == '' for m in observations)
+                        else:
+                            assert len(data['messages']) == 6, data['messages']
+                            assert not observations, data['messages']
+                        assert not any('partial-output' in str(m.get('content')) for m in data['messages'] if m['role'] in ('user', 'tool'))
+                        results.append(f'interrupted/submit observations {model_class} plain={plain}')
+                    finally: child.close()
             for value, expected in [(b'x\n', "invalid literal for int() with base 10: 'x'"), (b'0\nx\n', "could not convert string to float: 'x'")]:
                 child = launch(['echo limit'], cost=.1)
                 try:
@@ -204,7 +215,7 @@ def run():
             history = (root / 'interactive_history.txt').read_text()
             for entry in ('+/h', '+/y', '+/u', '+continue', '+multiline note'):
                 assert entry in history, history
-            print(json.dumps({'passed':results, 'prompt_interrupts':'finish/step/cost both frontends', 'double_interrupt':130, 'history':'passed', 'interrupted_observation':'placeholder'}, indent=2))
+            print(json.dumps({'passed':results, 'prompt_interrupts':'finish/step/cost both frontends', 'double_interrupt':130, 'history':'passed', 'interrupted_observation':'text omitted; tool calls placeholder'}, indent=2))
         finally:
             server.shutdown()
 

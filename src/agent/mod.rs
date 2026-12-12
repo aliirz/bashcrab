@@ -764,21 +764,12 @@ impl DefaultAgent {
         actions: &[crate::model::Action],
         outputs: &[crate::model::CommandOutput],
     ) -> std::result::Result<(), AgentFlowError> {
-        // InteractiveAgent's finally path records one result per requested action.
-        // Interrupted and later actions use mini's exact not-executed placeholder.
-        let mut completed = outputs.to_vec();
-        if self.interactive {
-            completed.resize_with(actions.len(), || crate::model::CommandOutput {
-                returncode: -1,
-                output: String::new(),
-                exception_info: "action was not executed".into(),
-                extra: HashMap::new(),
-            });
-        }
+        // Let each model formatter decide how to represent unexecuted actions:
+        // tool-call models pad them; text models emit only completed outputs.
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(actions, &completed, &vars)
+            .format_observation_messages(actions, outputs, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         self.add_messages(obs);
         Ok(())

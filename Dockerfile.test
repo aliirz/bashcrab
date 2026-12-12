@@ -6,4 +6,4 @@ WORKDIR /app
 COPY . .
 RUN cargo fetch --locked
 RUN cargo test --locked --all-targets --no-run && cargo build --locked --examples
-CMD ["sh", "-c", "result=0; cargo test --locked --no-fail-fast --all-targets -- --skip docker_python_slim_completes_task > /tmp/suite.log 2>&1 || result=1; cat /tmp/suite.log; /opt/mini/bin/python scripts/cli_parity_probe.py || result=1; /opt/mini/bin/python scripts/cli_review_probe.py || result=1; sed -n '/^---- .* stdout ----/,/^failures:/p' /tmp/suite.log; exit $result"]
+CMD ["sh", "-c", "result=0; cargo test --locked --no-fail-fast --all-targets -- --skip docker_python_slim_completes_task > /tmp/suite.log 2>&1 || result=1; cat /tmp/suite.log; cargo test --locked --doc || result=1; /opt/mini/bin/python scripts/cli_parity_probe.py || result=1; /opt/mini/bin/python scripts/cli_review_probe.py || result=1; sed -n '/^---- .* stdout ----/,/^failures:/p' /tmp/suite.log; exit $result"]

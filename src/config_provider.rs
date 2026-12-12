@@ -1,3 +1,4 @@
+#![doc = include_str!("../docs/CONFIG_PROVIDERS.md")]
 //! Runtime configuration extension points, corresponding to mini's `config_class`.
 //!
 //! Providers construct typed runtime settings (including custom defaults and

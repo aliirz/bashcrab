@@ -105,7 +105,12 @@ struct Cli {
     no_tui: bool,
 
     /// Exit immediately when the agent wants to finish instead of prompting.
-    #[arg(long = "exit-immediately", global = true, help_heading = "Advanced")]
+    #[arg(
+        long = "exit-immediately",
+        global = true,
+        help_heading = "Advanced",
+        help = "Exit immediately when the agent wants to finish instead of prompting."
+    )]
     exit_immediately: bool,
 }
 
@@ -219,11 +224,7 @@ async fn run_cli() -> Result<()> {
         .collect::<Vec<_>>()
         .join(", ");
     println!("Building agent config from specs: [{specs}]");
-    validate_class_flags(
-        cli.model_class.as_deref(),
-        cli.agent_class.as_deref(),
-        cli.environment_class.as_deref(),
-    )?;
+    validate_class_flags(cli.model_class.as_deref(), cli.agent_class.as_deref(), None)?;
 
     let mut config = if cli.config.is_empty() {
         AppConfig::default_for_cli()?
@@ -310,6 +311,7 @@ async fn run_cli() -> Result<()> {
     }
 
     let model = build_model(&config)?;
+    validate_class_flags(None, None, cli.environment_class.as_deref())?;
     let env = build_env(&config).await?;
 
     let mode = if cli.yolo {

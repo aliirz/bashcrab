@@ -18,6 +18,8 @@ use predicates::prelude::*;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
+static GLOBAL_CONFIG_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn cli_exposes_mini_flags() {
     Command::new(cargo_bin("bashcrab"))
@@ -154,6 +156,7 @@ fn whitelist_re_match_start_anchored() {
 
 #[test]
 fn traj_name_and_default_path_under_global_config_dir() {
+    let _guard = GLOBAL_CONFIG_ENV.lock().unwrap();
     let dir = tempdir().unwrap();
     std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
     let got = global_config_dir();
@@ -245,6 +248,7 @@ fn should_ask_confirmation_matches_mini() {
 
 #[test]
 fn default_output_traj_under_global_config_when_run_starts() {
+    let _guard = GLOBAL_CONFIG_ENV.lock().unwrap();
     // When model is missing we still want the resolved default path semantics
     // covered at the library layer (CLI sets output_path before model build).
     let dir = tempdir().unwrap();

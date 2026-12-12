@@ -169,3 +169,4 @@ jobs:
       - run: cargo build --locked --bins --examples
       - run: python scripts/cli_parity_probe.py
       - run: python scripts/cli_review_probe.py
+      - run: cargo test --locked --doc
