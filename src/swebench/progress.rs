@@ -121,11 +121,7 @@ impl BatchProgress {
                     .join(" ")
             })
             .unwrap_or_default();
-        let pct = if self.total == 0 {
-            100
-        } else {
-            (done * 100) / self.total
-        };
+        let pct = (done * 100).checked_div(self.total).unwrap_or(100);
         let _ = writeln!(
             std::io::stderr(),
             "[bashcrab swebench] {done}/{} ({pct}%) elapsed={elapsed}s {exits}  {active}",
