@@ -7,7 +7,6 @@ use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{CostTracking, OpenRouterConfig, OpenRouterModel};
 use bashcrab::{Environment, Model};
 use common::*;
-use predicates::prelude::*;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Instant;

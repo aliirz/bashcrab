@@ -10,10 +10,19 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
-| Covered | 326 | ~350+ | Closed branding, default litellm, extras CLI, sh -c, auth hints, prompts, exit codes |
-| Partial | 70 | ~50 | Remaining: jless, multiline Esc+Enter history, swerex deploy, liter-llm price table, rich swebench progress, shuffle LCG vs Python |
-| Missing | 31 | ~15 | Remaining: jless bindings, interactive_history FileHistory, LITELLM_MODEL_REGISTRY_PATH, Modal deployment start/stop, raise test action |
+| Covered | 326 | ~350+ | Closed branding, default litellm class, extras CLI, sh -c, auth hints, prompts, exit codes |
+| Partial | 70 | ~50 | Remaining: jless, multiline Esc+Enter history, real swerex deploy, liter-llm price table (#14), rich swebench ETA, shuffle LCG vs Python |
+| Missing | 31 | ~15 | Remaining: jless bindings, interactive_history FileHistory, LITELLM_MODEL_REGISTRY_PATH (#14), Modal deployment start/stop, raise test action |
 | Unverified | 25 | ~15 | Several verified via tests (D072, D183, D243, D383/D462, D452 path); rest need explicit oracle cases |
+
+### Test oracle (`PORT_MAP.md` § Test oracle — 41 mini modules)
+
+| Status | Count |
+|--------|------:|
+| Done | **36** |
+| Partial | **2** (`test_litellm_*` — **blocked on #14**) |
+| Missing | **0** |
+| Documented exception | **3** (DeterministicModel/raise, inspector UI, live fire) |
 
 ### Closed / improved on this integ head
 

@@ -724,6 +724,25 @@ anything
     .into()
 }
 
+/// Recursively merge YAML values; `overlay` wins on scalars, maps merge (G08).
+pub fn recursive_merge_yaml(base: &mut serde_yaml::Value, overlay: serde_yaml::Value) {
+    match (base, overlay) {
+        (serde_yaml::Value::Mapping(base_map), serde_yaml::Value::Mapping(over_map)) => {
+            for (k, v) in over_map {
+                match base_map.get_mut(&k) {
+                    Some(existing) => recursive_merge_yaml(existing, v),
+                    None => {
+                        base_map.insert(k, v);
+                    }
+                }
+            }
+        }
+        (base_slot, over) => {
+            *base_slot = over;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -914,24 +933,5 @@ mod tests {
     fn overlay_only_first_spec_skips_implicit_default() {
         let cfg = AppConfig::load_from_specs(&["agent.mode=yolo".into()]).unwrap();
         assert_eq!(cfg.agent.mode, "yolo");
-    }
-}
-
-/// Recursively merge YAML values; `overlay` wins on scalars, maps merge (G08).
-pub fn recursive_merge_yaml(base: &mut serde_yaml::Value, overlay: serde_yaml::Value) {
-    match (base, overlay) {
-        (serde_yaml::Value::Mapping(base_map), serde_yaml::Value::Mapping(over_map)) => {
-            for (k, v) in over_map {
-                match base_map.get_mut(&k) {
-                    Some(existing) => recursive_merge_yaml(existing, v),
-                    None => {
-                        base_map.insert(k, v);
-                    }
-                }
-            }
-        }
-        (base_slot, over) => {
-            *base_slot = over;
-        }
     }
 }

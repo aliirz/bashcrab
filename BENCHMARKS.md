@@ -81,7 +81,7 @@ will be model-latency limited.)
 | Artifact | Size |
 |----------|-----:|
 | `target/release/bashcrab` (LTO, `strip = true`) | **7,921,200 bytes (~7.56 MiB)** |
-| `liter-llm` (litellm replacement; models worker / PR #11) | **TBD** — placeholder until binary/crate size is measured after integration |
+| `liter-llm` 3.0.4 (litellm replacement; PR **#14**) | **TBD** — blocked until #14 rebases onto integ; measure release artifact / crate footprint then |
 | mini-swe-agent installed package tree (`.py`/data under site-packages, not a single binary) | ~0.55 MiB sources; runtime needs CPython |
 
 ## Methodology notes

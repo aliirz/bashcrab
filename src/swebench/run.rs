@@ -272,11 +272,7 @@ fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppC
         || args.base_url.is_some()
         || config.model.cost_tracking.as_deref() == Some("default")
     {
-        if args.base_url.is_some() {
-            config.model.cost_tracking = Some("ignore_errors".into());
-        } else if config.model.cost_tracking.is_none() {
-            config.model.cost_tracking = Some("ignore_errors".into());
-        }
+        config.model.cost_tracking = Some("ignore_errors".into());
     }
     Ok(config)
 }

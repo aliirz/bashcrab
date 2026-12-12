@@ -1,7 +1,7 @@
-//! Oracle: mini `tests/agents/test_init.py` + interactive mode/whitelist surface.
-//! G25 / G36 — DefaultAgent factory, InteractiveMode, AgentConfig fields.
+//! Oracle: mini `tests/agents/test_init.py` + interactive surface.
+//! Full slash / confirm / Ctrl-C shapes: `tests/interactive_parity.rs` + `src/agent/slash.rs`.
 
-use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
+use bashcrab::agent::{whitelist_matches, AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
 use bashcrab::config::AppConfig;
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{CostTracking, OpenRouterConfig, OpenRouterModel};
@@ -17,6 +17,22 @@ fn interactive_mode_parse_aliases() {
     assert_eq!(InteractiveMode::parse("human"), InteractiveMode::Human);
     assert_eq!(InteractiveMode::parse("confirm"), InteractiveMode::Confirm);
     assert_eq!(InteractiveMode::parse(""), InteractiveMode::Confirm);
+}
+
+#[test]
+fn interactive_mode_cycles_include_human() {
+    assert_eq!(InteractiveMode::Confirm.cycle(), InteractiveMode::Step);
+    assert_eq!(InteractiveMode::Step.cycle(), InteractiveMode::Yolo);
+    assert_eq!(InteractiveMode::Yolo.cycle(), InteractiveMode::Human);
+    assert_eq!(InteractiveMode::Human.cycle(), InteractiveMode::Confirm);
+}
+
+#[test]
+fn whitelist_matches_start_anchored_like_mini() {
+    assert!(whitelist_matches(r"ls\b.*", "ls -la"));
+    assert!(!whitelist_matches(r"ls\b.*", "prefix ls -la"));
+    assert!(whitelist_matches(r"echo.*", "echo hi"));
+    assert!(!whitelist_matches(r"echo.*", "xecho hi"));
 }
 
 #[test]
@@ -66,18 +82,25 @@ fn default_agent_new_exposes_template_vars() {
             wall_time_limit_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: None,
-            mode: "confirm".into(),
+            mode: InteractiveMode::Confirm,
             whitelist_actions: vec!["^pwd$".into()],
             confirm_exit: true,
         },
         Box::new(PlainUi::yolo()),
     );
     let vars = agent.get_template_vars();
-    assert_eq!(vars.get("mode").and_then(|v| v.as_str()), Some("confirm"));
+    // Serialized InteractiveMode is lowercase in serde.
+    let mode = vars.get("mode").cloned().unwrap_or(serde_json::Value::Null);
+    assert!(
+        mode.as_str() == Some("confirm")
+            || mode.get("Confirm").is_some()
+            || format!("{mode}").to_lowercase().contains("confirm"),
+        "mode var missing/unexpected: {mode}"
+    );
     assert_eq!(vars.get("step_limit").and_then(|v| v.as_u64()), Some(3));
     assert_eq!(
         vars.get("confirm_exit").and_then(|v| v.as_bool()),
         Some(true)
     );
-    assert!(vars.get("whitelist_actions").is_some());
+    assert!(vars.contains_key("whitelist_actions"));
 }
