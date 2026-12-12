@@ -9,7 +9,7 @@
 use crate::error::{AgentFlowError, BashcrabError, Result};
 use crate::model::anthropic_utils::reorder_anthropic_thinking_blocks;
 use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
-use crate::model::cost_registry::{lookup_registry_prices, register_model_registry_file};
+use crate::model::cost_registry::{price_table_cost, register_model_registry_file};
 use crate::model::format_chat_message;
 use crate::model::global_stats::global_model_stats;
 use crate::model::multimodal::expand_multimodal_content;
@@ -46,30 +46,22 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
-/// Fallback per-token USD prices when liter-llm's catalog has no row (fill gap like
-/// litellm.cost_calculator + local map). Keys are model name suffixes / full ids.
-fn fallback_token_prices(model: &str) -> Option<(f64, f64)> {
-    // (input_per_token, output_per_token) — rough public list prices; overridden by
-    // `input_cost_per_token` / `output_cost_per_token` on the config when set.
-    let key = model.rsplit('/').next().unwrap_or(model);
-    let prices: &[(&str, f64, f64)] = &[
-        ("gpt-4o", 2.5e-6, 1.0e-5),
-        ("gpt-4o-mini", 1.5e-7, 6.0e-7),
-        ("gpt-4.1", 2.0e-6, 8.0e-6),
-        ("claude-sonnet-4", 3.0e-6, 1.5e-5),
-        ("claude-3-5-sonnet", 3.0e-6, 1.5e-5),
-        ("claude-3-7-sonnet", 3.0e-6, 1.5e-5),
-        ("gemini-2.0-flash", 1.0e-7, 4.0e-7),
-        ("gemini-2.5-flash", 1.5e-7, 6.0e-7),
-        ("deepseek-chat", 2.7e-7, 1.1e-6),
-        ("deepseek-reasoner", 5.5e-7, 2.19e-6),
-    ];
-    for (name, inp, out) in prices {
-        if key.contains(name) || model.contains(name) {
-            return Some((*inp, *out));
-        }
+/// Config token prices, then the registered litellm price table, then the catalog.
+fn resolve_usage_usd(
+    config_input: Option<f64>,
+    config_output: Option<f64>,
+    model: &str,
+    prompt_tokens: u64,
+    completion_tokens: u64,
+    catalog: impl FnOnce() -> Option<f64>,
+) -> f64 {
+    if let (Some(input), Some(output)) = (config_input, config_output) {
+        return prompt_tokens as f64 * input + completion_tokens as f64 * output;
     }
-    None
+    if let Some(cost) = price_table_cost(model, prompt_tokens, completion_tokens) {
+        return cost;
+    }
+    catalog().unwrap_or(0.0)
 }
 
 fn default_observation() -> String {
@@ -409,59 +401,58 @@ impl LitellmModel {
         }
     }
 
-    fn cost_from_usage(&self, model: &str, usage: Option<&Usage>) -> Result<f64> {
-        let cost_model = if self.config.litellm_model_name_override.is_empty() {
-            model
-        } else {
-            self.cost_model_name()
-        };
+    fn cost_from_usage(&self, usage: Option<&Usage>) -> Result<f64> {
+        // Mini passes `model=self.config.model_name` into completion_cost, not
+        // the id echoed on the response. `litellm_model_name_override` replaces
+        // that key when set.
+        let cost_model = self.cost_model_name().to_string();
         let mut cost = 0.0;
         if let Some(u) = usage {
-            // Prefer response.estimated_cost / liter-llm catalog (like litellm.cost_calculator).
-            if let Some(c) = usage_cost(cost_model, u) {
-                cost = c;
-            } else if let Some(c) =
-                completion_cost(cost_model, u.prompt_tokens, u.completion_tokens)
-            {
-                cost = c;
-            } else if let Some(c) = self.local_usage_cost(u.prompt_tokens, u.completion_tokens) {
-                cost = c;
-            }
+            cost = self.usage_usd(&cost_model, u.prompt_tokens, u.completion_tokens, || {
+                usage_cost(&cost_model, u)
+            });
         }
         self.enforce_cost(cost, usage.map(|u| json!(u)))
     }
 
     fn cost_from_response_usage(
         &self,
-        model: &str,
         usage: Option<&liter_llm::types::ResponseUsage>,
     ) -> Result<f64> {
-        let cost_model = if self.config.litellm_model_name_override.is_empty() {
-            model
-        } else {
-            self.cost_model_name()
-        };
+        let cost_model = self.cost_model_name().to_string();
         let mut cost = 0.0;
         if let Some(u) = usage {
-            if let Some(c) = completion_cost(cost_model, u.input_tokens, u.output_tokens) {
-                cost = c;
-            } else if let Some(c) = self.local_usage_cost(u.input_tokens, u.output_tokens) {
-                cost = c;
-            }
+            cost = self.usage_usd(&cost_model, u.input_tokens, u.output_tokens, || {
+                completion_cost(&cost_model, u.input_tokens, u.output_tokens)
+            });
         }
         self.enforce_cost(cost, usage.map(|u| json!(u)))
     }
 
-    fn local_usage_cost(&self, prompt_tokens: u64, completion_tokens: u64) -> Option<f64> {
-        let (inp, out) = match (
+    /// Mini `LitellmModel._calculate_cost` reads litellm's price table
+    /// (`cost_calculator.completion_cost(response, model=config.model_name)` →
+    /// `model_cost`, including `register_model` overrides) and rejects
+    /// `cost <= 0`.
+    ///
+    /// Order here: explicit config token prices, then the registered litellm
+    /// price-table JSON, then liter-llm's embedded catalog. There is no
+    /// hardcoded fallback map — an unknown model stays at 0 and `enforce_cost`
+    /// raises the same error mini does.
+    fn usage_usd(
+        &self,
+        model: &str,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        catalog: impl FnOnce() -> Option<f64>,
+    ) -> f64 {
+        resolve_usage_usd(
             self.config.input_cost_per_token,
             self.config.output_cost_per_token,
-        ) {
-            (Some(i), Some(o)) => (i, o),
-            _ => lookup_registry_prices(self.cost_model_name())
-                .or_else(|| fallback_token_prices(self.cost_model_name()))?,
-        };
-        Some(prompt_tokens as f64 * inp + completion_tokens as f64 * out)
+            model,
+            prompt_tokens,
+            completion_tokens,
+            catalog,
+        )
     }
 
     fn enforce_cost(&self, cost: f64, usage: Option<Value>) -> Result<f64> {
@@ -504,8 +495,7 @@ impl LitellmModel {
             .await
             .map_err(to_fatal)?;
 
-        let cost = self
-            .finalize_cost_result(self.cost_from_usage(&response.model, response.usage.as_ref()))?;
+        let cost = self.finalize_cost_result(self.cost_from_usage(response.usage.as_ref()))?;
 
         let choice = response.choices.first();
         let provider_message = choice.map(|c| &c.message);
@@ -620,15 +610,7 @@ impl LitellmModel {
             .get("usage")
             .cloned()
             .and_then(|v| serde_json::from_value::<liter_llm::types::ResponseUsage>(v).ok());
-        let cost = self.finalize_cost_result(
-            self.cost_from_response_usage(
-                response
-                    .get("model")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or(&self.config.model_name),
-                usage.as_ref(),
-            ),
-        )?;
+        let cost = self.finalize_cost_result(self.cost_from_response_usage(usage.as_ref()))?;
 
         let finish_reason = finish_reason_from_responses_api(&response);
         let output = response
@@ -928,10 +910,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fallback_prices_match_common_ids() {
-        let (i, o) = fallback_token_prices("openai/gpt-4o-mini").unwrap();
-        assert!(i > 0.0 && o > 0.0);
-        assert!(fallback_token_prices("totally-unknown-xyz").is_none());
+    fn d385_registered_price_table_overrides_catalog() {
+        crate::model::cost_registry::register_model_registry_json(
+            r#"{"d385-override/example":{"input_cost_per_token":3e-6,"output_cost_per_token":9e-6}}"#,
+        )
+        .unwrap();
+        let cost = resolve_usage_usd(None, None, "d385-override/example", 1_000, 0, || {
+            Some(999.0)
+        });
+        assert!((cost - 1_000.0 * 3e-6).abs() < 1e-12);
+        let explicit =
+            resolve_usage_usd(Some(1.0), Some(1.0), "d385-override/example", 2, 0, || {
+                Some(999.0)
+            });
+        assert!((explicit - 2.0).abs() < 1e-12);
+        let unknown = resolve_usage_usd(None, None, "not-in-table-or-catalog", 10, 10, || None);
+        assert_eq!(unknown, 0.0);
     }
 
     #[test]

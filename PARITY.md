@@ -115,7 +115,7 @@ See [`BENCHMARKS.md`](BENCHMARKS.md). Headline (measurement VM): bashcrab `--hel
 |------|--------|
 | Default `model_class` = litellm | **Done** (empty → `LitellmModel`; `openrouter/<model>` → native OpenRouter) |
 | `LitellmModel` / textbased / response | **Done** (`src/model/litellm.rs`, liter-llm 3.0.4) |
-| Cost via cost_calculator | **Done** (`usage_cost` / `completion_cost` + registry + fallback map) |
+| Cost via cost_calculator | **Done** (`usage_cost` / `completion_cost`; registered price table overrides the catalog; no fallback map; `cost <= 0` errors) |
 | `LITELLM_MODEL_REGISTRY_PATH` / `litellm_model_registry` | **Done** |
 | `litellm_model_name_override` | **Done** |
 | Auth hints `mini-extra config set …` | **Done** (user-visible strings) |

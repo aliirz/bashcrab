@@ -79,12 +79,12 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D426** human commands → observation role `user`
 - **D433** `-c` help: *If you set this option, the default config file will not be used.*
 
-### Still open (intentional leftovers)
+### Closed this tip (were leftovers)
 
-| IDs | Why still open |
-|-----|----------------|
-| D030 | **Done** — Esc+Enter multiline, `interactive_history.txt`, arrows + Ctrl+R reverse-i-search (`src/prompt_user.rs`); matches mini FileHistory/toolbar behaviour |
-| D385 | **Done** — cost via `liter_llm::cost::completion_cost` / `usage_cost` (litellm cost_calculator equivalent) + `cost > 0` enforce; registry JSON feeds prices (D187/D281/D380) |
+| IDs | Resolution |
+|-----|------------|
+| D030 | **Done** — Ctrl+R/Ctrl+S incremental search matches prompt_toolkit emacs bindings behind mini `PromptSession` (`src/minisweagent/agents/utils/prompt_user.py`): live preview, repeat commits the hit, Enter/Esc accept without submitting, Ctrl+G/Ctrl+C abort. Prompts are `I-search backward:` / `I-search:` (`src/prompt_user.rs`) |
+| D385 | **Done** — cost order matches mini `LitellmModel._calculate_cost` (`litellm.cost_calculator.completion_cost` + `cost <= 0` error): explicit token prices, then registered litellm price-table JSON overriding the built-in catalog (`register_model`), then `liter_llm::cost`. No invented fallback prices (`src/model/litellm.rs`, `src/model/cost_registry.rs`) |
 
 ### Documented exceptions
 

@@ -57,23 +57,52 @@ pub fn register_model_registry_json(text: &str) -> Result<usize, String> {
     Ok(n)
 }
 
-/// Lookup `(input_per_token, output_per_token)` for a model id (exact, then suffix).
+/// Lookup `(input_per_token, output_per_token)` in the registered litellm price table.
+///
+/// Matches `litellm.utils.register_model` / `completion_cost` key resolution:
+/// exact id, then the id with its provider prefix stripped. A bare name matches
+/// a single `provider/name` row. Substring matches are not used — `gpt-4` must
+/// not bill as `gpt-4o-mini`.
 pub fn lookup_registry_prices(model: &str) -> Option<(f64, f64)> {
     let guard = REGISTRY.read().ok()?;
     if let Some(p) = guard.get(model) {
         return Some(*p);
     }
-    // Try without provider prefix and with common aliases.
-    let bare = model.rsplit('/').next().unwrap_or(model);
-    if let Some(p) = guard.get(bare) {
-        return Some(*p);
+    if let Some((_, bare)) = model.rsplit_once('/') {
+        if let Some(p) = guard.get(bare) {
+            return Some(*p);
+        }
+        let mut found: Option<(f64, f64)> = None;
+        for (k, v) in guard.iter() {
+            if k.rsplit_once('/').is_some_and(|(_, name)| name == bare) && k != model {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(*v);
+            }
+        }
+        return found;
     }
+    let mut found: Option<(f64, f64)> = None;
     for (k, v) in guard.iter() {
-        if k.ends_with(model) || model.ends_with(k.as_str()) || k.contains(bare) {
-            return Some(*v);
+        if k.rsplit_once('/').is_some_and(|(_, name)| name == model) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(*v);
         }
     }
-    None
+    found
+}
+
+/// `litellm.cost_calculator.completion_cost` against the registered price table.
+///
+/// `prompt_tokens * input_cost_per_token + completion_tokens * output_cost_per_token`.
+/// `None` when the model is not in the table (mini then raises if cost tracking
+/// is not `ignore_errors`).
+pub fn price_table_cost(model: &str, prompt_tokens: u64, completion_tokens: u64) -> Option<f64> {
+    let (input, output) = lookup_registry_prices(model)?;
+    Some(prompt_tokens as f64 * input + completion_tokens as f64 * output)
 }
 
 #[cfg(test)]
@@ -95,5 +124,22 @@ mod tests {
         let (i, o) = lookup_registry_prices("my/local-model").unwrap();
         assert!((i - 1e-6).abs() < 1e-12);
         assert!((o - 2e-6).abs() < 1e-12);
+        let cost = price_table_cost("my/local-model", 1_000, 500).unwrap();
+        let expected = 1_000.0 * 1e-6 + 500.0 * 2e-6;
+        assert!((cost - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn d385_price_table_does_not_substring_match() {
+        register_model_registry_json(
+            r#"{"openai/gpt-4o-mini":{"input_cost_per_token":1.5e-7,"output_cost_per_token":6e-7}}"#,
+        )
+        .unwrap();
+        assert!(lookup_registry_prices("gpt-4").is_none());
+        assert!(lookup_registry_prices("gpt-4o").is_none());
+        assert!(price_table_cost("totally-unknown-xyz", 10, 10).is_none());
+        let (i, o) = lookup_registry_prices("gpt-4o-mini").unwrap();
+        assert!((i - 1.5e-7).abs() < 1e-15);
+        assert!((o - 6e-7).abs() < 1e-15);
     }
 }
