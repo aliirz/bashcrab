@@ -11,7 +11,9 @@ pub use hooks::{
     STEP_RULE,
 };
 pub use interactive::{InteractiveAgent, InteractiveMode};
-pub use interrupt::{ctrl_c_count, install_ctrl_c_handler, take_ctrl_c_delta};
+pub use interrupt::{
+    ctrl_c_count, install_ctrl_c_handler, record_ctrl_c, take_ctrl_c_delta, wait_for_ctrl_c,
+};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
 pub use slash::{
     handle_slash_line, help_text, human_command_content, interpret_confirm_line,
@@ -81,6 +83,8 @@ pub struct DefaultAgent {
     extra_template_vars: Map<String, Value>,
     ui: Box<dyn UiSink>,
     ctrl_c_seen: u32,
+    interactive: bool,
+    config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
 }
 
 impl DefaultAgent {
@@ -102,7 +106,29 @@ impl DefaultAgent {
             extra_template_vars: Map::new(),
             ui,
             ctrl_c_seen: 0,
+            interactive: false,
+            config_provider: None,
         }
+    }
+
+    /// Construct with runtime-selected defaults, validation and dump/template hooks.
+    pub fn with_config_provider(
+        model: Arc<dyn Model>,
+        env: Arc<dyn Environment>,
+        provider: Arc<dyn crate::ConfigProvider<AgentConfig>>,
+        input: Value,
+        ui: Box<dyn UiSink>,
+    ) -> Result<Self> {
+        let config = provider.configure(input)?;
+        provider.validate(&config)?;
+        let mut agent = Self::new(model, env, config, ui);
+        agent.config_provider = Some(provider);
+        Ok(agent)
+    }
+
+    /// Identify the CLI InteractiveAgent separately from the library/batch DefaultAgent.
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.interactive = interactive;
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -115,12 +141,16 @@ impl DefaultAgent {
     }
 
     pub fn get_template_vars(&self) -> HashMap<String, Value> {
-        let mut map: HashMap<String, Value> = HashMap::new();
-        if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
-            for (k, v) in obj {
-                map.insert(k, v);
-            }
-        }
+        let mut map: HashMap<String, Value> = if let Some(provider) = &self.config_provider {
+            provider.template_vars(&self.config).into_iter().collect()
+        } else {
+            self.serialized_config()
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        };
         for (k, v) in self.env.get_template_vars() {
             map.insert(k, v);
         }
@@ -182,13 +212,6 @@ impl DefaultAgent {
         });
 
         loop {
-            // Drain any queued user instruction before the next model call.
-            if let Some(instruction) = self.ui.take_queued_instruction() {
-                self.add_messages(vec![Message::user(format!(
-                    "The user added a new instruction: {instruction}"
-                ))]);
-            }
-
             match self.step().await {
                 Ok(()) => {
                     self.n_consecutive_format_errors = 0;
@@ -209,6 +232,29 @@ impl DefaultAgent {
                     } else {
                         self.add_messages(messages);
                     }
+                }
+                Err(AgentFlowError::Fatal { messages }) => {
+                    let detail = messages
+                        .first()
+                        .map(|m| m.content_str().to_string())
+                        .unwrap_or_default();
+                    let name = messages
+                        .first()
+                        .and_then(|m| m.extra.exit_status.clone())
+                        .unwrap_or_else(|| "RuntimeError".into());
+                    if name == "KeyboardInterrupt" {
+                        self.save_trajectory()?;
+                        return Err(BashcrabError::Uncaught {
+                            name,
+                            message: String::new(),
+                        });
+                    }
+                    self.add_messages(messages);
+                    self.save_trajectory()?;
+                    return Err(BashcrabError::Uncaught {
+                        name,
+                        message: detail,
+                    });
                 }
                 Err(e) => {
                     self.add_messages(e.into_messages());
@@ -249,29 +295,52 @@ impl DefaultAgent {
     }
 
     async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
-        // First Ctrl-C → prompt for comment and continue (UserInterruption).
-        // Second Ctrl-C → quit and save trajectory (UserQuit).
-        if take_ctrl_c_delta(&mut self.ctrl_c_seen) > 0 {
-            if ctrl_c_count() >= 2 || self.ctrl_c_seen >= 2 {
-                let _ = self.save_trajectory();
-                return Err(AgentFlowError::submitted(Message::exit(
-                    "UserQuit", "", "UserQuit",
-                )));
+        self.ui.on_step(self.n_calls + 1, self.cost);
+        let result = if take_ctrl_c_delta(&mut self.ctrl_c_seen) > 0 {
+            Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
+        } else {
+            match self.query().await {
+                Ok(message) => self.execute_actions(message).await,
+                Err(e) => Err(e),
             }
+        };
+        if self.interactive
+            && result.as_ref().err().is_some_and(|e| {
+                e.messages()
+                    .iter()
+                    .any(|m| m.extra.exit_status.as_deref() == Some("KeyboardInterrupt"))
+            })
+        {
+            self.ctrl_c_seen = ctrl_c_count();
             let note = self.ui.prompt_interrupt_comment().await;
-            // UI already applies finalize_interrupt_note (empty/mode → Temporary…).
-            let note = if note.trim().is_empty() {
-                TEMPORARY_INTERRUPTION.to_string()
-            } else {
-                note
-            };
+            if ctrl_c_count() != self.ctrl_c_seen {
+                self.ctrl_c_seen = ctrl_c_count();
+                return Err(AgentFlowError::fatal(
+                    "KeyboardInterrupt",
+                    "",
+                    "KeyboardInterrupt",
+                ));
+            }
+            if let Some(error) = self.ui.input_error() {
+                return Err(AgentFlowError::fatal(error, "", error));
+            }
+            self.config.mode = self.ui.mode();
+            let note = slash::finalize_interrupt_note(&note);
             return Err(AgentFlowError::user_interruption(
                 interrupted_by_user(&note),
                 "UserInterruption",
             ));
         }
-        let message = self.query().await?;
-        self.execute_actions(message).await
+        result
+    }
+
+    fn input_failure(&self) -> AgentFlowError {
+        let kind = if ctrl_c_count() != self.ctrl_c_seen {
+            "KeyboardInterrupt"
+        } else {
+            "EOFError"
+        };
+        AgentFlowError::fatal(kind, "", kind)
     }
 
     async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
@@ -279,11 +348,6 @@ impl DefaultAgent {
         if self.config.mode == InteractiveMode::Human || self.ui.mode() == InteractiveMode::Human {
             match self.ui.prompt_human_command().await {
                 HumanCommandResult::Command(command) => {
-                    self.n_calls += 1;
-                    self.ui.on_event(AgentEvent::QueryStarted {
-                        step: self.n_calls,
-                        cost: self.cost,
-                    });
                     // Exact mini interactive human-mode format (space after colon).
                     let content = human_command_content(&command);
                     let message = Message {
@@ -307,9 +371,7 @@ impl DefaultAgent {
                     // Fall through to model query after leaving human mode.
                 }
                 HumanCommandResult::Quit => {
-                    return Err(AgentFlowError::submitted(Message::exit(
-                        "UserQuit", "", "UserQuit",
-                    )));
+                    return Err(self.input_failure());
                 }
             }
         }
@@ -339,6 +401,9 @@ impl DefaultAgent {
                         continue;
                     }
                     LimitDecision::Stop => return Err(AgentFlowError::limits_exceeded()),
+                    LimitDecision::Error { kind, message } => {
+                        return Err(AgentFlowError::fatal(kind, &message, &message))
+                    }
                 }
             }
             break;
@@ -356,7 +421,27 @@ impl DefaultAgent {
             cost: self.cost,
         });
 
-        let message = self.model.query(&self.messages).await?;
+        let result = tokio::select! {
+            biased;
+            _ = wait_for_ctrl_c(self.ctrl_c_seen) => {
+                Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
+            }
+            result = self.model.query(&self.messages) => result,
+        };
+        // A model's Tokio SIGINT subscriber can wake before our counter listener.
+        // Consume that same signal before opening the interruption prompt; otherwise
+        // it can be mistaken for a second Ctrl+C inside the prompt.
+        if result.as_ref().err().is_some_and(|e| {
+            e.messages()
+                .iter()
+                .any(|m| m.extra.exit_status.as_deref() == Some("KeyboardInterrupt"))
+        }) {
+            tokio::select! {
+                _ = wait_for_ctrl_c(self.ctrl_c_seen) => {},
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {},
+            }
+        }
+        let message = result?;
         if let Some(c) = message.extra.cost {
             self.cost += c;
         }
@@ -392,7 +477,7 @@ impl DefaultAgent {
     async fn apply_confirm_decision(
         &mut self,
         decision: ConfirmDecision,
-        original_command: &str,
+        _original_command: &str,
         command: &mut String,
     ) -> std::result::Result<(), AgentFlowError> {
         match decision {
@@ -403,9 +488,6 @@ impl DefaultAgent {
                 Ok(())
             }
             ConfirmDecision::Edit(edited) => {
-                self.add_messages(vec![Message::user(format!(
-                    "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{original_command}\n```\nExecuted:\n```\n{edited}\n```"
-                ))]);
                 *command = edited;
                 Ok(())
             }
@@ -425,9 +507,7 @@ impl DefaultAgent {
                 format!("The user added a new task: {note}"),
                 "UserNewTask",
             )),
-            ConfirmDecision::Quit => Err(AgentFlowError::submitted(Message::exit(
-                "UserQuit", "", "UserQuit",
-            ))),
+            ConfirmDecision::Quit => Err(self.input_failure()),
         }
     }
 
@@ -435,7 +515,7 @@ impl DefaultAgent {
         &mut self,
         message: Message,
     ) -> std::result::Result<(), AgentFlowError> {
-        let actions = message.extra.actions.clone().unwrap_or_default();
+        let mut actions = message.extra.actions.clone().unwrap_or_default();
         if actions.is_empty() {
             return Ok(());
         }
@@ -494,6 +574,10 @@ impl DefaultAgent {
                 self.add_observation_messages(&actions, &[])?;
                 return Err(e);
             }
+            if actions.len() == 1 {
+                self.record_edited_action(&actions[0], &scratch);
+                actions[0].command = scratch;
+            }
         }
 
         let mut outputs = Vec::new();
@@ -502,6 +586,10 @@ impl DefaultAgent {
         let mut pending_err: Option<AgentFlowError> = None;
 
         for action in &actions {
+            if ctrl_c_count() != self.ctrl_c_seen {
+                pending_err = Some(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
+                break;
+            }
             let mut command = action.command.clone();
             let risk = assess_risk(&command);
 
@@ -532,6 +620,7 @@ impl DefaultAgent {
                 break;
             }
 
+            self.record_edited_action(action, &command);
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk: risk.clone(),
@@ -560,6 +649,12 @@ impl DefaultAgent {
                         duration_ms,
                         timed_out: output.exception_info.contains("Timeout"),
                     });
+                    let interrupted = output.extra.get("exception_type").and_then(Value::as_str)
+                        == Some("KeyboardInterrupt");
+                    if interrupted {
+                        pending_err = Some(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
+                        break;
+                    }
                     outputs.push(output);
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
@@ -567,7 +662,16 @@ impl DefaultAgent {
                         .first()
                         .and_then(|m| m.extra.submission.clone())
                         .unwrap_or_default();
-                    pending_err = Some(match self.ui.on_agent_wants_to_finish(&submission).await {
+                    if !self.config.confirm_exit {
+                        pending_err = Some(AgentFlowError::Submitted { messages });
+                        break;
+                    }
+                    let decision = self.ui.on_agent_wants_to_finish(&submission).await;
+                    if self.ui.input_error().is_some() || ctrl_c_count() != self.ctrl_c_seen {
+                        pending_err = Some(self.input_failure());
+                        break;
+                    }
+                    pending_err = Some(match decision {
                         ConfirmDecision::Instruct(task)
                         | ConfirmDecision::Reject(task)
                         | ConfirmDecision::Edit(task) => AgentFlowError::user_interruption(
@@ -595,11 +699,63 @@ impl DefaultAgent {
             }
         }
 
-        self.add_observation_messages(&actions, &outputs)?;
+        if self.interactive || pending_err.is_none() {
+            self.add_observation_messages(&actions, &outputs)?;
+        }
         if let Some(e) = pending_err {
             return Err(e);
         }
         Ok(())
+    }
+
+    fn record_edited_action(&mut self, original: &Action, command: &str) {
+        if original.command == command {
+            return;
+        }
+        if let Some(message) = self
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.extra.actions.is_some())
+        {
+            if let Some(actions) = &mut message.extra.actions {
+                if let Some(action) = actions.iter_mut().find(|a| {
+                    a.command == original.command && a.tool_call_id == original.tool_call_id
+                }) {
+                    action.command = command.to_string();
+                }
+            }
+            if let Some(crate::model::MessageContent::Text(text)) = &mut message.content {
+                *text = text.replace(&original.command, command);
+            }
+            if let Some(crate::model::MessageContent::Blocks(blocks)) = &mut message.content {
+                for block in blocks {
+                    update_command_value(block, original, command);
+                }
+            }
+            if let Some(response) = &mut message.extra.response {
+                update_command_value(response, original, command);
+            }
+            if let Some(output) = message.rest.get_mut("output") {
+                update_command_value(output, original, command);
+            }
+            if let Some(calls) = message
+                .rest
+                .get_mut("tool_calls")
+                .and_then(Value::as_array_mut)
+            {
+                for call in calls {
+                    if call["id"].as_str() == original.tool_call_id.as_deref() {
+                        if let Some(args) = call["function"]["arguments"].as_str() {
+                            if let Ok(mut args) = serde_json::from_str::<Value>(args) {
+                                args["command"] = json!(command);
+                                call["function"]["arguments"] = json!(args.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Format + append observation messages (D059 finally path).
@@ -608,6 +764,8 @@ impl DefaultAgent {
         actions: &[crate::model::Action],
         outputs: &[crate::model::CommandOutput],
     ) -> std::result::Result<(), AgentFlowError> {
+        // Let each model formatter decide how to represent unexecuted actions:
+        // tool-call models pad them; text models emit only completed outputs.
         let vars = self.get_template_vars();
         let obs = self
             .model
@@ -620,25 +778,16 @@ impl DefaultAgent {
     /// D243: record exit message with exception_str/traceback, save, re-raise.
     fn fail_uncaught(&mut self, err: BashcrabError) -> Result<HashMap<String, String>> {
         let msg = err.to_string();
-        let mut exit = Message::exit(msg.as_str(), "", "Error");
+        let mut exit = Message::exit(msg.as_str(), "", err.exception_name());
         exit.extra.exception_str = Some(msg.clone());
         exit.extra.traceback = Some(format!("{err:?}"));
-        exit.extra.exit_status = Some("Error".into());
         self.add_messages(vec![exit]);
         let _ = self.save_trajectory();
         Err(err)
     }
 
     pub fn save_trajectory(&self) -> Result<()> {
-        let agent_cfg = serde_json::to_value(&self.config)?;
-        let traj = Trajectory::new(
-            self.messages.clone(),
-            self.cost,
-            self.n_calls,
-            agent_cfg,
-            self.model.serialize_info(),
-            self.env.serialize_info(),
-        );
+        let traj = self.trajectory();
         if let Some(path) = &self.config.output_path {
             traj.save(path)?;
             debug!(path = %path.display(), "saved trajectory");
@@ -646,15 +795,64 @@ impl DefaultAgent {
         Ok(())
     }
 
+    fn serialized_config(&self) -> Value {
+        if let Some(provider) = &self.config_provider {
+            return provider.serialize(&self.config);
+        }
+        let mut value = serde_json::to_value(&self.config).unwrap_or(json!({}));
+        if !self.interactive {
+            if let Some(obj) = value.as_object_mut() {
+                for key in ["mode", "whitelist_actions", "confirm_exit"] {
+                    obj.remove(key);
+                }
+            }
+        }
+        value
+    }
+
     pub fn trajectory(&self) -> Trajectory {
-        Trajectory::new(
+        let mut trajectory = Trajectory::new(
             self.messages.clone(),
             self.cost,
             self.n_calls,
-            serde_json::to_value(&self.config).unwrap_or(json!({})),
+            self.serialized_config(),
             self.model.serialize_info(),
             self.env.serialize_info(),
-        )
+        );
+        if self.interactive {
+            trajectory.info.config["agent_type"] =
+                json!("minisweagent.agents.interactive.InteractiveAgent");
+        }
+        trajectory
+    }
+}
+
+fn update_command_value(value: &mut Value, original: &Action, command: &str) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                update_command_value(item, original, command);
+            }
+        }
+        Value::Object(obj) => {
+            for (key, value) in obj.iter_mut() {
+                if let Value::String(text) = value {
+                    if key == "command" && text == &original.command {
+                        *text = command.to_string();
+                    } else if key == "text" || key == "content" {
+                        *text = text.replace(&original.command, command);
+                    } else if key == "arguments" {
+                        if let Ok(mut args) = serde_json::from_str::<Value>(text) {
+                            update_command_value(&mut args, original, command);
+                            *text = args.to_string();
+                        }
+                    }
+                } else {
+                    update_command_value(value, original, command);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

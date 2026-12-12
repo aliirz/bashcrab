@@ -6,17 +6,17 @@
 //! ```
 //!
 //! Matches mini: `-t/--task` (prompt when omitted on TTY), `-m/--model` with
-//! prompt `"What model do you want to use?"`, `LitellmModel`, agent section from
+//! prompt `"What model do you want to use?: "`, `LitellmModel`, agent section from
 //! `default.yaml`, DEBUG logging.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
 use bashcrab::config::AppConfig;
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
-use bashcrab::model::{CostTracking, LitellmConfig, LitellmModel};
+use bashcrab::model::{LitellmConfig, LitellmModel};
 use bashcrab::{Environment, Model};
 use clap::Parser;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
@@ -31,20 +31,28 @@ struct Args {
     model: Option<String>,
 
     /// Trajectory output path
-    #[arg(short = 'o', long = "output", default_value = "hello.traj.json")]
-    output: std::path::PathBuf,
+    #[arg(short = 'o', long = "output", hide = true)]
+    output: Option<std::path::PathBuf>,
 }
 
 fn prompt_line(msg: &str) -> Result<String> {
     eprint!("{msg}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
     Ok(line.trim().to_string())
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    if let Err(error) = run_example().await {
+        std::process::exit(bashcrab::utils::report_cli_error(&error));
+    }
+}
+
+async fn run_example() -> Result<()> {
     // D444: mini sets logging.DEBUG
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -54,44 +62,26 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let tty = std::io::stdin().is_terminal();
 
-    let task = match args.task.filter(|s| !s.is_empty()) {
+    let task = match args.task {
         Some(t) => t,
-        None if tty => {
-            let t = prompt_line("Task/problem statement: ")?;
-            if t.is_empty() {
-                bail!("task is required (pass -t/--task)");
-            }
-            t
-        }
-        None => bail!("task is required (pass -t/--task)"),
+        None => prompt_line("Task: ")?,
     };
 
-    // D443: prompt text exact match with mini hello_world.
-    let model_name = match args.model.filter(|s| !s.is_empty()) {
+    let model_name = match args.model {
         Some(m) => m,
         None => {
-            if let Ok(m) = std::env::var("MSWEA_MODEL_NAME") {
-                if !m.is_empty() {
-                    m
-                } else if tty {
-                    let m = prompt_line("What model do you want to use?")?;
-                    if m.is_empty() {
-                        bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
-                    }
-                    m
-                } else {
-                    bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
-                }
-            } else if tty {
-                let m = prompt_line("What model do you want to use?")?;
-                if m.is_empty() {
-                    bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
-                }
-                m
+            let default = std::env::var("MSWEA_MODEL_NAME").unwrap_or_default();
+            let prompt = if default.is_empty() {
+                "What model do you want to use?: ".to_string()
             } else {
-                bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
+                format!("What model do you want to use? [{default}]: ")
+            };
+            let answer = prompt_line(&prompt)?;
+            if answer.is_empty() {
+                default
+            } else {
+                answer
             }
         }
     };
@@ -104,14 +94,13 @@ async fn main() -> Result<()> {
             .or_else(|_| std::env::var("OPENAI_API_KEY"))
             .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
             .ok(),
-        cost_tracking: CostTracking::IgnoreErrors,
         ..Default::default()
     })
     .context("build LitellmModel")?;
 
     let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
     let mut cfg = AgentConfig::from(&builtin.agent);
-    cfg.output_path = Some(args.output);
+    cfg.output_path = args.output;
     cfg.mode = bashcrab::agent::InteractiveMode::Yolo;
     cfg.confirm_exit = false;
 
@@ -122,11 +111,6 @@ async fn main() -> Result<()> {
         Box::new(PlainUi::yolo()),
     );
 
-    let result = agent.run(&task).await.context("agent run")?;
-    println!(
-        "exit_status={} submission={}",
-        result.get("exit_status").map(String::as_str).unwrap_or(""),
-        result.get("submission").map(String::as_str).unwrap_or("")
-    );
+    agent.run(&task).await.context("agent run")?;
     Ok(())
 }

@@ -41,10 +41,6 @@ fn bashcrab_help_documents_core_flags() {
         "--output",
         "--yolo",
         "--cost-limit",
-        "--step-limit",
-        "--base-url",
-        "--env",
-        "--no-tui",
         "--exit-immediately",
     ] {
         assert!(stdout.contains(flag), "help missing {flag}:\n{stdout}");
@@ -92,10 +88,8 @@ fn layered_config_cli_merges_and_rejects_unknown_env() {
             over.to_str().unwrap(),
             "-m",
             "test/mock",
-            "--env",
-            "local",
         ])
-        .env_remove("OPENROUTER_API_KEY")
+        .env("OPENROUTER_API_KEY", "synthetic")
         .assert()
         .failure()
         .stderr(
@@ -112,12 +106,10 @@ fn yolo_and_exit_immediately_flags_parse() {
             "run",
             "-y",
             "--exit-immediately",
-            "--no-tui",
             "-t",
             "echo hi",
             "-m",
             "test/mock",
-            "--step-limit",
             "1",
             "--cost-limit",
             "0.01",

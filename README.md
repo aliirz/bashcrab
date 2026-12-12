@@ -31,15 +31,11 @@ Requires Rust **1.89 or newer** (MSRV in `Cargo.toml`). System packages older th
 
 | Code | Meaning |
 |------|---------|
-| 0 | `Submitted` (success) |
-| 1 | Other failure / unknown `exit_status` |
-| 2 | `LimitsExceeded` |
-| 3 | `RepeatedFormatError` |
-| 4 | `AuthenticationError` |
-| 5 | `TimeExceeded` |
+| 0 | Normal agent-flow exit: `Submitted`, `LimitsExceeded`, `TimeExceeded`, or `RepeatedFormatError` |
+| 1 | Uncaught exception; the trajectory is saved before the error propagates |
+| 130 | Ctrl+C escapes the interrupt prompt; saves without an exit message |
 
-Non-`Submitted` runs always exit non-zero.
-
+Exit status names in trajectories preserve the exception class name.
 
 ## Quickstart (OpenRouter)
 
@@ -176,3 +172,5 @@ We stay faithful to mini’s core bet: **bash only, linear history, independent 
 ## License
 
 MIT. Built with respect for [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (Princeton / Stanford SWE-agent team). Logo assets in `assets/`.
+
+Custom configuration classes: see [runtime config providers](docs/CONFIG_PROVIDERS.md).

@@ -81,6 +81,7 @@ impl UiSink for LedgerUi {
         self.state
             .begin_confirm(thought.to_string(), command.to_string(), risk.clone());
 
+        self.prompt_error = None;
         self.event_loop_until_decision().await
     }
 
@@ -91,46 +92,23 @@ impl UiSink for LedgerUi {
         cost: f64,
         cost_limit: f64,
     ) -> LimitDecision {
-        self.state
-            .begin_limits_prompt(steps, step_limit, cost, cost_limit);
-        match self.event_loop_until_decision().await {
-            ConfirmDecision::Run => {
-                // interpret as raise: double limits
-                let new_steps = if step_limit == 0 {
-                    (steps as u32 + 20).max(20)
-                } else {
-                    step_limit.saturating_mul(2).max(step_limit + 10)
-                };
-                let new_cost = if cost_limit <= 0.0 {
-                    (cost * 2.0).max(5.0)
-                } else {
-                    (cost_limit * 2.0).max(cost_limit + 1.0)
-                };
-                self.state.clear_prompt();
-                LimitDecision::Raise {
-                    step_limit: new_steps,
-                    cost_limit: new_cost,
-                }
-            }
-            _ => {
-                self.state.clear_prompt();
-                LimitDecision::Stop
-            }
-        }
+        let mut prompt = self.line_prompt();
+        let result = prompt
+            .on_limits_exceeded(steps, step_limit, cost, cost_limit)
+            .await;
+        self.finish_line_prompt(&prompt);
+        result
     }
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
-        if !self.state.confirm_exit {
-            return ConfirmDecision::Quit;
-        }
-        self.state.begin_finish_prompt(submission.to_string());
-        let d = self.event_loop_until_decision().await;
-        self.state.clear_prompt();
-        d
+        let mut prompt = self.line_prompt();
+        let result = prompt.on_agent_wants_to_finish(submission).await;
+        self.finish_line_prompt(&prompt);
+        result
     }
 
-    fn take_queued_instruction(&mut self) -> Option<String> {
-        self.state.queued_instructions.pop_front()
+    fn input_error(&self) -> Option<&str> {
+        self.prompt_error.as_deref()
     }
 
     fn set_mode(&mut self, mode: InteractiveMode) {
@@ -142,38 +120,36 @@ impl UiSink for LedgerUi {
     }
 
     async fn prompt_human_command(&mut self) -> HumanCommandResult {
-        self.state.begin_human_prompt();
-        match self.event_loop_until_decision().await {
-            ConfirmDecision::Quit => HumanCommandResult::Quit,
-            _ => match self.state.take_human_line() {
-                Some(line) if line == "__switch_yolo__" => {
-                    HumanCommandResult::SwitchMode(InteractiveMode::Yolo)
-                }
-                Some(line) if line == "__switch_confirm__" => {
-                    HumanCommandResult::SwitchMode(InteractiveMode::Confirm)
-                }
-                Some(cmd) => HumanCommandResult::Command(cmd),
-                None => HumanCommandResult::Quit,
-            },
-        }
+        let mut prompt = self.line_prompt();
+        let result = prompt.prompt_human_command().await;
+        self.finish_line_prompt(&prompt);
+        result
     }
 
     async fn prompt_interrupt_comment(&mut self) -> String {
-        self.state.phase = app::Phase::InputNote {
-            kind: app::NoteKind::Instruct,
-        };
-        self.state.input_buf.clear();
-        self.state.status_flash = Some("Interrupted — type comment, Enter".into());
-        match self.event_loop_until_decision().await {
-            ConfirmDecision::Instruct(s)
-            | ConfirmDecision::Reject(s)
-            | ConfirmDecision::Edit(s) => s,
-            _ => String::new(),
-        }
+        let mut prompt = self.line_prompt();
+        let result = prompt.prompt_interrupt_comment().await;
+        self.finish_line_prompt(&prompt);
+        result
     }
 }
 
 impl LedgerUi {
+    // Leave the alternate screen before text prompts so slash commands, history,
+    // EOF and signals have one implementation in both frontends.
+    fn line_prompt(&mut self) -> crate::agent::PlainUi {
+        self.prompt_error = None;
+        self.state.clear_prompt();
+        let mut prompt = crate::agent::PlainUi::confirm();
+        prompt.set_mode(self.state.mode);
+        prompt
+    }
+
+    fn finish_line_prompt(&mut self, prompt: &crate::agent::PlainUi) {
+        self.prompt_error = prompt.input_error().map(str::to_string);
+        self.state.mode = prompt.mode();
+    }
+
     /// Drive the TUI until the user makes a confirm-card decision.
     async fn event_loop_until_decision(&mut self) -> ConfirmDecision {
         let mut guard = match TerminalGuard::enter() {
@@ -181,7 +157,6 @@ impl LedgerUi {
             Err(_) => return ConfirmDecision::Run, // fallback
         };
 
-        let mut ctrl_c_count = 0u8;
         let deadline_tick = Duration::from_millis(100);
 
         loop {
@@ -195,15 +170,10 @@ impl LedgerUi {
                         if key.modifiers.contains(KeyModifiers::CONTROL)
                             && key.code == KeyCode::Char('c')
                         {
-                            ctrl_c_count += 1;
-                            if ctrl_c_count >= 2 {
-                                self.state.pending = None;
-                                return ConfirmDecision::Quit;
-                            }
-                            self.state.status_flash = Some("Ctrl-C again to quit".into());
-                            continue;
+                            crate::agent::record_ctrl_c();
+                            self.state.pending = None;
+                            return ConfirmDecision::Quit;
                         }
-                        ctrl_c_count = 0;
 
                         if let Some(decision) = self.state.handle_key(key) {
                             return decision;

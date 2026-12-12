@@ -68,7 +68,7 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D210** `agent_class` short names + mini import paths (`resolve_agent_class`)
 - **D254 / D265 / D278** LitellmModel construction; default litellm; `model_kwargs.api_base` / `custom_llm_provider` as routing (not body)
 - **D393 / D420 / D465** responses finish_reason mapping; global call-limit predicate; format_error templates expose `actions`
-- **D059** `execute_actions` try/finally always adds observation messages (partial outputs preserved)
+- **D059** `execute_actions` finally retains completed outputs; tool-call formatters pad unexecuted actions, text formatters omit them
 - **D072** `Switched to {mode} mode.` on slash mode change
 - **D075** bare `bashcrab-extra config` prints help (`no_args_is_help`)
 - **D122** inspector loads list or `{messages:…}` traj
@@ -98,7 +98,7 @@ Oracle / code-path checks for previously Unverified IDs (docs inventory text not
 
 | ID | Check |
 |----|--------|
-| D059 | observation placeholders for unexecuted actions (`docs_owned_parity`) |
+| D059 | tool-call placeholders / text omission for unexecuted actions (`docs_owned_parity`, `cli_review_probe.py`) |
 | D072 | `Switched to yolo/human mode.` (`docs_owned_parity`) |
 | D075 | bare `config` help (`docs_owned_parity`) |
 | D122 / D123 | list/dict traj load + `Error loading …` (`docs_owned_parity`) |
@@ -115,3 +115,21 @@ Oracle / code-path checks for previously Unverified IDs (docs inventory text not
 | D443 / D444 | hello_world LitellmModel + model prompt `"What model do you want to use?"` + default.yaml agent section |
 
 Acceptance rule unchanged: automated test asserting mini’s exact behaviour (binary name may differ; interface strings match mini).
+
+
+## December CLI parity follow-up (Ali's audit)
+
+This follow-up compares against `04d809ceab9df28f9adaed044884180159172930`.
+Earlier “Done” counts above are historical; the follow-up tests and CI evidence
+must be consulted before treating the remaining partials as closed.
+
+- D258: runtime Rust `ConfigProvider<C>` now supplies construction/defaults,
+  validation, template fields and serialization overrides. Agent constructors
+  and model/environment adapters use the same contract. See
+  [config-provider examples](docs/CONFIG_PROVIDERS.md) and `tests/config_provider.rs`.
+  Python class loading is not supported; runtime-selected Rust implementations are.
+- D428/D433: the import-time banner precedes help. Mini does **not** build an agent
+  config when showing `--help`; the building-config line belongs to actual runs.
+- D166: `Step {n:3d} (${cost:.2f})` is benchmark progress, not the interactive header.
+- D396/D398/D409 and the model-side D287/D376 strings are owned by the model PR.
+  No `src/model` files are changed by the CLI follow-up.

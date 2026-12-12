@@ -152,3 +152,21 @@ jobs:
           name: live-smoke-trajectory
           path: target/smoke/
           if-no-files-found: warn
+
+  cli-parity-oracle:
+    name: CLI parity against mini 04d809c
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install 'git+https://github.com/SWE-agent/mini-swe-agent.git@04d809ceab9df28f9adaed044884180159172930'
+      - run: cargo build --locked --bins --examples
+      - run: python scripts/cli_parity_probe.py
+      - run: python scripts/cli_review_probe.py
+      - run: cargo test --locked --doc

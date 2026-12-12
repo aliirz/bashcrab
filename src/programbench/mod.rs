@@ -10,7 +10,7 @@
 //! Each instance needs at least `instance_id` and `image_name`. Output layout
 //! matches mini / `programbench eval`: `<out>/<id>/submission.tar.gz` + traj.
 
-use crate::agent::{AgentConfig, DefaultAgent, PlainUi};
+use crate::agent::{AgentConfig, DefaultAgent};
 use crate::config::AppConfig;
 use crate::env::{get_environment, DockerEnvironment, Environment};
 // DockerEnvironment retained for typed `copy_submission_docker` helper.
@@ -329,7 +329,15 @@ async fn process_instance(
             let model = build_model(&inst_config)?;
             let mut agent_cfg = AgentConfig::from(&inst_config.agent);
             agent_cfg.output_path = Some(traj_path.clone());
-            let mut agent = DefaultAgent::new(model, env, agent_cfg, Box::new(PlainUi::yolo()));
+            let mut agent = DefaultAgent::new(
+                model,
+                env,
+                agent_cfg,
+                Box::new(crate::swebench::progress::ProgressUi {
+                    progress: progress.clone(),
+                    instance_id: iid.clone(),
+                }),
+            );
             let mut vars = Map::new();
             vars.insert("instance".into(), json!(instance.as_template_map()));
             agent.set_extra_template_vars(vars);

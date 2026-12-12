@@ -261,11 +261,7 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         Phase::EditCommand => ("edit> ".into(), state.input_buf.clone()),
         Phase::HumanCommand => ("human> ".into(), state.input_buf.clone()),
         _ => {
-            let chip = if state.queued_instructions.is_empty() {
-                String::new()
-            } else {
-                format!(" ✎ {} queued", state.queued_instructions.len())
-            };
+            let chip = "";
             let flash = state.status_flash.clone().unwrap_or_default();
             (
                 "> ".into(),

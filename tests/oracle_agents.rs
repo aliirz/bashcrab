@@ -71,7 +71,7 @@ fn default_agent_new_exposes_template_vars() {
         cwd: dir.path().to_string_lossy().into(),
         ..Default::default()
     });
-    let agent = DefaultAgent::new(
+    let mut agent = DefaultAgent::new(
         Arc::new(model) as Arc<dyn Model>,
         Arc::new(env) as Arc<dyn Environment>,
         AgentConfig {
@@ -88,6 +88,7 @@ fn default_agent_new_exposes_template_vars() {
         },
         Box::new(PlainUi::yolo()),
     );
+    agent.set_interactive(true);
     let vars = agent.get_template_vars();
     // Serialized InteractiveMode is lowercase in serde.
     let mode = vars.get("mode").cloned().unwrap_or(serde_json::Value::Null);

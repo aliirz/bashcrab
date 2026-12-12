@@ -139,17 +139,23 @@ enum Commands {
 
 #[derive(Subcommand, Debug)]
 enum ConfigAction {
+    /// Setup the global config file.
+    #[command(about = "Setup the global config file.")]
     Setup,
+    /// Set a key in the global config file.
+    #[command(about = "Set a key in the global config file.")]
     Set {
         key: Option<String>,
         value: Option<String>,
     },
-    Unset {
-        key: Option<String>,
-    },
-    /// Open the global config file in $EDITOR
+    /// Unset a key in the global config file.
+    #[command(about = "Unset a key in the global config file.")]
+    Unset { key: Option<String> },
+    /// Edit the global config file.
+    #[command(about = "Edit the global config file.")]
     Edit,
     /// Print the path to the global config file
+    #[command(hide = true)]
     Path,
 }
 
@@ -165,14 +171,13 @@ fn print_help() {
 }
 
 fn print_config_help() {
-    eprintln!("Manage the global config file\n");
-    eprintln!("Usage: bashcrab-extra config <COMMAND>\n");
-    eprintln!("Commands:");
-    eprintln!("  setup  Interactive first-run / revisit setup");
-    eprintln!("  set    Set a key in the global config");
-    eprintln!("  unset  Unset a key in the global config");
-    eprintln!("  edit   Open the global config file in $EDITOR");
-    eprintln!("  path   Print the path to the global config file");
+    println!("Utility to manage the global config file.\n\nYou can also directly edit the `.env` file in the config directory.\n\nIt is located at {}.\n", global_config_file().display());
+    println!("Usage: bashcrab-extra config <COMMAND>\n");
+    println!("Commands:");
+    println!("  setup  Setup the global config file.");
+    println!("  set    Set a key in the global config file.");
+    println!("  unset  Unset a key in the global config file.");
+    println!("  edit   Edit the global config file.");
 }
 
 fn known_top_level(cmd: &str) -> bool {
@@ -193,13 +198,20 @@ fn known_top_level(cmd: &str) -> bool {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    if let Err(error) = run_cli().await {
+        std::process::exit(bashcrab::utils::report_cli_error(&error));
+    }
+}
+
+async fn run_cli() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .with_writer(std::io::stderr)
         .init();
+    bashcrab::global_config::print_startup();
     let _ = load_global_dotenv();
 
     // D436: no args / -h / unknown top-level → print subcommand list (mini-extra).
@@ -216,7 +228,11 @@ async fn main() -> Result<()> {
         _ => {}
     }
 
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| {
+        let code = if e.use_stderr() { 1 } else { 0 };
+        let _ = e.print();
+        std::process::exit(code);
+    });
     match cli.command {
         None => {
             print_help();
@@ -225,7 +241,7 @@ async fn main() -> Result<()> {
         Some(Commands::Config { action: None }) => {
             // D075 — bare `config` prints help (typer no_args_is_help).
             print_config_help();
-            Ok(())
+            std::process::exit(2)
         }
         Some(Commands::Config {
             action: Some(action),
@@ -373,7 +389,6 @@ fn run_config(action: ConfigAction) -> Result<()> {
             };
             set_key(&key, &value)?;
             let _ = reload_global_dotenv();
-            println!("set {key} in {}", global_config_file().display());
             Ok(())
         }
         ConfigAction::Unset { key } => {
@@ -383,7 +398,6 @@ fn run_config(action: ConfigAction) -> Result<()> {
             };
             unset_key(&key)?;
             let _ = reload_global_dotenv();
-            println!("unset {key} in {}", global_config_file().display());
             Ok(())
         }
         ConfigAction::Edit => {

@@ -9,7 +9,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Exact multiline bottom toolbar text from mini (HTML stripped to plain).
 pub const MULTILINE_TOOLBAR: &str =
@@ -60,16 +60,24 @@ pub fn append_file_history(path: &Path, entry: &str) -> io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
-    writeln!(f, "# {ts:.6}")?;
+    // prompt_toolkit FileHistory uses datetime.datetime.now(), including microseconds.
+    writeln!(
+        f,
+        "\n# {}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.6f")
+    )?;
     for line in entry.lines() {
         writeln!(f, "+{line}")?;
     }
-    writeln!(f)?;
     Ok(())
+}
+
+/// Store submitted single-line prompts in the same FileHistory as multiline input.
+pub fn record_history(text: &str) {
+    if !text.is_empty() {
+        let _ = ensure_global_config_dir();
+        let _ = append_file_history(&interactive_history_path(), text);
+    }
 }
 
 /// Direction of prompt_toolkit incremental search (`SearchDirection`).
@@ -372,6 +380,7 @@ pub fn multiline_prompt() -> io::Result<String> {
             let _ = append_file_history(&hist_path, &text);
             Ok(text)
         }
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
         Err(_) => {
             // Fall back if raw mode unavailable.
             let text = multiline_prompt_piped()?;
@@ -486,12 +495,16 @@ fn multiline_prompt_raw(history: &[String]) -> io::Result<String> {
                 continue;
             }
 
+            if ctrl && key.code == KeyCode::Char('c') {
+                crate::agent::record_ctrl_c();
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
             match key.code {
                 KeyCode::Esc => {
                     esc_armed = true;
                     redraw(&lines, row, col, esc_armed, None)?;
                 }
-                KeyCode::Enter if esc_armed => {
+                KeyCode::Enter if esc_armed || key.modifiers.contains(KeyModifiers::ALT) => {
                     // Esc, then Enter → submit (D432).
                     let text = lines.join("\n");
                     eprint!("\r\n");

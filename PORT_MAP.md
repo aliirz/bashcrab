@@ -55,8 +55,8 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 | `minisweagent.agents` | function | `get_agent` | `src/agent/mod.rs::DefaultAgent::new` | Partial |  |
 | `minisweagent.agents.default` | class | `AgentConfig` | `src/agent/mod.rs::AgentConfig` | Done |  |
 | `minisweagent.agents.default` | class | `DefaultAgent` | `src/agent/mod.rs::DefaultAgent` | Done |  |
-| `minisweagent.agents.default` | method | `DefaultAgent.__init__` | `src/agent/mod.rs::DefaultAgent::new` | Done | Python `config_class=` injectable subclass → Documented exception D258 (typed `AgentConfig` + YAML/JSON overlays; no runtime config_class) |
-| `minisweagent.*.config_class` | kwarg | `config_class=` (agents/models/envs) | `(n/a — typed *Config + serde overlays)` | Documented exception | **D258:** mini passes a Python config subclass into `__init__`; Rust has no equivalent injectable class — configs are serde structs filled from YAML/JSON/`-c` overlays |
+| `minisweagent.agents.default` | method | `DefaultAgent.__init__` | `src/agent/mod.rs::DefaultAgent::new` | Done | Runtime `ConfigProvider<AgentConfig>` constructor; see D258 |
+| `minisweagent.*.config_class` | kwarg | `config_class=` (agents/models/envs) | `src/config_provider.rs::ConfigProvider` | Done | **D258:** runtime-selected Rust construction, validation, template and serialization hooks; agent constructor and model/environment adapters; `tests/config_provider.rs`, `docs/CONFIG_PROVIDERS.md` |
 | `minisweagent.agents.default` | method | `DefaultAgent.get_template_vars` | `src/agent/mod.rs::DefaultAgent::get_template_vars` | Done |  |
 | `minisweagent.agents.default` | method | `DefaultAgent.add_messages` | `src/agent/mod.rs::DefaultAgent::add_messages` | Done |  |
 | `minisweagent.agents.default` | method | `DefaultAgent.handle_uncaught_exception` | `src/agent/mod.rs::DefaultAgent::handle_uncaught_exception` | Done |  |

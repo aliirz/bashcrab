@@ -244,17 +244,19 @@ async fn g34_http_400_invalid_model_aborts_without_retry_spin() {
         Box::new(PlainUi::yolo()),
     );
     let started = Instant::now();
-    let result = agent
+    let error = agent
         .run("say hi")
         .await
-        .expect("agent returns Ok with exit_status");
+        .expect_err("uncaught errors propagate after saving");
+    assert!(!error.to_string().is_empty());
+    let result = agent.trajectory();
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
         "400 must fail fast; took {:?}",
         started.elapsed()
     );
-    let status = result.get("exit_status").map(String::as_str).unwrap_or("");
-    let sub = result.get("submission").cloned().unwrap_or_default();
+    let status = result.info.exit_status.as_str();
+    let sub = result.info.submission.clone();
     assert!(
         status == "ModelError"
             || sub.contains("ClientError")

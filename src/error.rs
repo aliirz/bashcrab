@@ -36,6 +36,9 @@ pub enum BashcrabError {
     #[error("authentication failed: {0}")]
     Auth(String),
 
+    #[error("{name}: {message}")]
+    Uncaught { name: String, message: String },
+
     #[error("{0}")]
     Other(String),
 }
@@ -167,3 +170,19 @@ impl AgentFlowError {
 }
 
 pub type Result<T> = std::result::Result<T, BashcrabError>;
+
+impl BashcrabError {
+    pub fn exception_name(&self) -> &str {
+        match self {
+            Self::Uncaught { name, .. } => name,
+            Self::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => "EOFError",
+            Self::Io(_) => "OSError",
+            Self::Template(_) => "UndefinedError",
+            Self::Auth(_) => "AuthenticationError",
+            Self::Config(_) | Self::Environment(_) => "ValueError",
+            Self::Json(_) => "JSONDecodeError",
+            Self::Yaml(_) => "YAMLError",
+            _ => "RuntimeError",
+        }
+    }
+}

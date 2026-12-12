@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi, LAST_RUN_TRAJ_NAME};
-use bashcrab::config::{resolve_model_name, validate_class_flags, AppConfig};
+use bashcrab::config::{resolve_agent_class, resolve_model_name, validate_class_flags, AppConfig};
 use bashcrab::env::get_environment;
 use bashcrab::global_config::{
     configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
@@ -11,7 +11,7 @@ use bashcrab::global_config::{
 use bashcrab::model::OpenRouterModel;
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,86 +20,110 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "bashcrab",
-    about = "A minimal bash-only coding agent harness (mini-swe-agent philosophy, Rust)",
-    version
+    about = "Run mini-SWE-agent in your local environment.
+
+More information about the usage: https://mini-swe-agent.com/latest/usage/mini/",
+    version,
+    disable_help_subcommand = true
 )]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
 
-    /// Task / problem statement (interactive default command)
+    /// Task/problem statement
     #[arg(short = 't', long = "task", global = true)]
     task: Option<String>,
 
-    /// Model id (OpenRouter / OpenAI-compatible)
+    /// Model to use
     #[arg(short = 'm', long = "model", global = true)]
     model: Option<String>,
 
-    /// Model class hint (e.g. openrouter, openai-compat) — stored for future registry
-    #[arg(long = "model-class", global = true)]
+    /// Model class to use (e.g., 'litellm' or 'minisweagent.models.litellm_model.LitellmModel')
+    #[arg(long = "model-class", global = true, help_heading = "Advanced")]
     model_class: Option<String>,
 
-    /// Agent class hint (e.g. interactive, default)
-    #[arg(long = "agent-class", global = true)]
+    /// Agent class to use (e.g., 'interactive' or 'minisweagent.agents.interactive.InteractiveAgent')
+    #[arg(long = "agent-class", global = true, help_heading = "Advanced")]
     agent_class: Option<String>,
 
-    /// Environment class (local | docker | …)
-    #[arg(long = "environment-class", global = true)]
+    /// Environment class to use (e.g., 'local' or 'minisweagent.environments.local.LocalEnvironment')
+    #[arg(long = "environment-class", global = true, help_heading = "Advanced")]
     environment_class: Option<String>,
 
     /// Path to config files, filenames, or key-value pairs.
     ///
     /// IMPORTANT: If you set this option, the default config file will not be used.
-    /// So you need to explicitly set it e.g. with `-c mini.yaml <other options>`.
+    /// So you need to explicitly set it e.g., with -c mini.yaml <other options>
+    ///
     /// Multiple configs will be recursively merged.
+    ///
+    /// Examples:
+    ///
+    /// -c model.model_kwargs.temperature=0 You forgot to add the default config file! See above.
+    ///
+    /// -c mini.yaml -c model.model_kwargs.temperature=0.5
+    ///
+    /// -c swebench.yaml agent.mode=yolo
     #[arg(short = 'c', long = "config", global = true)]
     config: Vec<String>,
 
-    /// Output trajectory path (.traj.json)
+    /// Output trajectory file
     #[arg(short = 'o', long = "output", global = true)]
     output: Option<PathBuf>,
 
-    /// Run without confirmation (yolo)
+    /// Run without confirmation
     #[arg(short = 'y', long = "yolo", global = true)]
     yolo: bool,
 
-    /// Cost limit (0 disables)
-    #[arg(short = 'l', long = "cost-limit", global = true)]
+    /// Cost limit. Set to 0 to disable.
+    #[arg(
+        short = 'l',
+        long = "cost-limit",
+        global = true,
+        help = "Cost limit. Set to 0 to disable."
+    )]
     cost_limit: Option<f64>,
 
     /// Step limit (0 disables)
-    #[arg(long = "step-limit", global = true)]
+    #[arg(long = "step-limit", global = true, hide = true)]
     step_limit: Option<u32>,
 
     /// OpenAI-compatible base URL (default: OpenRouter)
-    #[arg(long = "base-url", global = true)]
+    #[arg(long = "base-url", global = true, hide = true)]
     base_url: Option<String>,
 
     /// Environment: local | docker (shorthand for --environment-class)
-    #[arg(long = "env", global = true, default_value = "local")]
+    #[arg(long = "env", global = true, hide = true, default_value = "local")]
     env_kind: String,
 
     /// Docker image (when --env docker)
-    #[arg(long = "image", global = true)]
+    #[arg(long = "image", global = true, hide = true)]
     image: Option<String>,
 
     /// Disable the Ledger TUI; use plain line output
-    #[arg(long = "no-tui", global = true)]
+    #[arg(long = "no-tui", global = true, hide = true)]
     no_tui: bool,
 
-    /// Exit immediately when the agent wants to finish (no confirm)
-    #[arg(long = "exit-immediately", global = true)]
+    /// Exit immediately when the agent wants to finish instead of prompting.
+    #[arg(
+        long = "exit-immediately",
+        global = true,
+        help_heading = "Advanced",
+        help = "Exit immediately when the agent wants to finish instead of prompting."
+    )]
     exit_immediately: bool,
 }
 
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Non-interactive run (requires --task)
+    #[command(hide = true)]
     Run {
         #[arg(short = 't', long = "task")]
         task: String,
     },
     /// Manage the global config file (alias of `bashcrab-extra config`)
+    #[command(hide = true)]
     Config {
         #[command(subcommand)]
         action: ConfigCmd,
@@ -108,11 +132,14 @@ enum Commands {
 
 #[derive(Subcommand, Debug)]
 enum ConfigCmd {
+    /// Setup the global config file.
     Setup,
+    /// Set a key in the global config file.
     Set {
         key: Option<String>,
         value: Option<String>,
     },
+    /// Unset a key in the global config file.
     Unset {
         key: Option<String>,
     },
@@ -121,7 +148,13 @@ enum ConfigCmd {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    if let Err(error) = run_cli().await {
+        std::process::exit(bashcrab::utils::report_cli_error(&error));
+    }
+}
+
+async fn run_cli() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
@@ -129,35 +162,50 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    bashcrab::global_config::print_startup();
     let _ = load_global_dotenv();
     // Touch global stats early so limit banner prints once (mini parity).
     let _ = bashcrab::model::global_model_stats();
-    let cli = Cli::parse();
+    let config_help = format!(
+        "{}\n[default: {}]",
+        Cli::command()
+            .get_arguments()
+            .find(|a| a.get_id() == "config")
+            .and_then(|a| a.get_long_help().or_else(|| a.get_help()))
+            .unwrap(),
+        default_config_path()
+    );
+    let output_help = format!(
+        "Output trajectory file [default: {}]",
+        global_config_dir().join(LAST_RUN_TRAJ_NAME).display()
+    );
+    let matches = Cli::command()
+        .disable_version_flag(true)
+        .arg(
+            clap::Arg::new("version")
+                .long("version")
+                .short('V')
+                .action(clap::ArgAction::Version)
+                .hide(true),
+        )
+        .mut_arg("config", |a| {
+            a.help(config_help.clone()).long_help(config_help)
+        })
+        .mut_arg("output", |a| a.help(output_help))
+        .try_get_matches()
+        .unwrap_or_else(|e| {
+            let code = if e.use_stderr() { 1 } else { 0 };
+            let _ = e.print();
+            std::process::exit(code);
+        });
+    let cli = Cli::from_arg_matches(&matches)?;
 
     if let Some(Commands::Config { action }) = &cli.command {
         return run_config_cmd(action);
     }
 
-    // First-run global config setup (interactive TTYs only).
-    if cli.command.is_none() && std::io::stdin().is_terminal() {
-        let _ = configure_if_first_time();
-    }
-
-    validate_class_flags(
-        cli.model_class.as_deref(),
-        cli.agent_class.as_deref(),
-        cli.environment_class.as_deref(),
-    )?;
-
-    // mini `__init__`: print global config path unless MSWEA_SILENT_STARTUP.
-    if std::env::var("MSWEA_SILENT_STARTUP").is_err()
-        && std::env::var("BASHCRAB_SILENT_STARTUP").is_err()
-    {
-        let _ = ensure_global_config_dir();
-        eprintln!(
-            "Loading global config from '{}'",
-            global_config_file().display()
-        );
+    if cli.command.is_none() {
+        configure_if_first_time()?;
     }
 
     // Explicit `-c` does NOT auto-load mini.yaml (mini parity). Empty → default_for_cli.
@@ -165,12 +213,18 @@ async fn main() -> Result<()> {
     let config_specs: Vec<String> = if cli.config.is_empty() {
         let default_spec = std::env::var("BASHCRAB_MINI_CONFIG_PATH")
             .or_else(|_| std::env::var("MSWEA_MINI_CONFIG_PATH"))
-            .unwrap_or_else(|_| "mini.yaml".into());
+            .unwrap_or_else(|_| default_config_path());
         vec![default_spec]
     } else {
         cli.config.clone()
     };
-    eprintln!("Building agent config from specs: {config_specs:?}");
+    let specs = config_specs
+        .iter()
+        .map(|s| bashcrab::utils::python_repr(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    println!("Building agent config from specs: [{specs}]");
+    validate_class_flags(cli.model_class.as_deref(), cli.agent_class.as_deref(), None)?;
 
     let mut config = if cli.config.is_empty() {
         AppConfig::default_for_cli()?
@@ -191,6 +245,16 @@ async fn main() -> Result<()> {
     }
     if let Some(c) = &cli.environment_class {
         config.environment.environment_class = Some(c.clone());
+    }
+    let interactive_agent = config
+        .agent
+        .agent_class
+        .as_deref()
+        .and_then(resolve_agent_class)
+        != Some("default");
+    if !interactive_agent {
+        config.agent.mode = "yolo".into();
+        config.agent.confirm_exit = false;
     }
     // Resolve model (CLI / config / env) — exact mini error when unset.
     let model_name = resolve_model_name(cli.model.as_deref(), &config)?;
@@ -234,7 +298,8 @@ async fn main() -> Result<()> {
     };
 
     // `run` is PlainUi (no TUI) but still defaults to **confirm** unless `-y`.
-    let use_tui = !cli.no_tui
+    let use_tui = interactive_agent
+        && !cli.no_tui
         && !matches!(cli.command, Some(Commands::Run { .. }))
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
         && std::io::IsTerminal::is_terminal(&std::io::stdout());
@@ -246,6 +311,7 @@ async fn main() -> Result<()> {
     }
 
     let model = build_model(&config)?;
+    validate_class_flags(None, None, cli.environment_class.as_deref())?;
     let env = build_env(&config).await?;
 
     let mode = if cli.yolo {
@@ -288,14 +354,25 @@ async fn main() -> Result<()> {
             Box::new(p)
         };
         let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
+        agent.set_interactive(interactive_agent);
         let result = agent.run(&task).await?;
         if let Some(path) = &output_path {
-            eprintln!("Saved trajectory to '{}'", path.display());
+            println!("Saved trajectory to '{}'", path.display());
         }
         let status = result.get("exit_status").map(|s| s.as_str()).unwrap_or("");
-        println!("exit_status={status}");
         exit_for_status(status);
     }
+}
+
+fn default_config_path() -> String {
+    std::env::var("BASHCRAB_MINI_CONFIG_PATH")
+        .or_else(|_| std::env::var("MSWEA_MINI_CONFIG_PATH"))
+        .unwrap_or_else(|_| {
+            bashcrab::config::get_config_path("mini")
+                .and_then(|p| p.canonicalize().map_err(Into::into))
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| "mini.yaml".into())
+        })
 }
 
 /// Multiline task prompt (mini: `_multiline_prompt` + FileHistory / Esc+Enter toolbar).
@@ -334,6 +411,7 @@ async fn run_with_tui(
 
     let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
+    agent.set_interactive(true);
     let result = agent.run(task).await?;
 
     eprintln!(
@@ -401,7 +479,6 @@ fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {
             };
             set_key(&key, &value)?;
             let _ = reload_global_dotenv();
-            println!("set {key} in {}", global_config_file().display());
         }
         ConfigCmd::Unset { key } => {
             let key = match key {
@@ -416,7 +493,6 @@ fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {
             };
             unset_key(&key)?;
             let _ = reload_global_dotenv();
-            println!("unset {key} in {}", global_config_file().display());
         }
         ConfigCmd::Edit => {
             ensure_global_config_dir()?;
@@ -446,13 +522,36 @@ async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
 }
 
 fn exit_for_status(status: &str) -> ! {
-    let code = match status {
-        "Submitted" | "" => 0,
-        "LimitsExceeded" => 2,
-        "RepeatedFormatError" => 3,
-        "AuthenticationError" => 4,
-        "TimeExceeded" => 5,
+    std::process::exit(exit_code(status));
+}
+
+fn exit_code(status: &str) -> i32 {
+    // InterruptAgentFlow exits return normally in mini; only uncaught exceptions fail.
+    match status {
+        "Submitted" | "" | "LimitsExceeded" | "RepeatedFormatError" | "TimeExceeded" => 0,
         _ => 1,
-    };
-    std::process::exit(code);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn exception_flow_exit_codes_match_mini() {
+        for status in [
+            "Submitted",
+            "LimitsExceeded",
+            "RepeatedFormatError",
+            "TimeExceeded",
+        ] {
+            assert_eq!(super::exit_code(status), 0);
+        }
+        for status in [
+            "BadRequestError",
+            "EOFError",
+            "RuntimeError",
+            "KeyboardInterrupt",
+        ] {
+            assert_eq!(super::exit_code(status), 1);
+        }
+    }
 }

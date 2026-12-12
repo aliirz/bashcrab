@@ -2,7 +2,6 @@
 
 use crate::agent::{AgentEvent, ConfirmDecision, InteractiveMode, RiskAssessment};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -75,7 +74,6 @@ pub struct LedgerState {
     pub selected: usize,
     pub pending: Option<PendingConfirm>,
     pub input_buf: String,
-    pub queued_instructions: VecDeque<String>,
     pub status_flash: Option<String>,
     pub paused: bool,
     pub started: Instant,
@@ -90,6 +88,7 @@ pub struct LedgerState {
 }
 
 pub struct LedgerUi {
+    pub(super) prompt_error: Option<String>,
     pub state: LedgerState,
 }
 
@@ -104,6 +103,7 @@ impl LedgerUi {
     ) -> Self {
         let git_branch = detect_git_branch(&cwd);
         Self {
+            prompt_error: None,
             state: LedgerState {
                 model_name,
                 cwd,
@@ -120,7 +120,6 @@ impl LedgerUi {
                 selected: 0,
                 pending: None,
                 input_buf: String::new(),
-                queued_instructions: VecDeque::new(),
                 status_flash: None,
                 paused: false,
                 started: Instant::now(),
@@ -507,6 +506,7 @@ impl LedgerState {
             }
             KeyCode::Enter => {
                 let text = self.input_buf.trim().to_string();
+                crate::prompt_user::record_history(&text);
                 self.input_buf.clear();
                 match kind {
                     NoteKind::Reject => {
@@ -528,20 +528,9 @@ impl LedgerState {
                         }))
                     }
                     NoteKind::Instruct => {
-                        if self.pending.is_some() {
-                            self.pending = None;
-                            self.phase = Phase::Idle;
-                            Some(ConfirmDecision::Instruct(text))
-                        } else {
-                            // queue for next step
-                            if !text.is_empty() {
-                                self.queued_instructions.push_back(text);
-                                self.status_flash =
-                                    Some(format!("✎ {} queued", self.queued_instructions.len()));
-                            }
-                            self.phase = Phase::Idle;
-                            None
-                        }
+                        self.pending = None;
+                        self.phase = Phase::Idle;
+                        Some(ConfirmDecision::Instruct(text))
                     }
                     NoteKind::LimitsRaise => Some(ConfirmDecision::Run),
                 }
@@ -605,6 +594,7 @@ impl LedgerState {
             }
             KeyCode::Enter => {
                 let text = self.input_buf.trim().to_string();
+                crate::prompt_user::record_history(&text);
                 self.input_buf.clear();
                 match text.as_str() {
                     "" => None,

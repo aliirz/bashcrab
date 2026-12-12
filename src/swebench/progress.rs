@@ -190,6 +190,48 @@ fn shorten_left(s: &str, max_len: usize) -> String {
     format!("...{}", &s[s.len() - (max_len - 3)..])
 }
 
+/// Batch query progress uses the same UiSink events as the interactive frontend.
+pub struct ProgressUi {
+    pub progress: std::sync::Arc<BatchProgress>,
+    pub instance_id: String,
+}
+
+#[async_trait::async_trait]
+impl crate::agent::UiSink for ProgressUi {
+    fn on_event(&mut self, _: crate::agent::AgentEvent) {}
+    fn on_step(&mut self, step: u64, cost: f64) {
+        self.progress
+            .update_instance_status(&self.instance_id, &step_status(step, cost));
+    }
+    fn mode(&self) -> crate::agent::InteractiveMode {
+        crate::agent::InteractiveMode::Yolo
+    }
+    async fn confirm_command(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &crate::agent::RiskAssessment,
+    ) -> crate::agent::ConfirmDecision {
+        crate::agent::ConfirmDecision::Run
+    }
+    async fn on_limits_exceeded(
+        &mut self,
+        _: u64,
+        _: u32,
+        _: f64,
+        _: f64,
+    ) -> crate::agent::LimitDecision {
+        crate::agent::LimitDecision::Stop
+    }
+    async fn on_agent_wants_to_finish(&mut self, _: &str) -> crate::agent::ConfirmDecision {
+        crate::agent::ConfirmDecision::Run
+    }
+}
+
+pub fn step_status(step: u64, cost: f64) -> String {
+    format!("Step {step:3} (${cost:.2})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

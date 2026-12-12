@@ -336,8 +336,15 @@ async fn process_instance(
         Ok(env) => {
             let mut agent_cfg = AgentConfig::from(&config.agent);
             agent_cfg.output_path = Some(traj_path.clone());
-            let mut agent =
-                DefaultAgent::new(model.clone(), env, agent_cfg, Box::new(PlainUi::yolo()));
+            let mut agent = DefaultAgent::new(
+                model.clone(),
+                env,
+                agent_cfg,
+                Box::new(crate::swebench::progress::ProgressUi {
+                    progress: progress.clone(),
+                    instance_id: instance_id.clone(),
+                }),
+            );
             progress.update_instance_status(&instance_id, "Running");
             let outcome = match agent.run(&task).await {
                 Ok(info) => (

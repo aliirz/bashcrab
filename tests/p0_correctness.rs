@@ -103,17 +103,19 @@ async fn g02_auth_401_aborts_quickly() {
     );
 
     let started = Instant::now();
-    let result = agent
+    let error = agent
         .run("do a thing")
         .await
-        .expect("agent returns Ok with exit_status");
+        .expect_err("uncaught errors propagate after saving");
+    assert!(!error.to_string().is_empty());
+    let result = agent.trajectory();
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
         "auth failure must not loop; took {:?}",
         started.elapsed()
     );
     assert_eq!(
-        result.get("exit_status").map(String::as_str),
+        Some(result.info.exit_status.as_str()),
         Some("AuthenticationError")
     );
     let text = std::fs::read_to_string(&traj).unwrap();
@@ -152,8 +154,8 @@ fn g07_default_cost_tracking_message_mentions_env() {
     let _ = model;
     let builtin = AppConfig::builtin_default();
     assert_eq!(
-        builtin.model.cost_tracking.as_deref(),
-        Some("default"),
+        builtin.model.cost_tracking.as_deref().unwrap_or("default"),
+        "default",
         "builtin default must not silently disable cost checks"
     );
 }

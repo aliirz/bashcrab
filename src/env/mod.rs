@@ -401,17 +401,9 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             let cc = contree::config_from_section(section)?;
             Ok(Arc::new(ContreeEnvironment::new(cc).await?))
         }
-        other => {
-            let resolved = other.rsplit(['.', ':']).next().unwrap_or(other);
-            Err(BashcrabError::Environment(format!(
-                "Unknown environment type: {other} (resolved to {resolved}, available: {})",
-                environment_aliases()
-                    .iter()
-                    .map(|(k, _)| *k)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )))
-        }
+        _ => Err(BashcrabError::Environment(unknown_environment_message(
+            raw_class,
+        ))),
     }
 }
 
@@ -589,6 +581,11 @@ fn hostname() -> Option<String> {
         .map(|s| s.trim().to_string())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .or_else(|| std::env::var("COMPUTERNAME").ok())
+}
+
+pub fn unknown_environment_message(spec: &str) -> String {
+    const MAPPING: &str = "{'docker': 'minisweagent.environments.docker.DockerEnvironment', 'singularity': 'minisweagent.environments.singularity.SingularityEnvironment', 'local': 'minisweagent.environments.local.LocalEnvironment', 'swerex_docker': 'minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment', 'swerex_modal': 'minisweagent.environments.extra.swerex_modal.SwerexModalEnvironment', 'bubblewrap': 'minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment', 'contree': 'minisweagent.environments.extra.contree.ContreeEnvironment'}";
+    format!("Unknown environment type: {spec} (resolved to {spec}, available: {MAPPING})")
 }
 
 #[cfg(test)]
