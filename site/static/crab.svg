@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">
+<g transform="translate(256 256) scale(0.65) translate(-512 -497)">
+  <defs>
+    <g id="side" fill="#E5603B">
+      <path d="M262 248 C205 258 168 300 172 348 C176 395 215 421 257 415 C302 408 331 360 322 302 L247 357 Z" stroke="#E5603B" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M232 405 C228 462 256 492 312 502" fill="none" stroke="#E5603B" stroke-width="48" stroke-linecap="round"/>
+      <path d="M300 612 C250 588 218 628 218 712" fill="none" stroke="#E5603B" stroke-width="40" stroke-linecap="round"/>
+      <path d="M300 690 C272 684 254 702 252 738" fill="none" stroke="#E5603B" stroke-width="34" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <use href="#side"/>
+  <use href="#side" transform="translate(1024 0) scale(-1 1)"/>
+  <rect x="370" y="338" width="284" height="130" rx="46" fill="#E5603B"/>
+  <rect x="292" y="416" width="440" height="330" rx="74" fill="#E5603B"/>
+  <ellipse cx="441" cy="396" rx="11" ry="20" fill="#0F1117"/>
+  <ellipse cx="583" cy="396" rx="11" ry="20" fill="#0F1117"/>
+  <g fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M497 530 C492 508 476 500 458 500 C436 500 424 512 424 530 C424 548 438 556 458 562 C478 568 494 576 494 596 C494 616 478 628 458 628 C438 628 424 618 418 598" stroke-width="27"/>
+    <path d="M458 482 V500 M458 628 V650" stroke-width="15"/>
+  </g>
+  <rect x="525" y="628" width="94" height="26" rx="8" fill="#fff"/>
+</g>
+</svg>

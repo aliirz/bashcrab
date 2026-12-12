@@ -9,7 +9,7 @@ readme = "README.md"
 repository = "https://github.com/aliirz/bashcrab"
 keywords = ["agent", "llm", "coding", "bash", "openrouter"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["tmp/", "docs/superpowers/"]
+exclude = ["tmp/", "docs/superpowers/", "site/"]
 
 [[bin]]
 name = "bashcrab"
