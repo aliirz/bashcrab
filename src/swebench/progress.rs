@@ -143,7 +143,7 @@ impl BatchProgress {
             .lock()
             .map(|g| {
                 let mut rows: Vec<_> = g.iter().collect();
-                rows.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+                rows.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
                 rows.iter()
                     .map(|(k, v)| {
                         let recent =

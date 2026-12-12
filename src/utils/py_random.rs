@@ -77,7 +77,7 @@ impl PythonRandom {
         for i in 0..N {
             let x = (self.mt[i] & UPPER_MASK) | (self.mt[(i + 1) % N] & LOWER_MASK);
             let mut x_a = x >> 1;
-            if x % 2 != 0 {
+            if !x.is_multiple_of(2) {
                 x_a ^= MATRIX_A;
             }
             self.mt[i] = self.mt[(i + M) % N] ^ x_a;
