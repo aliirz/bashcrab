@@ -1,14 +1,17 @@
 //! OpenAI-compatible chat completions client (OpenRouter-first).
 
 use crate::error::{AgentFlowError, BashcrabError, Result};
+use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
+use crate::model::global_stats::global_model_stats;
+use crate::model::multimodal::expand_multimodal_content;
 use crate::model::parse::{parse_actions, DEFAULT_ACTION_REGEX};
 use crate::model::toolcall::{
     bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
     parse_toolcall_actions, ToolCallRef,
 };
 use crate::model::{Action, CommandOutput, Message, MessageExtra, Model};
+use crate::template::strict_env;
 use async_trait::async_trait;
-use minijinja::Environment as JinjaEnv;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -92,6 +95,12 @@ pub struct OpenRouterConfig {
     /// G10: tool-calling (default) vs text fences.
     #[serde(default)]
     pub action_mode: ActionMode,
+    /// G13: `default_end` or unset/null.
+    #[serde(default)]
+    pub set_cache_control: Option<String>,
+    /// G14: empty string disables multimodal expansion.
+    #[serde(default)]
+    pub multimodal_regex: String,
 }
 
 fn default_cost_tracking() -> CostTracking {
@@ -172,6 +181,8 @@ impl Default for OpenRouterConfig {
             output_cost_per_token: None,
             // G10: mini v2 default is native tool-calling.
             action_mode: ActionMode::ToolCalling,
+            set_cache_control: None,
+            multimodal_regex: String::new(),
         }
     }
 }
@@ -217,23 +228,30 @@ impl OpenRouterModel {
     }
 
     /// Strip `extra` before sending to the API (mini does the same).
-    fn prepare_messages(messages: &[Message]) -> Vec<Value> {
-        messages
-            .iter()
-            .filter(|m| m.role != "exit")
-            .map(|m| {
-                let mut obj = json!({
-                    "role": m.role,
-                    "content": m.content_str(),
-                });
-                if let Value::Object(map) = &mut obj {
-                    for (k, v) in &m.rest {
-                        map.insert(k.clone(), v.clone());
-                    }
+    fn prepare_messages(&self, messages: &[Message]) -> Result<Vec<Value>> {
+        let mut prepared = Vec::new();
+        for m in messages.iter().filter(|m| m.role != "exit") {
+            let mut obj = json!({
+                "role": m.role,
+                "content": m.content_str(),
+            });
+            if let Value::Object(map) = &mut obj {
+                for (k, v) in &m.rest {
+                    map.insert(k.clone(), v.clone());
                 }
-                obj
-            })
-            .collect()
+            }
+            if !self.config.multimodal_regex.is_empty() {
+                obj = expand_multimodal_content(obj, &self.config.multimodal_regex)
+                    .map_err(BashcrabError::Model)?;
+            }
+            prepared.push(obj);
+        }
+        // G13: auto cache control for Claude-family when unset.
+        let mode = auto_cache_control_for_model(
+            &self.config.model_name,
+            self.config.set_cache_control.as_deref(),
+        );
+        set_cache_control(prepared, mode.as_deref()).map_err(BashcrabError::Model)
     }
 
     async fn request_once(&self, messages: &[Value]) -> Result<Value> {
@@ -418,7 +436,7 @@ impl OpenRouterModel {
 #[async_trait]
 impl Model for OpenRouterModel {
     async fn query(&self, messages: &[Message]) -> std::result::Result<Message, AgentFlowError> {
-        let prepared = Self::prepare_messages(messages);
+        let prepared = self.prepare_messages(messages).map_err(Self::to_fatal)?;
         let response = self
             .request_with_retries(&prepared)
             .await
@@ -437,6 +455,9 @@ impl Model for OpenRouterModel {
             *c += cost;
         }
         self.n_calls.fetch_add(1, Ordering::Relaxed);
+        if let Err(msg) = global_model_stats().add(cost) {
+            return Err(AgentFlowError::fatal("GlobalModelStats", msg.clone(), msg));
+        }
 
         let choice = response
             .pointer("/choices/0")
@@ -536,7 +557,7 @@ impl Model for OpenRouterModel {
             .map_err(Into::into);
         }
 
-        let mut env = JinjaEnv::new();
+        let mut env = strict_env();
         env.add_template("observation", &self.config.observation_template)?;
         let tmpl = env.get_template("observation")?;
 

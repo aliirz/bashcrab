@@ -2,7 +2,8 @@
 
 use crate::error::AgentFlowError;
 use crate::model::{Action, CommandOutput, Message, MessageExtra};
-use minijinja::{context, Environment};
+use crate::template::strict_env;
+use minijinja::context;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -150,7 +151,7 @@ fn render_format_error(
     has_tool_calls: bool,
     finish_reason: Option<&str>,
 ) -> Result<String, minijinja::Error> {
-    let mut env = Environment::new();
+    let mut env = strict_env();
     env.add_template("format_error", template)?;
     let tmpl = env.get_template("format_error")?;
     let ctx = context! {
@@ -180,7 +181,7 @@ pub fn format_toolcall_observation_messages(
         owned.push(not_executed.clone());
     }
 
-    let mut env = Environment::new();
+    let mut env = strict_env();
     env.add_template("observation", observation_template)?;
     let tmpl = env.get_template("observation")?;
 

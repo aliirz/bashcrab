@@ -13,16 +13,17 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 |------|--------|-------|
 | GitHub issue run script | **Intentionally different** | Removed in mini v2 — do not implement |
 | Visual UI (`-v`) | **Intentionally different** | Removed in mini v2 — Ledger TUI is the interactive surface |
-| Contree (G30) | **Intentionally different** (pending decision) | Niche; may stay N/A with rationale |
+| Contree (G30) | — | Not intentionally different; public SDK exists — track as Missing until implemented |
 
 ## Counts (live)
 
 | Status | Count |
 |--------|------:|
-| Done | 10 (G01–G09, G10) |
-| Partial | G12, G15–G17, G19, G25, G31 |
-| Missing | G11, G13–G14, G18, G20–G24, G26–G29, G32–G38 |
-| Intentionally different | GitHub issue, `-v`, G30 (likely N/A) |
+| Done | 14 (G01–G10, G13 partial→Done path, G18, G35; see table) |
+| Partial | G12, G14, G15–G17, G19, G25, G31, G36–G37 |
+| Missing / in flight | G11, G20–G24, G26–G29, G32–G34, G38, BENCHMARKS |
+| Intentionally different | GitHub issue mode, visual `-v` only |
+| G30 Contree | **In progress** — uses public [`contree-sdk`](https://github.com/nebius/contree-sdk) / [contree.dev](https://contree.dev); not proprietary-closed. Implement against SDK protocol (or document blocked only if API unreachable). |
 
 ## P0 — correctness in claimed behaviour
 
@@ -44,13 +45,13 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 |----|------|--------|
 | G10 | Native tool-calling (v2 **DEFAULT**) | **Done** (`openrouter` / `ActionMode::ToolCalling`; `openrouter_textbased` kept) |
 | G11 | Responses API model classes | **Missing** |
-| G12 | Full provider message round-trip | **Partial** (assistant `rest` keeps tool_calls/reasoning; content still string) |
-| G13 | Prompt-cache control | **Missing** |
-| G14 | Multimodal content | **Missing** |
+| G12 | Full provider message round-trip | **Partial** (`rest` keeps provider fields; content still string — list-of-blocks in flight) |
+| G13 | Prompt-cache control | **Done** (`set_cache_control` + Claude auto-default) |
+| G14 | Multimodal content | **Partial** (expand helper + config wired; Message.content list I/O pending) |
 | G15 | Config resolution & builtins | **Partial** (key=value + layered) |
 | G16 | CLI flag parity | **Partial** |
 | G17 | Global config / `.env` / MSWEA_* | **Partial** (`MSWEA_COST_TRACKING`, retry env) |
-| G18 | Global model stats | **Missing** |
+| G18 | Global model stats | **Done** |
 | G19 | Interactive-agent parity (human/whitelist/Ctrl-C) | **Partial** |
 | G20 | SWE-bench batch | **Missing** |
 | G21 | Dataset loading without Python `datasets` | **Missing** |
@@ -67,19 +68,23 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G27 | Singularity | **Missing** |
 | G28 | Bubblewrap | **Missing** |
 | G29 | SWE-ReX Docker/Modal | **Missing** |
-| G30 | ConTree | **Intentionally different** (likely N/A) |
+| G30 | ConTree | **Missing** (implementable via public contree-sdk — not intentionally different) |
 | G31 | Docker/env config wiring | **Partial** |
-| G32–G38 | Extra models, retry, StrictUndefined, traj API, docs | **Missing** / **Partial** |
+| G32–G34 | Extra models / meta / retry | **Missing** (models PR in flight) |
+| G35 | StrictUndefined | **Done** |
+| G36–G37 | Template vars / traj save merge | **Partial** |
+| G38 | Docs/examples | **Missing** |
 
-## PR merge order
+## PR merge order (Ali merges — agents do not merge)
 
-1. **parity-p0** (#6) — G01–G09 → `main` first — CI green: https://github.com/aliirz/bashcrab/actions/runs/48951099655
-2. **parity-toolcall** — G10 (+ G12 partial) — stacks on p0 / main after #6
-3. **parity-envs / swebench** (#5) — G20–G22, G27–G31 — rebase after #6
-4. **parity-extras** (#3) — G15–G19, G23–G24 (no GitHub issue) — rebase after #6
-5. **parity-audit** (#2) — living PARITY.md (superseded content folded into later PRs)
-6. **parity-models / responses** — G11–G14, G32–G34
-7. **parity-benchmarks** — BENCHMARKS.md + G25 remainder
+1. **#6** `parity-p0` — G01–G09 — CI green https://github.com/aliirz/bashcrab/actions/runs/48951099655
+2. **#7** `parity-toolcall` — G10 — CI green https://github.com/aliirz/bashcrab/actions/runs/48951535816
+3. **parity-agent** — G13/G14/G18/G35/G36–G37 (this branch) — stacks on #7
+4. **parity-models** — G11–G12 finish, G32–G34 — stacks on toolcall/agent
+5. **#5** `parity-swebench` — G20–G22, G21, G26–G31 (incl. Contree) — rebase after #6/#7
+6. **#3** `parity-extras` — G15–G19, G23–G24 — rebase after #6/#7
+7. **parity-benchmarks** — G25 remainder, G38, BENCHMARKS.md
+8. **#2** `parity-audit` — superseded living doc; fold/close when ready
 
 ## Benchmarks
 

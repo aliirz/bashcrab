@@ -84,12 +84,43 @@ impl Trajectory {
     }
 
     pub fn save(&self, path: &Path) -> crate::error::Result<()> {
+        self.save_with_extra(path, &[])
+    }
+
+    /// Save with deep-merged extra objects into `info` (G37).
+    pub fn save_with_extra(&self, path: &Path, extra_dicts: &[Value]) -> crate::error::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = serde_json::to_string_pretty(self)?;
+        let mut doc = serde_json::to_value(self)?;
+        if let Value::Object(root) = &mut doc {
+            if let Some(Value::Object(info)) = root.get_mut("info") {
+                for extra in extra_dicts {
+                    if let Value::Object(map) = extra {
+                        for (k, v) in map {
+                            deep_merge_json(
+                                info.entry(k.clone()).or_insert(Value::Null),
+                                v.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let text = serde_json::to_string_pretty(&doc)?;
         std::fs::write(path, text)?;
         Ok(())
+    }
+}
+
+fn deep_merge_json(dst: &mut Value, src: Value) {
+    match (dst, src) {
+        (Value::Object(d), Value::Object(s)) => {
+            for (k, v) in s {
+                deep_merge_json(d.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (d, s) => *d = s,
     }
 }
 

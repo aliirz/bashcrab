@@ -12,8 +12,8 @@ use crate::config::AgentSection;
 use crate::env::Environment;
 use crate::error::{AgentFlowError, Result};
 use crate::model::{Message, Model};
+use crate::template::strict_env;
 use crate::trajectory::Trajectory;
-use minijinja::Environment as JinjaEnv;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -110,12 +110,27 @@ impl DefaultAgent {
     }
 
     fn render_template(&self, template: &str) -> Result<String> {
-        let mut env = JinjaEnv::new();
+        let mut env = strict_env();
         env.add_template("t", template)?;
         let tmpl = env.get_template("t")?;
         let vars = self.get_template_vars();
         let ctx = Value::Object(vars.into_iter().collect());
         Ok(tmpl.render(ctx)?)
+    }
+
+    /// Extra template variables for this run (G36).
+    pub fn set_extra_template_vars(&mut self, vars: Map<String, Value>) {
+        self.extra_template_vars = vars;
+    }
+
+    /// Run with additional template variables merged into the agent context (G36).
+    pub async fn run_with_vars(
+        &mut self,
+        task: &str,
+        extra: Map<String, Value>,
+    ) -> Result<HashMap<String, String>> {
+        self.extra_template_vars.extend(extra);
+        self.run(task).await
     }
 
     fn add_messages(&mut self, msgs: Vec<Message>) {

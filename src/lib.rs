@@ -9,6 +9,7 @@ pub mod config;
 pub mod env;
 pub mod error;
 pub mod model;
+pub mod template;
 pub mod trajectory;
 pub mod tui;
 

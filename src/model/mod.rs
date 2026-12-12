@@ -1,9 +1,15 @@
 //! Model layer: chat completions clients and action parsing.
 
+mod cache_control;
+mod global_stats;
+mod multimodal;
 mod openrouter;
 mod parse;
 mod toolcall;
 
+pub use cache_control::{auto_cache_control_for_model, set_cache_control};
+pub use global_stats::{global_model_stats, GlobalModelStats};
+pub use multimodal::expand_multimodal_content;
 pub use openrouter::{ActionMode, CostTracking, OpenRouterConfig, OpenRouterModel};
 // Re-export for callers / tests.
 pub use parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REGEX};
