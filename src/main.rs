@@ -1,14 +1,14 @@
 //! bashcrab CLI — interactive Ledger TUI + non-interactive `run`.
 
 use anyhow::{bail, Context, Result};
-use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
+use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi, LAST_RUN_TRAJ_NAME};
 use bashcrab::config::{resolve_model_name, validate_class_flags, AppConfig};
 use bashcrab::env::{
     DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
 };
 use bashcrab::global_config::{
-    configure_if_first_time, ensure_global_config_dir, global_config_file, load_global_dotenv,
-    reload_global_dotenv, set_key, setup_interactive, unset_key,
+    configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
+    load_global_dotenv, reload_global_dotenv, set_key, setup_interactive, unset_key,
 };
 use bashcrab::model::OpenRouterModel;
 use bashcrab::tui::create_ledger_ui;
@@ -50,7 +50,8 @@ struct Cli {
     environment_class: Option<String>,
 
     /// YAML config path(s) and/or `key=value` overlays, merged left-to-right.
-    /// Default: builtin default.yaml when omitted.
+    /// Default: builtin mini.yaml / `MSWEA_MINI_CONFIG_PATH` when omitted.
+    /// Explicit `-c` does **not** auto-load mini.yaml (include it yourself if wanted).
     #[arg(short = 'c', long = "config", global = true)]
     config: Vec<String>,
 
@@ -148,7 +149,15 @@ async fn main() -> Result<()> {
         cli.environment_class.as_deref(),
     )?;
 
-    // Explicit `-c` does NOT auto-load default.yaml (mini parity). Empty → default_for_cli.
+    // Print global config dir at startup (mini: path printed when you start).
+    if std::env::var("MSWEA_SILENT_STARTUP").is_err()
+        && std::env::var("BASHCRAB_SILENT_STARTUP").is_err()
+    {
+        let dir = ensure_global_config_dir().unwrap_or_else(|_| global_config_dir());
+        eprintln!("Global config dir: {}", dir.display());
+    }
+
+    // Explicit `-c` does NOT auto-load mini.yaml (mini parity). Empty → default_for_cli.
     let mut config = if cli.config.is_empty() {
         AppConfig::default_for_cli()?
     } else {
@@ -210,20 +219,16 @@ async fn main() -> Result<()> {
         }
     };
 
-    let noninteractive =
-        matches!(cli.command, Some(Commands::Run { .. })) || cli.yolo && cli.no_tui;
+    // `run` is PlainUi (no TUI) but still defaults to **confirm** unless `-y`.
     let use_tui = !cli.no_tui
         && !matches!(cli.command, Some(Commands::Run { .. }))
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
         && std::io::IsTerminal::is_terminal(&std::io::stdout());
 
-    // Default trajectory path
+    // Default trajectory: under global config dir (mini: last_mini_run.traj.json).
     if config.agent.output_path.is_none() {
-        let dir = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("bashcrab");
-        let _ = std::fs::create_dir_all(&dir);
-        config.agent.output_path = Some(dir.join("last_run.traj.json"));
+        let dir = ensure_global_config_dir().unwrap_or_else(|_| global_config_dir());
+        config.agent.output_path = Some(dir.join(LAST_RUN_TRAJ_NAME));
     }
 
     let model = build_model(&config)?;
@@ -232,6 +237,7 @@ async fn main() -> Result<()> {
     let mode = if cli.yolo {
         InteractiveMode::Yolo
     } else {
+        // Default mode is confirm for both TUI and plain `run` (mini).
         InteractiveMode::parse(&config.agent.mode)
     };
 
@@ -239,7 +245,7 @@ async fn main() -> Result<()> {
     agent_cfg.mode = mode;
     let output_path = agent_cfg.output_path.clone();
 
-    if use_tui && !noninteractive {
+    if use_tui {
         let result = run_with_tui(
             model,
             env,
@@ -258,7 +264,8 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|| "(none)".into())
         );
     } else {
-        let ui: Box<dyn bashcrab::agent::UiSink> = if cli.yolo || noninteractive {
+        // Confirm by default; yolo only with `-y` (or config mode=yolo).
+        let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
             Box::new(PlainUi::yolo())
         } else {
             let mut p = PlainUi::confirm();

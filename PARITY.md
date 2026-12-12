@@ -46,7 +46,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |------|------|----------|--------|
 | `-t` / `--task` | yes | yes | **done** |
 | `-m` / `--model` | yes | yes | **done** |
-| `-c` / `--config` (multi, merge) | yes + `key=value` | yes + path/`MSWEA_CONFIG_DIR`/builtins + `key=value` JSON | **done** (G15) |
+| `-c` / `--config` (multi, merge) | yes + `key=value`; default `mini.yaml` / `MSWEA_MINI_CONFIG_PATH`; explicit `-c` skips implicit default | yes + path/`MSWEA_CONFIG_DIR`/builtins + `key=value` JSON; default **mini.yaml** | **done** (G15) |
 | `-o` / `--output` | yes (default last run traj) | yes | **partial** (data-local last-run path) |
 | `-y` / `--yolo` | yes | yes | **done** |
 | `-l` / `--cost-limit` | yes | yes | **done** |
@@ -69,9 +69,12 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |---------|------|----------|--------|
 | `DefaultAgent` loop | yes | yes | **done** |
 | `InteractiveAgent` (human/confirm/yolo) | yes | Ledger + PlainUi | **done** — human mode in PlainUi + Ledger |
-| Slash commands `/y` `/c` `/u` `/h` | yes | PlainUi + human `/y` `/c` `/u` `/h` `/m`; Ledger keys | **done** (G19) |
+| Slash commands `/y` `/c` `/u` `/h` `/m` | yes | PlainUi: Already-in-mode re-prompt, `/y` approve+switch, `/u`→human exact msg, `/h` mini help; Ledger keys | **done** (G19) |
+| Confirm Enter approve / reject text / `/u` | yes | Exact mini reject + SwitchToHuman (no double-wrap); destructive typed-`y` on top | **done** (G19) |
 | `whitelist_actions` | yes | `re.match` start-anchored in confirm path | **done** (G19) |
-| Ctrl-C interrupt → comment / second quit+save | yes | **done** | G19 |
+| Ctrl-C interrupt → slash handler + Temporary interruption | yes | PlainUi slash/mode → `Temporary interruption caught.` / `Interrupted by user: …` | **done** (G19) |
+| Global config dir print + last traj there | yes (`last_mini_run.traj.json`) | prints dir; saves `last_bashcrab_run.traj.json` under global config dir | **done** (G15/G19) |
+| Default mode confirm (TUI + run) | yes | confirm unless `-y`; `run` no longer forces yolo | **done** (G19) |
 | `confirm_exit` | yes | yes | **done** |
 | Step / cost / wall-time limits | yes | yes | **done** |
 | Limit re-prompt on exceed | yes | Ledger LimitDecision | **partial** |
@@ -163,11 +166,11 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 
 | ID | Item | Status |
 |----|------|--------|
-| G15 | Config resolution (`-c` path / `MSWEA_CONFIG_DIR` / builtins / overlays) | **done** |
+| G15 | Config resolution (`-c` path / `MSWEA_CONFIG_DIR` / builtins / overlays); default **mini.yaml** / `MSWEA_MINI_CONFIG_PATH`; explicit `-c` skips implicit mini; traj under global config dir | **done** |
 | G16 | Class flags + multiline task + unknown YAML reject | **done** |
-| G17 | Global config dir / `.env` / `bashcrab config` / first-run / no-default-model text | **done** |
+| G17 | Global config dir / `.env` / `bashcrab config` / first-run / no-default-model text; startup prints global config dir | **done** |
 | G18 | `GlobalModelStats` + exact limit error + concurrent test | **done** |
-| G19 | Human mode format, slash cmds, whitelist `re.match`, Ctrl-C | **done** |
+| G19 | Human `User command:` format; slash `/y`/`/c`/`/u`/`/h`/`/m` + Already-in-mode; confirm Enter/reject/`/u`; whitelist `re.match`; Ctrl-C Temporary interruption; default confirm for TUI+run; destructive typed-`y` kept | **done** |
 | G23 | Inspector | **done** |
 | G24 | `bashcrab-extra` | **done** |
 

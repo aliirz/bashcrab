@@ -172,19 +172,25 @@ impl AppConfig {
             .expect("builtin default.yaml must parse")
     }
 
+    /// Embedded [`mini.yaml`](../config/mini.yaml) — the mini CLI default.
+    pub fn builtin_mini() -> Self {
+        Self::from_yaml_str(include_str!("../config/mini.yaml"))
+            .expect("builtin mini.yaml must parse")
+    }
+
     /// Default config when no `-c` is given: `MSWEA_MINI_CONFIG_PATH` /
-    /// `BASHCRAB_MINI_CONFIG_PATH`, else embedded `default.yaml`.
+    /// `BASHCRAB_MINI_CONFIG_PATH`, else embedded **`mini.yaml`** (mini parity).
     ///
     /// **Important:** when the user passes any explicit `-c`, this default is
-    /// **not** auto-loaded (mini parity) — include `-c default` / `-c mini_textbased`
-    /// yourself if you need the builtin base under overlays.
+    /// **not** auto-loaded (mini parity) — include `-c mini.yaml` /
+    /// `-c mini_textbased` yourself if you need the builtin base under overlays.
     pub fn default_for_cli() -> Result<Self> {
         if let Ok(path) = std::env::var("BASHCRAB_MINI_CONFIG_PATH")
             .or_else(|_| std::env::var("MSWEA_MINI_CONFIG_PATH"))
         {
             return Self::from_spec(&path);
         }
-        Ok(Self::builtin_default())
+        Ok(Self::builtin_mini())
     }
 
     /// Deep-merge another config on top (CLI overrides, extra -c files).
@@ -660,6 +666,84 @@ mod tests {
         assert!(cfg.agent.system_template.contains("bash"));
         assert!(cfg.agent.instance_template.contains("{{task}}"));
         assert_eq!(cfg.agent.cost_limit, 3.0);
+    }
+
+    #[test]
+    fn builtin_mini_matches_upstream_shape() {
+        let cfg = AppConfig::builtin_mini();
+        assert_eq!(cfg.agent.mode, "confirm");
+        assert!((cfg.agent.cost_limit - 3.0).abs() < f64::EPSILON);
+        assert!(cfg.agent.system_template.contains("helpful assistant"));
+        assert!(cfg.agent.instance_template.contains("{{task}}"));
+        assert!(cfg
+            .model
+            .observation_template
+            .as_deref()
+            .unwrap_or("")
+            .contains("returncode"));
+        assert!(cfg
+            .model
+            .format_error_template
+            .as_deref()
+            .unwrap_or("")
+            .contains("Tool call error"));
+        assert_eq!(
+            cfg.environment.env.get("PAGER").map(String::as_str),
+            Some("cat")
+        );
+        assert_eq!(
+            cfg.environment.env.get("TQDM_DISABLE").map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn default_for_cli_mini_yaml_and_mswea_mini_config_path() {
+        // Single test so env mutations stay serialized within this function.
+        std::env::remove_var("MSWEA_MINI_CONFIG_PATH");
+        std::env::remove_var("BASHCRAB_MINI_CONFIG_PATH");
+        let cfg = AppConfig::default_for_cli().unwrap();
+        assert_eq!(cfg.agent.mode, "confirm");
+        assert!(cfg.agent.system_template.contains("helpful assistant"));
+        // mini.yaml is toolcall-oriented, not mswea_bash_command fences.
+        assert!(!cfg.agent.system_template.contains("mswea_bash_command"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom.yaml");
+        std::fs::write(
+            &path,
+            "agent:\n  mode: yolo\n  cost_limit: 9\n  system_template: CUSTOM\n  instance_template: '{{task}}'\n",
+        )
+        .unwrap();
+        std::env::set_var("MSWEA_MINI_CONFIG_PATH", &path);
+        let cfg = AppConfig::default_for_cli().unwrap();
+        std::env::remove_var("MSWEA_MINI_CONFIG_PATH");
+        assert_eq!(cfg.agent.mode, "yolo");
+        assert!((cfg.agent.cost_limit - 9.0).abs() < f64::EPSILON);
+        assert_eq!(cfg.agent.system_template.trim(), "CUSTOM");
+    }
+
+    #[test]
+    fn explicit_c_skips_implicit_mini_default() {
+        // Overlay-only first spec must NOT merge mini.yaml underneath.
+        let cfg = AppConfig::load_from_specs(&["agent.mode=human".into()]).unwrap();
+        assert_eq!(cfg.agent.mode, "human");
+        // Starts from AppConfig::default() (textbased fences), not embedded mini.yaml
+        // (toolcall-oriented, no mswea_bash_command fence).
+        assert!(
+            cfg.agent.system_template.contains("mswea_bash_command"),
+            "overlay-only must not auto-load mini.yaml"
+        );
+        assert!(cfg.model.observation_template.is_none());
+    }
+
+    #[test]
+    fn bare_mini_yaml_stem_resolves() {
+        let cfg = AppConfig::load_from_specs(&["mini.yaml".into()]).unwrap();
+        assert_eq!(cfg.agent.mode, "confirm");
+        assert!((cfg.agent.cost_limit - 3.0).abs() < f64::EPSILON);
+        let cfg2 = AppConfig::load_from_specs(&["mini".into()]).unwrap();
+        assert_eq!(cfg2.agent.mode, "confirm");
     }
 
     #[test]

@@ -1,6 +1,10 @@
 //! UI-agnostic hooks so the agent core never depends on ratatui / stdin details.
 
 use crate::agent::risk::RiskAssessment;
+use crate::agent::slash::{
+    finalize_interrupt_note, handle_slash_line, help_text, interpret_confirm_line,
+    ConfirmLineDecision, SlashOutcome,
+};
 use crate::agent::InteractiveMode;
 use async_trait::async_trait;
 use std::io::{self, Write};
@@ -9,10 +13,13 @@ use std::io::{self, Write};
 #[derive(Debug, Clone)]
 pub enum ConfirmDecision {
     Run,
-    /// Run this command and switch to YOLO for the rest of the run (Shift-Y).
+    /// Run this command and switch to YOLO for the rest of the run (Shift-Y / `/y`).
     RunAndYolo,
     Edit(String),
+    /// User rejection text only — agent wraps once with mini's reject sentence.
     Reject(String),
+    /// `/u` from confirm — agent interrupts with exact switch-human message (no wrap).
+    SwitchToHuman,
     Instruct(String),
     Quit,
 }
@@ -94,7 +101,7 @@ pub trait UiSink: Send {
     fn set_mode(&mut self, _mode: InteractiveMode) {}
 
     fn mode(&self) -> InteractiveMode {
-        InteractiveMode::Yolo
+        InteractiveMode::Confirm
     }
 
     /// Prompt for a user-typed bash command (human mode).
@@ -209,62 +216,132 @@ impl UiSink for PlainUi {
         command: &str,
         risk: &RiskAssessment,
     ) -> ConfirmDecision {
+        // Yolo (or `-y`): execute without prompting. Non-TTY still prompts when
+        // mode is confirm so piped stdin tests work; EOF → Quit.
         if self.yolo || self.mode == InteractiveMode::Yolo {
-            return ConfirmDecision::Run;
-        }
-        if !self.stdout_is_tty {
+            // Destructive gate still applies in Ledger; PlainUi yolo skips typed-y
+            // (batch/CI). Ledger keeps typed-y on top for TUI.
             return ConfirmDecision::Run;
         }
 
         loop {
             print!("Execute `{command}`");
             if risk.requires_typed_confirm {
+                // bashcrab extra on top of mini: typed `y` for destructive.
                 print!(" [destructive: {} — type y to confirm]", risk.summary);
             } else {
-                print!("? [Enter/y/Yolo/edit/reject /h] ");
+                print!("? [Enter confirm / comment reject /h] ");
             }
             let _ = io::stdout().flush();
-            let Some(line) = read_user_line_maybe_multiline() else {
+            let Some(raw) = read_user_line_maybe_multiline() else {
                 return ConfirmDecision::Quit;
             };
-            let line = line.trim();
+
+            // Destructive gate sits ON TOP of mini confirm semantics.
             if risk.requires_typed_confirm {
+                let line = raw.trim();
+                // Allow mode slash commands even on destructive prompts.
+                match handle_slash_line(self.mode, line) {
+                    SlashOutcome::Help => {
+                        println!("{}", help_text(self.mode));
+                        continue;
+                    }
+                    SlashOutcome::Multiline => {
+                        if let Some(body) = read_multiline_body() {
+                            // treat multiline body as reject comment
+                            return ConfirmDecision::Reject(body);
+                        }
+                        continue;
+                    }
+                    SlashOutcome::AlreadyInMode { message } => {
+                        println!("{message}");
+                        continue;
+                    }
+                    SlashOutcome::Switched {
+                        mode,
+                        line: tok,
+                        message,
+                    } => {
+                        println!("{message}");
+                        self.set_mode(mode);
+                        match tok.as_str() {
+                            "/y" => {
+                                // Still require typed y for destructive even after /y?
+                                // Mini would approve; we keep typed-y on top → re-prompt.
+                                continue;
+                            }
+                            "/u" => return ConfirmDecision::SwitchToHuman,
+                            _ => continue,
+                        }
+                    }
+                    SlashOutcome::Passthrough(_) => {}
+                }
                 return if line == "y" || line == "Y" {
                     ConfirmDecision::Run
                 } else if line == "Yolo" || line == "YOLO" {
                     ConfirmDecision::RunAndYolo
                 } else if line.is_empty() {
+                    // Enter alone does NOT approve destructive.
                     ConfirmDecision::Reject("destructive command not confirmed".into())
                 } else {
                     ConfirmDecision::Reject(line.into())
                 };
             }
-            match line {
-                "" | "y" | "Y" | "/y" => return ConfirmDecision::Run,
-                "Yolo" | "YOLO" | "shift-y" => return ConfirmDecision::RunAndYolo,
-                "/u" => {
-                    self.set_mode(InteractiveMode::Human);
-                    return ConfirmDecision::Reject(
-                        "Commands not executed. Switching to human mode".into(),
-                    );
+
+            let (mode, decision, msg) = interpret_confirm_line(self.mode, &raw);
+            if let Some(m) = &msg {
+                if m != "/m" {
+                    println!("{m}");
                 }
-                "/c" => {
-                    self.set_mode(InteractiveMode::Confirm);
-                    return ConfirmDecision::Run;
-                }
-                "/h" => {
-                    println!(
-                        "Current mode: {}\n/y confirm · /c confirm · /u human · /m multiline",
-                        self.mode.as_str().to_lowercase()
-                    );
+            }
+            if mode != self.mode {
+                self.set_mode(mode);
+            }
+            match decision {
+                ConfirmLineDecision::Reprompt => {
+                    if msg.as_deref() == Some("/m") {
+                        if let Some(body) = read_multiline_body() {
+                            let (mode, decision, msg) = interpret_confirm_line(self.mode, &body);
+                            if let Some(m) = msg {
+                                println!("{m}");
+                            }
+                            if mode != self.mode {
+                                self.set_mode(mode);
+                            }
+                            match decision {
+                                ConfirmLineDecision::Approve { switch_to_yolo } => {
+                                    return if switch_to_yolo {
+                                        ConfirmDecision::RunAndYolo
+                                    } else {
+                                        ConfirmDecision::Run
+                                    };
+                                }
+                                ConfirmLineDecision::SwitchHuman => {
+                                    return ConfirmDecision::SwitchToHuman;
+                                }
+                                ConfirmLineDecision::Reject(text) => {
+                                    return ConfirmDecision::Reject(text);
+                                }
+                                ConfirmLineDecision::Reprompt => continue,
+                            }
+                        }
+                    }
                     continue;
                 }
-                "q" => return ConfirmDecision::Quit,
-                other if other.starts_with("e ") => {
-                    return ConfirmDecision::Edit(other[2..].to_string());
+                ConfirmLineDecision::Approve { switch_to_yolo } => {
+                    return if switch_to_yolo {
+                        ConfirmDecision::RunAndYolo
+                    } else {
+                        ConfirmDecision::Run
+                    };
                 }
-                other if !other.is_empty() => return ConfirmDecision::Reject(other.into()),
-                _ => return ConfirmDecision::Run,
+                ConfirmLineDecision::SwitchHuman => {
+                    return ConfirmDecision::SwitchToHuman;
+                }
+                ConfirmLineDecision::Reject(text) => {
+                    // Plain reject text only — agent wraps once.
+                    return ConfirmDecision::Reject(text);
+                }
             }
         }
     }
@@ -335,77 +412,123 @@ impl UiSink for PlainUi {
     }
 
     async fn prompt_human_command(&mut self) -> HumanCommandResult {
-        if !self.stdout_is_tty {
-            return HumanCommandResult::Quit;
-        }
         loop {
-            print!("human> ");
+            print!("> ");
             let _ = io::stdout().flush();
-            let line = match read_user_line_maybe_multiline() {
+            let line = match read_user_line_raw() {
                 None => return HumanCommandResult::Quit,
                 Some(l) => l,
             };
-            let line = line.trim();
-            match line {
-                "" => continue,
-                "/q" | "q" => return HumanCommandResult::Quit,
-                "/y" => {
-                    println!("Switched to yolo mode.");
-                    self.set_mode(InteractiveMode::Yolo);
-                    return HumanCommandResult::SwitchMode(InteractiveMode::Yolo);
-                }
-                "/c" => {
-                    println!("Switched to confirm mode.");
-                    self.set_mode(InteractiveMode::Confirm);
-                    return HumanCommandResult::SwitchMode(InteractiveMode::Confirm);
-                }
-                "/u" => {
-                    println!("Already in human mode.");
+            match handle_slash_line(self.mode, &line) {
+                SlashOutcome::Help => {
+                    println!("{}", help_text(self.mode));
                     continue;
                 }
-                "/h" => {
-                    println!(
-                        "Current mode: human\n\
-                         /y yolo · /c confirm · /u human · /m multiline · /q quit"
-                    );
+                SlashOutcome::Multiline => {
+                    if let Some(body) = read_multiline_body() {
+                        if body.trim().is_empty() {
+                            continue;
+                        }
+                        return HumanCommandResult::Command(body);
+                    }
                     continue;
                 }
-                other => return HumanCommandResult::Command(other.to_string()),
+                SlashOutcome::AlreadyInMode { message } => {
+                    println!("{message}");
+                    continue;
+                }
+                SlashOutcome::Switched { mode, message, .. } => {
+                    println!("{message}");
+                    self.set_mode(mode);
+                    return HumanCommandResult::SwitchMode(mode);
+                }
+                SlashOutcome::Passthrough(text) => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    if text == "/q" || text == "q" {
+                        return HumanCommandResult::Quit;
+                    }
+                    return HumanCommandResult::Command(text.to_string());
+                }
             }
         }
     }
 
     async fn prompt_interrupt_comment(&mut self) -> String {
-        if !self.stdout_is_tty {
-            return String::new();
+        println!("Interrupted. Type a comment/command (/h for available commands)");
+        loop {
+            print!("> ");
+            let _ = io::stdout().flush();
+            let line = match read_user_line_raw() {
+                None => return finalize_interrupt_note(""),
+                Some(l) => l,
+            };
+            match handle_slash_line(self.mode, &line) {
+                SlashOutcome::Help => {
+                    println!("{}", help_text(self.mode));
+                    continue;
+                }
+                SlashOutcome::Multiline => {
+                    let body = read_multiline_body().unwrap_or_default();
+                    return finalize_interrupt_note(&body);
+                }
+                SlashOutcome::AlreadyInMode { message } => {
+                    println!("{message}");
+                    continue;
+                }
+                SlashOutcome::Switched {
+                    mode,
+                    line: tok,
+                    message,
+                } => {
+                    println!("{message}");
+                    self.set_mode(mode);
+                    // Mode-only → Temporary interruption caught. (mini)
+                    return finalize_interrupt_note(&tok);
+                }
+                SlashOutcome::Passthrough(text) => {
+                    return finalize_interrupt_note(&text);
+                }
+            }
         }
-        println!("Interrupted. Type a comment/command (/h for commands, /m multiline)");
-        print!("> ");
-        let _ = io::stdout().flush();
-        read_user_line_maybe_multiline().unwrap_or_default()
     }
 }
 
-fn read_user_line_maybe_multiline() -> Option<String> {
+fn read_user_line_raw() -> Option<String> {
     let mut line = String::new();
-    if io::stdin().read_line(&mut line).is_err() {
-        return None;
+    match io::stdin().read_line(&mut line) {
+        Ok(0) => None, // EOF
+        Err(_) => None,
+        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
     }
-    let trimmed = line.trim();
-    if trimmed == "/m" {
-        println!("multiline (empty line to finish):");
-        let mut lines = Vec::new();
-        loop {
-            let mut l = String::new();
-            if io::stdin().read_line(&mut l).is_err() {
-                break;
+}
+
+fn read_multiline_body() -> Option<String> {
+    println!("multiline (empty line to finish):");
+    let mut lines = Vec::new();
+    loop {
+        let mut l = String::new();
+        match io::stdin().read_line(&mut l) {
+            Ok(0) => break,
+            Err(_) => break,
+            Ok(_) => {
+                if l.trim().is_empty() {
+                    break;
+                }
+                lines.push(l.trim_end_matches(['\r', '\n']).to_string());
             }
-            if l.trim().is_empty() {
-                break;
-            }
-            lines.push(l.trim_end_matches(['\r', '\n']).to_string());
         }
-        return Some(lines.join("\n"));
     }
-    Some(trimmed.to_string())
+    Some(lines.join("\n"))
+}
+
+/// Read one line; `/m` expands to a multiline body (mini).
+fn read_user_line_maybe_multiline() -> Option<String> {
+    let line = read_user_line_raw()?;
+    if line.trim() == "/m" {
+        return read_multiline_body();
+    }
+    Some(line.trim().to_string())
 }

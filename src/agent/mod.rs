@@ -4,6 +4,7 @@ mod hooks;
 mod interactive;
 mod interrupt;
 mod risk;
+pub mod slash;
 
 pub use hooks::{
     AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
@@ -11,6 +12,10 @@ pub use hooks::{
 pub use interactive::{InteractiveAgent, InteractiveMode};
 pub use interrupt::{ctrl_c_count, install_ctrl_c_handler, take_ctrl_c_delta};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
+pub use slash::{
+    help_text, human_command_content, interrupted_by_user, rejection_message, LAST_RUN_TRAJ_NAME,
+    SWITCH_HUMAN_MESSAGE, TEMPORARY_INTERRUPTION,
+};
 
 use crate::config::AgentSection;
 use crate::env::Environment;
@@ -241,13 +246,14 @@ impl DefaultAgent {
                 )));
             }
             let note = self.ui.prompt_interrupt_comment().await;
+            // UI already applies finalize_interrupt_note (empty/mode → Temporary…).
             let note = if note.trim().is_empty() {
-                "Temporary interruption caught.".to_string()
+                TEMPORARY_INTERRUPTION.to_string()
             } else {
                 note
             };
             return Err(AgentFlowError::user_interruption(
-                format!("Interrupted by user: {note}"),
+                interrupted_by_user(&note),
                 "UserInterruption",
             ));
         }
@@ -266,7 +272,7 @@ impl DefaultAgent {
                         cost: self.cost,
                     });
                     // Exact mini interactive human-mode format (space after colon).
-                    let content = format!("User command: \n```bash\n{command}\n```");
+                    let content = human_command_content(&command);
                     let message = Message {
                         role: "user".into(),
                         content: Some(content),
@@ -382,6 +388,7 @@ impl DefaultAgent {
             match decision {
                 ConfirmDecision::Run => {}
                 ConfirmDecision::RunAndYolo => {
+                    self.config.mode = InteractiveMode::Yolo;
                     self.ui.set_mode(InteractiveMode::Yolo);
                 }
                 ConfirmDecision::Edit(edited) => {
@@ -392,11 +399,19 @@ impl DefaultAgent {
                     ))]);
                     command = edited;
                 }
-                ConfirmDecision::Reject(note) => {
+                ConfirmDecision::SwitchToHuman => {
+                    self.config.mode = InteractiveMode::Human;
+                    self.ui.set_mode(InteractiveMode::Human);
+                    // Exact mini interrupt content — do NOT wrap again.
                     return Err(AgentFlowError::user_interruption(
-                        format!(
-                            "Commands not executed. The user rejected your commands with the following message: {note}"
-                        ),
+                        SWITCH_HUMAN_MESSAGE.to_string(),
+                        "UserRejection",
+                    ));
+                }
+                ConfirmDecision::Reject(note) => {
+                    // Wrap plain user text once (mini).
+                    return Err(AgentFlowError::user_interruption(
+                        rejection_message(&note),
                         "UserRejection",
                     ));
                 }
@@ -445,6 +460,14 @@ impl DefaultAgent {
                             return Err(AgentFlowError::user_interruption(
                                 format!("The user added a new task: {task}"),
                                 "UserNewTask",
+                            ));
+                        }
+                        ConfirmDecision::SwitchToHuman => {
+                            self.config.mode = InteractiveMode::Human;
+                            self.ui.set_mode(InteractiveMode::Human);
+                            return Err(AgentFlowError::user_interruption(
+                                "Switched to human mode.",
+                                "UserInterruption",
                             ));
                         }
                         ConfirmDecision::Quit
