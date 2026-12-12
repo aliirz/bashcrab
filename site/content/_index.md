@@ -5,7 +5,7 @@ sort_by = "weight"
 +++
 Inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). Written in Rust.
 
-Give bashcrab a task in your checkout. In the Ledger, you can read the next command, edit it, or send the agent back with a note before anything runs.
+Give bashcrab a task in your checkout. It prints plain output by default and asks before each command. Add `--tui` for the Ledger, where you can read the next command, edit it, or send the agent back with a note before anything runs.
 
 ## Build from source
 
@@ -14,7 +14,7 @@ With Rust 1.89 or newer:
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach 60abd26f
+git switch --detach 9c31de0
 cargo install --path . --locked
 ```
 
@@ -23,11 +23,11 @@ cargo install --path . --locked
 [Set up a model](@/install.md), then ask a question about the checkout:
 
 ```sh
-bashcrab --model-class openrouter -m openai/gpt-4o \
+bashcrab --tui -m openrouter/anthropic/claude-sonnet-4.5 \
   -t "Which file defines the CLI?"
 ```
 
-The default configuration asks the model for a bash tool call. Each command starts in its own shell. You can follow the output in the [Ledger](@/ledger.md) or save a record with [Run](@/run.md).
+The default configuration asks the model for a bash tool call. Each command starts in its own shell. You can approve commands in the [Ledger](@/ledger.md) or save a record with [Run](@/run.md).
 
 ## Read the manual
 

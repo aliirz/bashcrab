@@ -21,7 +21,7 @@ Then pass each file in order:
 
 ```sh
 bashcrab -c mini.yaml -c local.yaml \
-  --model-class openrouter -m openai/gpt-4o -t "Find the test entry point"
+  -m openrouter/anthropic/claude-sonnet-4.5 -t "Find the test entry point"
 ```
 
 Later values override earlier ones. For one setting, you can pass `-c mini.yaml -c agent.step_limit=12` instead of writing a file.
@@ -29,6 +29,8 @@ Later values override earlier ones. For one setting, you can pass `-c mini.yaml 
 ## What goes where
 
 `agent` holds prompts, limits and the interaction mode. `model` holds the model name, class and provider settings. `environment` controls command execution, including the timeout. Use `mini_textbased.yaml` instead of `mini.yaml` for fenced shell commands rather than native tool calls.
+
+The default model class is `litellm`, which routes by the model-name prefix. Set `model_class` to `openrouter` to use the native OpenRouter client instead. An unknown value fails with the list of accepted classes.
 
 ## Global settings
 

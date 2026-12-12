@@ -12,7 +12,7 @@ Check `rustc --version` for **1.89 or newer**. The checkout below matches this e
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach 60abd26f
+git switch --detach 9c31de0
 cargo install --path . --locked
 bashcrab --version
 ```
@@ -31,9 +31,11 @@ bashcrab-extra config path
 
 Keys in your shell environment also work. Keep them out of your checkout. Use a model ID available to your account; model calls can incur charges.
 
+The model name chooses the provider, and each provider reads its own key. An `openrouter/` prefix sends the request to OpenRouter with `OPENROUTER_API_KEY`; `openai/`, `anthropic/`, `gemini/` and `deepseek/` go straight to those providers with `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and so on.
+
 ```sh
-bashcrab --model-class openrouter -m openai/gpt-4o \
+bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
   -t "List the test directories in this checkout"
 ```
 
-Start in a disposable checkout. Local commands run with your permissions. Leave confirmation on while you learn the [Ledger](@/ledger.md).
+Start in a disposable checkout. Local commands run with your permissions. The terminal shows plain output by default; add `--tui` for the [Ledger](@/ledger.md) while you learn what the agent runs.

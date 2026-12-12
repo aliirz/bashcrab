@@ -49,7 +49,7 @@ A failure even if the pages build:
 - Brand assets already in `assets/`: coral crab `#E5603B`, eyes and dark field near `#0F1117`, light banner on a cool gray, wordmark with a block cursor, `$_` on the shell. Do not draw a second crab.
 - Rust 1.89+ is the MSRV. `cargo install bashcrab` is not available. Name `bashcrab` is free on crates.io as of 2026-12-12, and still must not be advertised as published.
 - `Cargo.toml` excludes `docs/superpowers/`. This spec does not ship in the crate. The site source must not be pulled into the crate either.
-- Product the pages describe: the daily tool Ali wants public, designed against the integration work, worded as inspired-by. Ledger TUI is the thing that is bashcrab's. Modes are confirm, step, and yolo. Trajectories use `mini-swe-agent-1.1` so mini's inspector can still open them. Say that as compatibility of the file, not as "we are mini."
+- Product the pages describe: `main` at `9c31de0`, where the integration work landed. Plain output is the default and `--tui` opens the Ledger. The model name prefix chooses the provider. Worded as inspired-by. Ledger TUI is the thing that is bashcrab's. Modes are confirm, step, and yolo. Trajectories use `mini-swe-agent-1.1` so mini's inspector can still open them. Say that as compatibility of the file, not as "we are mini."
 - Open PRs say do not merge. `site/` is added on a new branch cut from `cursor/parity-integ-54c8` (PR #15 tip). `main` is not touched. The site does not go live, and the README does not link to it, until that product is what `main` is.
 
 ## Approaches
