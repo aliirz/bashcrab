@@ -70,6 +70,7 @@ fn normalize_env_class(spec: &str) -> String {
         "remote" | "swerex_docker" | "swerex_modal" | "swerexdocker" | "swerexmodal" => {
             "remote".into()
         }
+        "contree" => "contree".into(),
         other => other.to_string(),
     }
 }
@@ -212,6 +213,11 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             };
             Ok(Arc::new(RemoteEnvironment::new(rc).await?))
         }
+        "contree" => Err(BashcrabError::Environment(
+            "ContreeEnvironment is n/a in bashcrab (G30 / PARITY leftovers); \
+             use singularity, bubblewrap, docker, or remote instead"
+                .into(),
+        )),
         other => Err(BashcrabError::Environment(format!(
             "Unknown environment type: {other} (available: {})",
             environment_aliases()
@@ -380,5 +386,18 @@ mod tests {
         let env = get_environment(&section).await.unwrap();
         let out = env.execute("echo registry-ok").await.unwrap();
         assert!(out.output.contains("registry-ok"));
+    }
+
+    #[tokio::test]
+    async fn contree_is_na() {
+        let section = EnvironmentSection {
+            environment_class: Some("contree".into()),
+            ..Default::default()
+        };
+        let err = get_environment(&section)
+            .await
+            .err()
+            .expect("contree should fail");
+        assert!(err.to_string().contains("n/a"), "{err}");
     }
 }

@@ -62,16 +62,12 @@ async fn swebench_batch_writes_preds_and_traj() {
     let args = SwebenchBatchArgs {
         subset: fixture.to_string_lossy().into(),
         split: "test".into(),
-        slice_spec: String::new(),
-        filter_spec: String::new(),
-        shuffle: false,
         output: out.path().to_path_buf(),
         workers: 2,
         model: Some("test/mock".into()),
         base_url: Some(server.uri()),
-        redo_existing: false,
-        config_paths: Vec::new(),
         environment_class: Some("local".into()),
+        ..Default::default()
     };
 
     run_swebench_batch(args).await.expect("batch");
@@ -81,6 +77,22 @@ async fn swebench_batch_writes_preds_and_traj() {
     )
     .unwrap();
     assert_eq!(preds.len(), 2);
+
+    // G20: exit_statuses_*.yaml overview (mini RunBatchProgressManager)
+    let yaml_reports: Vec<_> = std::fs::read_dir(out.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("exit_statuses_") && n.ends_with(".yaml"))
+        })
+        .collect();
+    assert_eq!(yaml_reports.len(), 1, "expected one exit_statuses yaml");
+    let yaml_text = std::fs::read_to_string(&yaml_reports[0]).unwrap();
+    assert!(yaml_text.contains("instances_by_exit_status"));
+    assert!(yaml_text.contains("Submitted"));
     for id in ["bashcrab__demo-1", "bashcrab__demo-2"] {
         let entry = preds.get(id).unwrap_or_else(|| panic!("missing {id}"));
         assert_eq!(entry["instance_id"], id);

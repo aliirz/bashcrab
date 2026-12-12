@@ -26,6 +26,7 @@ pub struct SwebenchBatchArgs {
     pub output: PathBuf,
     pub workers: usize,
     pub model: Option<String>,
+    pub model_class: Option<String>,
     pub base_url: Option<String>,
     pub redo_existing: bool,
     pub config_paths: Vec<PathBuf>,
@@ -43,6 +44,7 @@ impl Default for SwebenchBatchArgs {
             output: PathBuf::from("."),
             workers: 1,
             model: None,
+            model_class: None,
             base_url: None,
             redo_existing: false,
             config_paths: Vec::new(),
@@ -58,6 +60,8 @@ pub struct SwebenchSingleArgs {
     pub split: String,
     pub instance: String,
     pub model: Option<String>,
+    pub model_class: Option<String>,
+    pub agent_class: Option<String>,
     pub base_url: Option<String>,
     pub yolo: bool,
     pub cost_limit: Option<f64>,
@@ -239,6 +243,9 @@ fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppC
     if let Some(m) = &args.model {
         config.model.model_name = Some(m.clone());
     }
+    if let Some(mc) = &args.model_class {
+        config.model.model_class = Some(mc.clone());
+    }
     if let Some(u) = &args.base_url {
         config.model.base_url = Some(u.clone());
     }
@@ -368,10 +375,15 @@ async fn process_instance(
 
 /// Run the SWE-bench batch harness.
 pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
-    std::fs::create_dir_all(&args.output)?;
-    info!("Results will be saved to {}", args.output.display());
+    let output = if args.output.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        args.output.clone()
+    };
+    std::fs::create_dir_all(&output)?;
+    info!("Results will be saved to {}", output.display());
 
-    let mut instances = load_instances(&args.subset, &args.split)?;
+    let mut instances = load_instances(&args.subset, &args.split).await?;
     instances = filter_instances(
         &instances,
         &args.filter_spec,
@@ -379,7 +391,7 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
         args.shuffle,
     )?;
 
-    let preds_path = args.output.join("preds.json");
+    let preds_path = output.join("preds.json");
     if !args.redo_existing && preds_path.exists() {
         let existing: HashMap<String, Value> =
             serde_json::from_str(&std::fs::read_to_string(&preds_path)?)?;
@@ -390,7 +402,17 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
     info!("Running on {} instances...", instances.len());
 
     let config = build_config(&args.config_paths, &args)?;
-    let progress = Arc::new(BatchProgress::new(instances.len()));
+    let yaml_report = output.join(format!(
+        "exit_statuses_{}.yaml",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
+    ));
+    let progress = Arc::new(BatchProgress::with_yaml_report(
+        instances.len(),
+        Some(yaml_report),
+    ));
     let preds_lock = Arc::new(Mutex::new(()));
     let workers = args.workers.max(1);
     let sem = Arc::new(Semaphore::new(workers));
@@ -402,7 +424,7 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
             .acquire_owned()
             .await
             .map_err(|e| BashcrabError::Other(format!("semaphore closed: {e}")))?;
-        let output = args.output.clone();
+        let output = output.clone();
         let config = config.clone();
         let progress = progress.clone();
         let preds_lock = preds_lock.clone();
@@ -413,7 +435,7 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
                 process_instance(instance, output, config, progress.clone(), preds_lock).await
             {
                 error!("uncaught error for {id}: {e}");
-                progress.on_uncaught_exception(&id, &e.to_string());
+                progress.on_uncaught_exception(&id, "BashcrabError");
             }
         }));
     }
@@ -426,7 +448,7 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
 
 /// Run a single SWE-bench instance (interactive-capable, but yolo by default for CI).
 pub async fn run_swebench_single(args: SwebenchSingleArgs) -> Result<HashMap<String, String>> {
-    let instances = load_instances(&args.subset, &args.split)?;
+    let instances = load_instances(&args.subset, &args.split).await?;
     let mut by_id: HashMap<String, SwebenchInstance> = instances
         .into_iter()
         .map(|i| (i.instance_id.clone(), i))
@@ -454,6 +476,7 @@ pub async fn run_swebench_single(args: SwebenchSingleArgs) -> Result<HashMap<Str
         subset: args.subset.clone(),
         split: args.split.clone(),
         model: args.model.clone(),
+        model_class: args.model_class.clone(),
         base_url: args.base_url.clone(),
         config_paths: args.config_paths.clone(),
         environment_class: args.environment_class.clone(),
@@ -471,6 +494,18 @@ pub async fn run_swebench_single(args: SwebenchSingleArgs) -> Result<HashMap<Str
     }
     if let Some(o) = &args.output {
         config.agent.output_path = Some(o.clone());
+    } else {
+        let dir = dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("bashcrab");
+        let _ = std::fs::create_dir_all(&dir);
+        config.agent.output_path = Some(dir.join("last_swebench_single_run.traj.json"));
+    }
+    if let Some(ac) = &args.agent_class {
+        info!(
+            agent_class = %ac,
+            "swebench-single --agent-class noted (yolo DefaultAgent until agent registry lands)"
+        );
     }
     if args.base_url.is_some() && config.model.api_key.is_none() {
         config.model.api_key =

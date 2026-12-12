@@ -116,7 +116,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `BubblewrapEnvironment` | yes | **done** | skip-if-missing `bwrap` |
 | `SwerexDockerEnvironment` | → `RemoteEnvironment` | **done** | SWE-ReX-shaped HTTP; wiremock CI |
 | `SwerexModalEnvironment` | → same remote client | **done** | alias to remote |
-| `ContreeEnvironment` | deferred | **missing** | niche; see leftovers |
+| `ContreeEnvironment` | — | **n/a** | Deferred niche optional dep (G30); see leftovers |
 
 ---
 
@@ -126,16 +126,16 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 
 | Feature | Status |
 |---------|--------|
-| Datasets: lite / verified / full / multimodal / multilingual / smith / rebench / `_test` / path | **done** (JSON/JSONL + cache; no HF python) |
+| Datasets: lite / verified / full / multimodal / multilingual / smith / rebench / `_test` / path | **done** (G21: HF datasets-server HTTP + JSON/JSONL + cache; no Python `datasets`) |
 | Custom JSON/JSONL instances | **done** |
 | `--slice` / `--filter` / `--shuffle` | **done** |
 | `-w` workers (tokio) | **done** |
 | Per-instance Docker image `swebench/sweb.eval…` naming | **done** |
-| `preds.json` mini format | **done** |
-| Per-instance `.traj.json` | **done** |
-| Resume / skip-existing (`--redo-existing`) | **done** |
-| Live progress display | **done** (stderr) |
-| `swebench-single` (`-i` instance) | **done** |
+| `preds.json` mini format | **done** (G20) |
+| Per-instance `.traj.json` | **done** (G20) |
+| Resume / skip-existing (`--redo-existing`) | **done** (G20) |
+| Live progress display | **done** (stderr + `exit_statuses_*.yaml`) |
+| `swebench-single` (`-i` instance) | **done** (G22; `--model-class` / `--agent-class` flags) |
 | CI proof with mock model + tiny fixture set | **done** |
 
 ### ProgramBench
@@ -200,7 +200,7 @@ Each PR must keep CI green (fmt, clippy `-D warnings`, MSRV 1.89, existing tests
 
 | Item | Reason |
 |------|--------|
-| Contree environment | Niche optional dep; low demand vs singularity/bwrap/remote |
+| Contree environment (G30) | **n/a** — niche optional dep; not planned; use singularity/bwrap/remote |
 | OpenAI Responses API model variant | Overlap with chat tool-calling; add if users need `/v1/responses` |
 | Roulette model | Research novelty, not core harness |
 | Full multimodal image inputs | Requires broader message content model; track separately |

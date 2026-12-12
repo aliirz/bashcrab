@@ -1,4 +1,8 @@
-//! Dataset aliases, JSON/JSONL loading, filter / slice / shuffle.
+//! Dataset aliases, JSON/JSONL loading, HF datasets-server fetch, filter/slice/shuffle.
+//!
+//! No Python `datasets` dependency (G21): aliases map to HuggingFace dataset ids and
+//! are loaded via the public datasets-server HTTP API, with local JSON/JSONL and
+//! cache-dir fallbacks.
 
 use crate::error::{BashcrabError, Result};
 use regex::Regex;
@@ -8,9 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tracing::info;
 
-/// Mini-compatible dataset aliases → HuggingFace dataset ids (documentation /
-/// cache key). Local JSON/JSONL paths are always preferred when `subset` is a
-/// filesystem path.
+/// Mini-compatible dataset aliases → HuggingFace dataset ids.
 pub const DATASET_MAPPING: &[(&str, &str)] = &[
     ("full", "princeton-nlp/SWE-Bench"),
     ("verified", "princeton-nlp/SWE-Bench_Verified"),
@@ -21,6 +23,8 @@ pub const DATASET_MAPPING: &[(&str, &str)] = &[
     ("_test", "klieret/swe-bench-dummy-test-dataset"),
     ("rebench", "nebius/SWE-rebench"),
 ];
+
+const HF_ROWS_URL: &str = "https://datasets-server.huggingface.co/rows";
 
 /// One SWE-bench-style instance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,6 +62,41 @@ impl SwebenchInstance {
         }
         map
     }
+
+    fn from_hf_row(row: &Value) -> Option<Self> {
+        let obj = row.as_object()?;
+        let instance_id = obj.get("instance_id")?.as_str()?.to_string();
+        let problem_statement = obj
+            .get("problem_statement")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let image_name = obj
+            .get("image_name")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let docker_image = obj
+            .get("docker_image")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let mut extra = HashMap::new();
+        for (k, v) in obj {
+            if matches!(
+                k.as_str(),
+                "instance_id" | "problem_statement" | "image_name" | "docker_image"
+            ) {
+                continue;
+            }
+            extra.insert(k.clone(), v.clone());
+        }
+        Some(Self {
+            instance_id,
+            problem_statement,
+            image_name,
+            docker_image,
+            extra,
+        })
+    }
 }
 
 /// Resolve a subset alias or path to a loadable identifier.
@@ -70,14 +109,8 @@ pub fn resolve_dataset_path(subset: &str) -> String {
     subset.to_string()
 }
 
-/// Load instances from a JSON array, JSONL file, or alias cache.
-///
-/// Resolution order:
-/// 1. If `subset` is an existing file → load it (JSON array or JSONL).
-/// 2. If `BASHCRAB_SWEBENCH_DATA` / `MSWEA_SWEBENCH_DATA` points at a file or
-///    directory containing `{alias}_{split}.json` / `{hf_id}_{split}.json` → load.
-/// 3. Otherwise error with guidance (HF `datasets` is Python-only; export JSON).
-pub fn load_instances(subset: &str, split: &str) -> Result<Vec<SwebenchInstance>> {
+/// Load instances (async): local file → cache → HuggingFace datasets-server.
+pub async fn load_instances(subset: &str, split: &str) -> Result<Vec<SwebenchInstance>> {
     let as_path = PathBuf::from(subset);
     if as_path.is_file() {
         return load_instances_file(&as_path);
@@ -89,12 +122,107 @@ pub fn load_instances(subset: &str, split: &str) -> Result<Vec<SwebenchInstance>
         return load_instances_file(&cached);
     }
 
-    Err(BashcrabError::Config(format!(
-        "Cannot load SWE-bench subset `{subset}` (resolved `{resolved}`, split `{split}`). \
-         Pass a JSON/JSONL file path, or place a cached export at \
-         $BASHCRAB_SWEBENCH_DATA/{{alias}}_{split}.json. \
-         HuggingFace `datasets` loading is not bundled in Rust; export instances to JSON first."
-    )))
+    if std::env::var_os("BASHCRAB_SWEBENCH_NO_HF").is_some() {
+        return Err(BashcrabError::Config(format!(
+            "Cannot load SWE-bench subset `{subset}` (resolved `{resolved}`, split `{split}`): \
+             no local JSON/JSONL and BASHCRAB_SWEBENCH_NO_HF is set."
+        )));
+    }
+
+    info!(
+        dataset = %resolved,
+        %split,
+        "loading SWE-bench instances via HuggingFace datasets-server"
+    );
+    load_instances_hf(&resolved, split, None).await
+}
+
+/// Fetch all rows for a HuggingFace dataset split via datasets-server (no Python).
+///
+/// `base_url` overrides the API host (for wiremock tests).
+pub async fn load_instances_hf(
+    dataset: &str,
+    split: &str,
+    base_url: Option<&str>,
+) -> Result<Vec<SwebenchInstance>> {
+    let api = base_url.unwrap_or(HF_ROWS_URL).trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| BashcrabError::Environment(e.to_string()))?;
+
+    let mut offset: u64 = 0;
+    let page_len: u64 = 100;
+    let mut out = Vec::new();
+    loop {
+        let url = format!(
+            "{api}?dataset={}&config=default&split={}&offset={offset}&length={page_len}",
+            urlencoding_encode(dataset),
+            urlencoding_encode(split),
+        );
+        let resp = client.get(&url).send().await.map_err(|e| {
+            BashcrabError::Config(format!(
+                "HF datasets-server request failed for `{dataset}` split `{split}`: {e}"
+            ))
+        })?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(BashcrabError::Config(format!(
+                "HF datasets-server HTTP {status} for `{dataset}` split `{split}`: {body}. \
+                 Pass a JSON/JSONL path or set $BASHCRAB_SWEBENCH_DATA instead."
+            )));
+        }
+        let payload: Value = resp
+            .json()
+            .await
+            .map_err(|e| BashcrabError::Config(format!("HF datasets-server JSON error: {e}")))?;
+        let rows = payload
+            .get("rows")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if rows.is_empty() {
+            break;
+        }
+        let n = rows.len() as u64;
+        for entry in &rows {
+            let row = entry.get("row").unwrap_or(entry);
+            if let Some(inst) = SwebenchInstance::from_hf_row(row) {
+                out.push(inst);
+            }
+        }
+        let total = payload
+            .get("num_rows_total")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(u64::MAX);
+        offset += n;
+        if offset >= total || n < page_len {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return Err(BashcrabError::Config(format!(
+            "HF datasets-server returned 0 instances for `{dataset}` split `{split}`"
+        )));
+    }
+    info!(count = out.len(), dataset, split, "loaded HF instances");
+    Ok(out)
+}
+
+/// Minimal query escaping (dataset ids are simple).
+fn urlencoding_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b'/' => out.push_str("%2F"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
 
 fn find_cached_dataset(subset: &str, resolved: &str, split: &str) -> Option<PathBuf> {
@@ -257,7 +385,6 @@ fn apply_slice(
         }
     };
 
-    // Python-like slicing for positive step (SWE-bench uses 0:5 style).
     if step > 0 {
         let mut s = resolve(start, 0);
         let e = resolve(stop, n);
@@ -292,7 +419,6 @@ fn apply_slice(
 fn shuffle_seeded<T>(items: &mut [T], seed: u64) {
     let mut state = seed;
     for i in (1..items.len()).rev() {
-        // Numerical Recipes LCG
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
         let j = (state as usize) % (i + 1);
         items.swap(i, j);
@@ -302,6 +428,8 @@ fn shuffle_seeded<T>(items: &mut [T], seed: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn inst(id: &str) -> SwebenchInstance {
         SwebenchInstance {
@@ -385,5 +513,40 @@ mod tests {
         .unwrap();
         let loaded = load_instances_file(&jsonl_path).unwrap();
         assert_eq!(loaded.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn hf_datasets_server_mock() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/rows"))
+            .and(query_param("dataset", "demo/ds"))
+            .and(query_param("split", "test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "rows": [{
+                    "row": {
+                        "instance_id": "org__repo-1",
+                        "problem_statement": "fix me",
+                        "image_name": "custom:tag",
+                        "repo": "org/repo"
+                    }
+                }],
+                "num_rows_total": 1,
+                "num_rows_per_page": 100
+            })))
+            .mount(&server)
+            .await;
+
+        let rows_url = format!("{}/rows", server.uri());
+        let loaded = load_instances_hf("demo/ds", "test", Some(&rows_url))
+            .await
+            .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].instance_id, "org__repo-1");
+        assert_eq!(loaded[0].image_name.as_deref(), Some("custom:tag"));
+        assert_eq!(
+            loaded[0].extra.get("repo").and_then(|v| v.as_str()),
+            Some("org/repo")
+        );
     }
 }

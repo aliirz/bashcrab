@@ -26,7 +26,7 @@ enum Commands {
         /// SWE-bench subset alias, HuggingFace id, or path to JSON/JSONL
         #[arg(long = "subset", default_value = "lite")]
         subset: String,
-        /// Dataset split (used for cache file naming)
+        /// Dataset split
         #[arg(long = "split", default_value = "dev")]
         split: String,
         /// Slice specification (e.g. `0:5`)
@@ -47,6 +47,9 @@ enum Commands {
         /// Model id
         #[arg(short = 'm', long = "model")]
         model: Option<String>,
+        /// Model class (mini flag parity; recorded in config)
+        #[arg(long = "model-class")]
+        model_class: Option<String>,
         /// OpenAI-compatible base URL
         #[arg(long = "base-url")]
         base_url: Option<String>,
@@ -72,6 +75,10 @@ enum Commands {
         instance: String,
         #[arg(short = 'm', long = "model")]
         model: Option<String>,
+        #[arg(long = "model-class")]
+        model_class: Option<String>,
+        #[arg(long = "agent-class")]
+        agent_class: Option<String>,
         #[arg(long = "base-url")]
         base_url: Option<String>,
         #[arg(short = 'y', long = "yolo", default_value_t = false)]
@@ -109,6 +116,7 @@ async fn main() -> Result<()> {
             output,
             workers,
             model,
+            model_class,
             base_url,
             redo_existing,
             config,
@@ -126,6 +134,7 @@ async fn main() -> Result<()> {
                 output,
                 workers,
                 model,
+                model_class,
                 base_url,
                 redo_existing,
                 config_paths: config,
@@ -140,6 +149,8 @@ async fn main() -> Result<()> {
             split,
             instance,
             model,
+            model_class,
+            agent_class,
             base_url,
             yolo,
             cost_limit,
@@ -153,6 +164,8 @@ async fn main() -> Result<()> {
                 split,
                 instance,
                 model,
+                model_class,
+                agent_class,
                 base_url,
                 yolo,
                 cost_limit,
