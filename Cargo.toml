@@ -1,0 +1,49 @@
+[package]
+name = "bashcrab"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "A minimal, bash-only coding agent harness in Rust, inspired by mini-swe-agent"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/aliirz/bashcrab"
+keywords = ["agent", "llm", "coding", "bash", "openrouter"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = ["tmp/", "docs/superpowers/"]
+
+[[bin]]
+name = "bashcrab"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive", "env"] }
+crossterm = "0.28"
+dirs = "5"
+minijinja = { version = "2", features = ["json", "loader"] }
+nix = { version = "0.29", features = ["process", "signal"] }
+ratatui = "0.29"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+assert_cmd = "2"
+insta = { version = "1", features = ["filters"] }
+predicates = "3"
+tempfile = "3"
+tokio = { version = "1", features = ["full", "test-util"] }
+wiremock = "0.6"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

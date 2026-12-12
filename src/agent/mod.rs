@@ -1,0 +1,440 @@
+//! Agent loop — compact, UI-agnostic core (mini-swe-agent DefaultAgent spirit).
+
+mod hooks;
+mod interactive;
+mod risk;
+
+pub use hooks::{AgentEvent, ConfirmDecision, LimitDecision, PlainUi, UiHandle, UiSink};
+pub use interactive::{InteractiveAgent, InteractiveMode};
+pub use risk::{assess_risk, RiskAssessment, RiskKind};
+
+use crate::config::AgentSection;
+use crate::env::Environment;
+use crate::error::{AgentFlowError, Result};
+use crate::model::{Message, Model};
+use crate::trajectory::Trajectory;
+use minijinja::Environment as JinjaEnv;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use tracing::debug;
+
+/// Agent runtime configuration (subset mirrored from YAML).
+#[derive(Debug, Clone, Serialize)]
+pub struct AgentConfig {
+    pub system_template: String,
+    pub instance_template: String,
+    pub step_limit: u32,
+    pub cost_limit: f64,
+    pub wall_time_limit_seconds: u64,
+    pub max_consecutive_format_errors: u32,
+    pub output_path: Option<PathBuf>,
+}
+
+impl From<&AgentSection> for AgentConfig {
+    fn from(s: &AgentSection) -> Self {
+        Self {
+            system_template: s.system_template.clone(),
+            instance_template: s.instance_template.clone(),
+            step_limit: s.step_limit,
+            cost_limit: s.cost_limit,
+            wall_time_limit_seconds: s.wall_time_limit_seconds,
+            max_consecutive_format_errors: s.max_consecutive_format_errors,
+            output_path: s.output_path.clone(),
+        }
+    }
+}
+
+/// The ~100-line agent core: query → execute → observe, until exit.
+pub struct DefaultAgent {
+    pub config: AgentConfig,
+    pub messages: Vec<Message>,
+    pub model: Arc<dyn Model>,
+    pub env: Arc<dyn Environment>,
+    pub cost: f64,
+    pub n_calls: u64,
+    pub n_consecutive_format_errors: u32,
+    start: Instant,
+    extra_template_vars: Map<String, Value>,
+    ui: Box<dyn UiSink>,
+}
+
+impl DefaultAgent {
+    pub fn new(
+        model: Arc<dyn Model>,
+        env: Arc<dyn Environment>,
+        config: AgentConfig,
+        ui: Box<dyn UiSink>,
+    ) -> Self {
+        Self {
+            config,
+            messages: Vec::new(),
+            model,
+            env,
+            cost: 0.0,
+            n_calls: 0,
+            n_consecutive_format_errors: 0,
+            start: Instant::now(),
+            extra_template_vars: Map::new(),
+            ui,
+        }
+    }
+
+    pub fn elapsed_secs(&self) -> u64 {
+        self.start.elapsed().as_secs()
+    }
+
+    fn get_template_vars(&self) -> HashMap<String, Value> {
+        let mut map: HashMap<String, Value> = HashMap::new();
+        if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
+            for (k, v) in obj {
+                map.insert(k, v);
+            }
+        }
+        for (k, v) in self.env.get_template_vars() {
+            map.insert(k, v);
+        }
+        for (k, v) in self.model.get_template_vars() {
+            map.insert(k, v);
+        }
+        map.insert("n_model_calls".into(), json!(self.n_calls));
+        map.insert("model_cost".into(), json!(self.cost));
+        map.insert("elapsed_seconds".into(), json!(self.elapsed_secs()));
+        for (k, v) in &self.extra_template_vars {
+            map.insert(k.clone(), v.clone());
+        }
+        map
+    }
+
+    fn render_template(&self, template: &str) -> Result<String> {
+        let mut env = JinjaEnv::new();
+        env.add_template("t", template)?;
+        let tmpl = env.get_template("t")?;
+        let vars = self.get_template_vars();
+        let ctx = Value::Object(vars.into_iter().collect());
+        Ok(tmpl.render(ctx)?)
+    }
+
+    fn add_messages(&mut self, msgs: Vec<Message>) {
+        for m in &msgs {
+            self.ui.on_event(AgentEvent::MessageAdded {
+                role: m.role.clone(),
+                content: m.content_str().to_string(),
+            });
+        }
+        self.messages.extend(msgs);
+    }
+
+    /// Run until an exit message appears. Returns exit_status / submission extras.
+    pub async fn run(&mut self, task: &str) -> Result<HashMap<String, String>> {
+        self.extra_template_vars
+            .insert("task".into(), Value::String(task.into()));
+        self.messages.clear();
+        self.start = Instant::now();
+
+        let system = self.render_template(&self.config.system_template)?;
+        let instance = self.render_template(&self.config.instance_template)?;
+        self.add_messages(vec![
+            self.model.format_message("system", &system),
+            self.model.format_message("user", &instance),
+        ]);
+
+        self.ui.on_event(AgentEvent::RunStarted {
+            task: task.to_string(),
+        });
+
+        loop {
+            // Drain any queued user instruction before the next model call.
+            if let Some(instruction) = self.ui.take_queued_instruction() {
+                self.add_messages(vec![Message::user(format!(
+                    "The user added a new instruction: {instruction}"
+                ))]);
+            }
+
+            match self.step().await {
+                Ok(()) => {
+                    self.n_consecutive_format_errors = 0;
+                }
+                Err(AgentFlowError::Format { messages }) => {
+                    if let Some(c) = messages.first().and_then(|m| m.extra.cost) {
+                        self.cost += c;
+                    }
+                    self.n_consecutive_format_errors += 1;
+                    let max = self.config.max_consecutive_format_errors;
+                    if max > 0 && self.n_consecutive_format_errors >= max {
+                        self.add_messages(messages);
+                        self.add_messages(vec![Message::exit(
+                            "RepeatedFormatError",
+                            "",
+                            "RepeatedFormatError",
+                        )]);
+                    } else {
+                        self.add_messages(messages);
+                    }
+                }
+                Err(e) => {
+                    self.add_messages(e.into_messages());
+                }
+            }
+
+            self.save_trajectory()?;
+
+            if self
+                .messages
+                .last()
+                .map(|m| m.role == "exit")
+                .unwrap_or(false)
+            {
+                break;
+            }
+        }
+
+        let extra = self.messages.last().map(|m| &m.extra);
+        let mut result = HashMap::new();
+        if let Some(e) = extra {
+            if let Some(s) = &e.exit_status {
+                result.insert("exit_status".into(), s.clone());
+            }
+            if let Some(s) = &e.submission {
+                result.insert("submission".into(), s.clone());
+            }
+        }
+
+        self.ui.on_event(AgentEvent::RunFinished {
+            exit_status: result.get("exit_status").cloned().unwrap_or_default(),
+            submission: result.get("submission").cloned().unwrap_or_default(),
+            steps: self.n_calls,
+            cost: self.cost,
+        });
+
+        Ok(result)
+    }
+
+    async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
+        let message = self.query().await?;
+        self.execute_actions(message).await
+    }
+
+    async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
+        // Limits
+        loop {
+            let steps_hit =
+                self.config.step_limit > 0 && self.n_calls >= self.config.step_limit as u64;
+            let cost_hit = self.config.cost_limit > 0.0 && self.cost >= self.config.cost_limit;
+            if steps_hit || cost_hit {
+                match self
+                    .ui
+                    .on_limits_exceeded(
+                        self.n_calls,
+                        self.config.step_limit,
+                        self.cost,
+                        self.config.cost_limit,
+                    )
+                    .await
+                {
+                    LimitDecision::Raise {
+                        step_limit,
+                        cost_limit,
+                    } => {
+                        self.config.step_limit = step_limit;
+                        self.config.cost_limit = cost_limit;
+                        continue;
+                    }
+                    LimitDecision::Stop => return Err(AgentFlowError::limits_exceeded()),
+                }
+            }
+            break;
+        }
+
+        if self.config.wall_time_limit_seconds > 0
+            && self.elapsed_secs() >= self.config.wall_time_limit_seconds
+        {
+            return Err(AgentFlowError::time_exceeded());
+        }
+
+        self.n_calls += 1;
+        self.ui.on_event(AgentEvent::QueryStarted {
+            step: self.n_calls,
+            cost: self.cost,
+        });
+
+        let message = self.model.query(&self.messages).await?;
+        if let Some(c) = message.extra.cost {
+            self.cost += c;
+        }
+        self.add_messages(vec![message.clone()]);
+        Ok(message)
+    }
+
+    async fn execute_actions(
+        &mut self,
+        message: Message,
+    ) -> std::result::Result<(), AgentFlowError> {
+        let actions = message.extra.actions.clone().unwrap_or_default();
+        if actions.is_empty() {
+            return Ok(());
+        }
+
+        let thought = extract_thought(message.content_str());
+        let mut outputs = Vec::new();
+
+        for action in &actions {
+            let mut command = action.command.clone();
+            let risk = assess_risk(&command);
+
+            let decision = self.ui.confirm_command(&thought, &command, &risk).await;
+
+            match decision {
+                ConfirmDecision::Run => {}
+                ConfirmDecision::RunAndYolo => {
+                    self.ui.set_mode(InteractiveMode::Yolo);
+                }
+                ConfirmDecision::Edit(edited) => {
+                    // History the model sees is marked as user-edited.
+                    self.add_messages(vec![Message::user(format!(
+                        "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{}\n```\nExecuted:\n```\n{edited}\n```",
+                        action.command
+                    ))]);
+                    command = edited;
+                }
+                ConfirmDecision::Reject(note) => {
+                    return Err(AgentFlowError::user_interruption(
+                        format!(
+                            "Commands not executed. The user rejected your commands with the following message: {note}"
+                        ),
+                        "UserRejection",
+                    ));
+                }
+                ConfirmDecision::Instruct(note) => {
+                    return Err(AgentFlowError::user_interruption(
+                        format!("The user added a new task: {note}"),
+                        "UserNewTask",
+                    ));
+                }
+                ConfirmDecision::Quit => {
+                    return Err(AgentFlowError::submitted(Message::exit(
+                        "UserQuit", "", "UserQuit",
+                    )));
+                }
+            }
+
+            self.ui.on_event(AgentEvent::CommandExecuting {
+                command: command.clone(),
+                risk: risk.clone(),
+            });
+
+            let started = Instant::now();
+            let result = self.env.execute(&command).await;
+            let duration_ms = started.elapsed().as_millis() as u64;
+
+            match result {
+                Ok(output) => {
+                    self.ui.on_event(AgentEvent::CommandFinished {
+                        command: command.clone(),
+                        returncode: output.returncode,
+                        output: output.output.clone(),
+                        duration_ms,
+                        timed_out: output.exception_info.contains("Timeout"),
+                    });
+                    outputs.push(output);
+                }
+                Err(AgentFlowError::Submitted { messages }) => {
+                    let submission = messages
+                        .first()
+                        .and_then(|m| m.extra.submission.clone())
+                        .unwrap_or_default();
+                    match self.ui.on_agent_wants_to_finish(&submission).await {
+                        ConfirmDecision::Instruct(task)
+                        | ConfirmDecision::Reject(task)
+                        | ConfirmDecision::Edit(task) => {
+                            return Err(AgentFlowError::user_interruption(
+                                format!("The user added a new task: {task}"),
+                                "UserNewTask",
+                            ));
+                        }
+                        ConfirmDecision::Quit
+                        | ConfirmDecision::Run
+                        | ConfirmDecision::RunAndYolo => {
+                            return Err(AgentFlowError::Submitted { messages });
+                        }
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+
+        let vars = self.get_template_vars();
+        let obs = self
+            .model
+            .format_observation_messages(&outputs, &vars)
+            .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
+        self.add_messages(obs);
+        Ok(())
+    }
+
+    pub fn save_trajectory(&self) -> Result<()> {
+        let agent_cfg = serde_json::to_value(&self.config)?;
+        let traj = Trajectory::new(
+            self.messages.clone(),
+            self.cost,
+            self.n_calls,
+            agent_cfg,
+            self.model.serialize_info(),
+            self.env.serialize_info(),
+        );
+        if let Some(path) = &self.config.output_path {
+            traj.save(path)?;
+            debug!(path = %path.display(), "saved trajectory");
+        }
+        Ok(())
+    }
+
+    pub fn trajectory(&self) -> Trajectory {
+        Trajectory::new(
+            self.messages.clone(),
+            self.cost,
+            self.n_calls,
+            serde_json::to_value(&self.config).unwrap_or(json!({})),
+            self.model.serialize_info(),
+            self.env.serialize_info(),
+        )
+    }
+}
+
+/// Pull a short thought summary from the assistant message (text before the fence).
+pub fn extract_thought(content: &str) -> String {
+    let before = content.split("```").next().unwrap_or(content).trim();
+    let cleaned = before
+        .trim_start_matches("THOUGHT:")
+        .trim_start_matches("Thought:")
+        .trim();
+    let one_line: String = cleaned
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if one_line.chars().count() > 100 {
+        let truncated: String = one_line.chars().take(97).collect();
+        format!("{truncated}...")
+    } else {
+        one_line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thought_summary_truncates() {
+        let long =
+            "THOUGHT: ".to_string() + &"x".repeat(200) + "\n\n```mswea_bash_command\nls\n```";
+        let t = extract_thought(&long);
+        assert!(t.chars().count() <= 100);
+        assert!(t.ends_with("..."));
+    }
+}
