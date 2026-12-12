@@ -81,7 +81,7 @@ will be model-latency limited.)
 | Artifact | Size |
 |----------|-----:|
 | `target/release/bashcrab` (LTO, `strip = true`) | **7,921,200 bytes (~7.56 MiB)** |
-| `liter-llm` 3.0.4 (litellm replacement; PR **#14**) | **TBD** — blocked until #14 rebases onto integ; measure release artifact / crate footprint then |
+| `liter-llm` 3.0.4 (litellm replacement; PR #14 on integ) | **23,523,728 bytes (~22.4 MiB)** release binary after pin; delta **+15,455,024 (~+15.5 MiB)** vs pre-liter models tip (8,068,704) |
 | mini-swe-agent installed package tree (`.py`/data under site-packages, not a single binary) | ~0.55 MiB sources; runtime needs CPython |
 
 ## Methodology notes
@@ -97,3 +97,9 @@ will be model-latency limited.)
 Required CI remains `fmt` / `clippy -D warnings` / tests. Regenerating this file
 is **optional** (manual or `workflow_dispatch`); see `PARITY.md` and
 `docs/cookbook.md`.
+
+## liter-llm smoke (PR #14)
+
+- Mock prefix routing: `anthropic/`, `openai/`, `gemini/`, `deepseek/` via liter-llm custom providers → wiremock (`tests/litellm_prefix_mock.rs`).
+- `litellm_response` → liter-llm `create_response` against wiremock `/responses`.
+- Default `model_class` empty → `LitellmModel`; `openrouter/<model>` → native OpenRouter.

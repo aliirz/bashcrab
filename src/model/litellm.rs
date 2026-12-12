@@ -1,0 +1,913 @@
+//! Real LiteLLM-class models wrapping [`liter_llm`] (mini `LitellmModel` /
+//! `LitellmTextbasedModel` / `LitellmResponseModel`).
+//!
+//! OpenRouter* classes stay on [`super::openrouter::OpenRouterModel`]'s native HTTP
+//! client. This module is the liter-llm-backed path for `litellm*` model classes:
+//! provider-prefix routing (`anthropic/`, `openai/`, `gemini/`, `deepseek/`, …),
+//! chat Completions + Responses, cost via `liter_llm::cost`, and liter-llm retries.
+
+use crate::error::{AgentFlowError, BashcrabError, Result};
+use crate::model::anthropic_utils::reorder_anthropic_thinking_blocks;
+use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
+use crate::model::cost_registry::{lookup_registry_prices, register_model_registry_file};
+use crate::model::format_chat_message;
+use crate::model::global_stats::global_model_stats;
+use crate::model::multimodal::expand_multimodal_content;
+use crate::model::openrouter::{ActionMode, ApiStyle, CostTracking};
+use crate::model::parse::{parse_actions, DEFAULT_ACTION_REGEX};
+use crate::model::response_api::{
+    bash_tool_response_api, finish_reason_from_responses_api, format_response_message,
+    format_response_observation_messages, message_from_responses_body,
+    parse_toolcall_actions_response, prepare_responses_input,
+};
+use crate::model::retry::retry_stop_after_attempt;
+use crate::model::toolcall::{
+    bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
+    parse_toolcall_actions, ToolCallRef,
+};
+use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra, Model};
+use crate::template::strict_env;
+use async_trait::async_trait;
+use liter_llm::cost::{completion_cost, usage_cost};
+use liter_llm::types::{
+    ChatCompletionRequest, ChatCompletionResponse, ChatCompletionTool, CreateResponseRequest,
+    FinishReason, ResponseObject, ResponseTool, Usage,
+};
+use liter_llm::{
+    create_client_from_json, DefaultClient, LiterLlmError, LlmClient, LlmConfig, LlmProviderConfig,
+    ResponseClient,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+use tracing::{debug, warn};
+
+/// Fallback per-token USD prices when liter-llm's catalog has no row (fill gap like
+/// litellm.cost_calculator + local map). Keys are model name suffixes / full ids.
+fn fallback_token_prices(model: &str) -> Option<(f64, f64)> {
+    // (input_per_token, output_per_token) — rough public list prices; overridden by
+    // `input_cost_per_token` / `output_cost_per_token` on the config when set.
+    let key = model.rsplit('/').next().unwrap_or(model);
+    let prices: &[(&str, f64, f64)] = &[
+        ("gpt-4o", 2.5e-6, 1.0e-5),
+        ("gpt-4o-mini", 1.5e-7, 6.0e-7),
+        ("gpt-4.1", 2.0e-6, 8.0e-6),
+        ("claude-sonnet-4", 3.0e-6, 1.5e-5),
+        ("claude-3-5-sonnet", 3.0e-6, 1.5e-5),
+        ("claude-3-7-sonnet", 3.0e-6, 1.5e-5),
+        ("gemini-2.0-flash", 1.0e-7, 4.0e-7),
+        ("gemini-2.5-flash", 1.5e-7, 6.0e-7),
+        ("deepseek-chat", 2.7e-7, 1.1e-6),
+        ("deepseek-reasoner", 5.5e-7, 2.19e-6),
+    ];
+    for (name, inp, out) in prices {
+        if key.contains(name) || model.contains(name) {
+            return Some((*inp, *out));
+        }
+    }
+    None
+}
+
+fn default_observation() -> String {
+    r#"{% if output.exception_info -%}
+<exception>{{output.exception_info}}</exception>
+{% endif -%}
+<returncode>{{output.returncode}}</returncode>
+{% if output.output | length < 10000 -%}
+<output>
+{{ output.output -}}
+</output>
+{%- else -%}
+<warning>
+The output of your last command was too long.
+Please try a different command that produces less output.
+If you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.
+If you're using grep or find and it produced too much output, you can use a more selective search pattern.
+If you really need to see something from the full command's output, you can redirect output to a file and then search in that file.
+</warning>
+{%- set elided_chars = output.output | length - 10000 -%}
+<output_head>
+{{ output.output[:5000] }}
+</output_head>
+<elided_chars>
+{{ elided_chars }} characters elided
+</elided_chars>
+<output_tail>
+{{ output.output[-5000:] }}
+</output_tail>
+{%- endif -%}"#
+        .to_string()
+}
+
+fn default_cost_tracking() -> CostTracking {
+    match std::env::var("MSWEA_COST_TRACKING")
+        .or_else(|_| std::env::var("BASHCRAB_COST_TRACKING"))
+        .as_deref()
+    {
+        Ok("ignore_errors") => CostTracking::IgnoreErrors,
+        _ => CostTracking::Default,
+    }
+}
+
+/// Configuration for [`LitellmModel`] (and textbased / response variants).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LitellmConfig {
+    pub model_name: String,
+    /// When set, all requests go to this OpenAI-compatible host (LiteLLM proxy /
+    /// mock). When `None`, liter-llm routes by provider prefix to native APIs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub model_kwargs: HashMap<String, Value>,
+    #[serde(default = "default_action_regex")]
+    pub action_regex: String,
+    #[serde(default = "default_format_error")]
+    pub format_error_template: String,
+    #[serde(default = "default_observation")]
+    pub observation_template: String,
+    #[serde(default = "default_cost_tracking")]
+    pub cost_tracking: CostTracking,
+    #[serde(default = "default_max_retries")]
+    pub max_retries: u32,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default)]
+    pub input_cost_per_token: Option<f64>,
+    #[serde(default)]
+    pub output_cost_per_token: Option<f64>,
+    #[serde(default)]
+    pub action_mode: ActionMode,
+    #[serde(default)]
+    pub set_cache_control: Option<String>,
+    #[serde(default)]
+    pub multimodal_regex: String,
+    #[serde(default)]
+    pub api_style: ApiStyle,
+    /// Optional custom provider routes (mock servers / private gateways).
+    #[serde(default, skip_serializing)]
+    pub providers: Option<Vec<LlmProviderConfig>>,
+    /// Path to a litellm-style model registry JSON (or `LITELLM_MODEL_REGISTRY_PATH`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub litellm_model_registry: Option<PathBuf>,
+    /// Override model id used only for cost lookup (Portkey / alias mismatch).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub litellm_model_name_override: String,
+}
+
+fn default_action_regex() -> String {
+    DEFAULT_ACTION_REGEX.to_string()
+}
+fn default_format_error() -> String {
+    default_toolcall_format_error_template().to_string()
+}
+fn default_max_retries() -> u32 {
+    10
+}
+fn default_timeout_secs() -> u64 {
+    60
+}
+
+impl Default for LitellmConfig {
+    fn default() -> Self {
+        Self {
+            model_name: "anthropic/claude-sonnet-4".into(),
+            base_url: None,
+            api_key: None,
+            model_kwargs: HashMap::new(),
+            action_regex: default_action_regex(),
+            format_error_template: default_toolcall_format_error_template().to_string(),
+            observation_template: default_observation(),
+            cost_tracking: default_cost_tracking(),
+            max_retries: default_max_retries(),
+            timeout_secs: default_timeout_secs(),
+            input_cost_per_token: None,
+            output_cost_per_token: None,
+            action_mode: ActionMode::ToolCalling,
+            set_cache_control: None,
+            multimodal_regex: String::new(),
+            api_style: ApiStyle::ChatCompletions,
+            providers: None,
+            litellm_model_registry: std::env::var("LITELLM_MODEL_REGISTRY_PATH")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            litellm_model_name_override: String::new(),
+        }
+    }
+}
+
+impl LitellmConfig {
+    /// Route `model_prefixes` to an OpenAI-compatible `base_url` (tests / private gateways).
+    pub fn push_provider(
+        &mut self,
+        name: impl Into<String>,
+        base_url: impl Into<String>,
+        model_prefixes: Vec<String>,
+    ) {
+        let entry = LlmProviderConfig {
+            name: name.into(),
+            base_url: base_url.into(),
+            auth_header: None,
+            model_prefixes,
+        };
+        self.providers.get_or_insert_with(Vec::new).push(entry);
+    }
+}
+
+/// Mini `LitellmModel` — liter-llm-backed chat Completions + tool calling.
+pub struct LitellmModel {
+    config: LitellmConfig,
+    client: DefaultClient,
+    cost: Arc<Mutex<f64>>,
+    n_calls: AtomicU64,
+}
+
+/// Mini `LitellmTextbasedModel` (same client; [`ActionMode::TextBased`]).
+pub type LitellmTextbasedModel = LitellmModel;
+
+/// Mini `LitellmResponseModel` (same client; [`ApiStyle::Responses`]).
+pub type LitellmResponseModel = LitellmModel;
+
+impl LitellmModel {
+    pub fn new(config: LitellmConfig) -> Result<Self> {
+        maybe_load_registry(config.litellm_model_registry.as_deref())?;
+        let client = build_liter_client(&config)?;
+        Ok(Self {
+            config,
+            client,
+            cost: Arc::new(Mutex::new(0.0)),
+            n_calls: AtomicU64::new(0),
+        })
+    }
+
+    fn cost_model_name(&self) -> &str {
+        if self.config.litellm_model_name_override.is_empty() {
+            &self.config.model_name
+        } else {
+            &self.config.litellm_model_name_override
+        }
+    }
+
+    pub fn config(&self) -> &LitellmConfig {
+        &self.config
+    }
+
+    fn prepare_chat_messages(&self, messages: &[Message]) -> Result<Vec<Value>> {
+        let mut prepared = Vec::new();
+        for m in messages.iter().filter(|m| m.role != "exit") {
+            let mut obj = m.to_api_value();
+            if !self.config.multimodal_regex.is_empty() {
+                obj = expand_multimodal_content(obj, &self.config.multimodal_regex)
+                    .map_err(BashcrabError::Model)?;
+            }
+            prepared.push(obj);
+        }
+        let prepared = reorder_anthropic_thinking_blocks(prepared);
+        let mode = auto_cache_control_for_model(
+            &self.config.model_name,
+            self.config.set_cache_control.as_deref(),
+        );
+        set_cache_control(prepared, mode.as_deref()).map_err(BashcrabError::Model)
+    }
+
+    fn to_liter_messages(values: Vec<Value>) -> Result<Vec<liter_llm::types::Message>> {
+        values
+            .into_iter()
+            .map(|v| {
+                serde_json::from_value(v).map_err(|e| {
+                    BashcrabError::Model(format!("message conversion for liter-llm failed: {e}"))
+                })
+            })
+            .collect()
+    }
+
+    fn bash_tools(&self) -> Result<Option<Vec<ChatCompletionTool>>> {
+        if self.config.action_mode != ActionMode::ToolCalling {
+            return Ok(None);
+        }
+        let tool: ChatCompletionTool = serde_json::from_value(bash_tool())
+            .map_err(|e| BashcrabError::Model(format!("BASH_TOOL → ChatCompletionTool: {e}")))?;
+        Ok(Some(vec![tool]))
+    }
+
+    fn response_tools(&self) -> Result<Option<Vec<ResponseTool>>> {
+        let tool: ResponseTool = serde_json::from_value(bash_tool_response_api()).map_err(|e| {
+            BashcrabError::Model(format!("BASH_TOOL_RESPONSE_API → ResponseTool: {e}"))
+        })?;
+        Ok(Some(vec![tool]))
+    }
+
+    fn merge_kwargs_into_extra_body(&self) -> Option<Value> {
+        if self.config.model_kwargs.is_empty() {
+            return None;
+        }
+        let mut map = serde_json::Map::new();
+        for (k, v) in &self.config.model_kwargs {
+            if k == "drop_params" {
+                continue;
+            }
+            map.insert(k.clone(), v.clone());
+        }
+        if map.is_empty() {
+            None
+        } else {
+            Some(Value::Object(map))
+        }
+    }
+
+    async fn chat_once(
+        &self,
+        messages: Vec<liter_llm::types::Message>,
+    ) -> Result<ChatCompletionResponse> {
+        let req = ChatCompletionRequest {
+            model: self.config.model_name.clone(),
+            messages,
+            tools: self.bash_tools()?,
+            extra_body: self.merge_kwargs_into_extra_body(),
+            ..Default::default()
+        };
+        self.client.chat(req).await.map_err(map_liter_error)
+    }
+
+    async fn responses_once(&self, input: Value) -> Result<(ResponseObject, Value)> {
+        let req = CreateResponseRequest {
+            model: self.config.model_name.clone(),
+            input,
+            tools: self.response_tools()?,
+            extra_body: self.merge_kwargs_into_extra_body(),
+            ..Default::default()
+        };
+        let obj = self
+            .client
+            .create_response(req)
+            .await
+            .map_err(map_liter_error)?;
+        // liter-llm's ResponseObject omits incomplete_details; serialize then
+        // re-parse so our finish_reason helper can still see status. Gaps vs
+        // OpenAI (e.g. incomplete_details) are filled when present on the wire
+        // via a best-effort merge if serde kept extras — it does not, so we
+        // normalize status aliases below.
+        let mut raw = serde_json::to_value(&obj)
+            .map_err(|e| BashcrabError::Model(format!("serialize ResponseObject: {e}")))?;
+        if let Some(status) = raw.get("status").and_then(|s| s.as_str()) {
+            // liter docs say "succeeded"; OpenAI / mini use "completed".
+            if status == "succeeded" {
+                if let Value::Object(map) = &mut raw {
+                    map.insert("status".into(), Value::String("completed".into()));
+                }
+            }
+        }
+        Ok((obj, raw))
+    }
+
+    async fn with_interrupt<T, F, Fut>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => Err(BashcrabError::Other("interrupted".into())),
+            result = f() => result,
+        }
+    }
+
+    fn cost_from_usage(&self, model: &str, usage: Option<&Usage>) -> Result<f64> {
+        let cost_model = if self.config.litellm_model_name_override.is_empty() {
+            model
+        } else {
+            self.cost_model_name()
+        };
+        let mut cost = 0.0;
+        if let Some(u) = usage {
+            // Prefer response.estimated_cost / liter-llm catalog (like litellm.cost_calculator).
+            if let Some(c) = usage_cost(cost_model, u) {
+                cost = c;
+            } else if let Some(c) =
+                completion_cost(cost_model, u.prompt_tokens, u.completion_tokens)
+            {
+                cost = c;
+            } else if let Some(c) = self.local_usage_cost(u.prompt_tokens, u.completion_tokens) {
+                cost = c;
+            }
+        }
+        self.enforce_cost(cost, usage.map(|u| json!(u)))
+    }
+
+    fn cost_from_response_usage(
+        &self,
+        model: &str,
+        usage: Option<&liter_llm::types::ResponseUsage>,
+    ) -> Result<f64> {
+        let cost_model = if self.config.litellm_model_name_override.is_empty() {
+            model
+        } else {
+            self.cost_model_name()
+        };
+        let mut cost = 0.0;
+        if let Some(u) = usage {
+            if let Some(c) = completion_cost(cost_model, u.input_tokens, u.output_tokens) {
+                cost = c;
+            } else if let Some(c) = self.local_usage_cost(u.input_tokens, u.output_tokens) {
+                cost = c;
+            }
+        }
+        self.enforce_cost(cost, usage.map(|u| json!(u)))
+    }
+
+    fn local_usage_cost(&self, prompt_tokens: u64, completion_tokens: u64) -> Option<f64> {
+        let (inp, out) = match (
+            self.config.input_cost_per_token,
+            self.config.output_cost_per_token,
+        ) {
+            (Some(i), Some(o)) => (i, o),
+            _ => lookup_registry_prices(self.cost_model_name())
+                .or_else(|| fallback_token_prices(self.cost_model_name()))?,
+        };
+        Some(prompt_tokens as f64 * inp + completion_tokens as f64 * out)
+    }
+
+    fn enforce_cost(&self, cost: f64, usage: Option<Value>) -> Result<f64> {
+        if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
+            return Err(BashcrabError::Model(format!(
+                "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={usage:?}, \
+                 perhaps it's not registered? You can ignore this issue from your config file with \
+                 cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. \
+                 Alternatively check the 'Cost tracking' section in the documentation at \
+                 https://klieret.short.gy/mini-local-models. Still stuck? Please open a github issue at \
+                 https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                self.config.model_name
+            )));
+        }
+        Ok(cost.max(0.0))
+    }
+
+    fn finalize_cost_result(
+        &self,
+        result: Result<f64>,
+    ) -> std::result::Result<f64, AgentFlowError> {
+        match result {
+            Ok(c) => Ok(c),
+            Err(e) if self.config.cost_tracking == CostTracking::IgnoreErrors => {
+                warn!(error = %e, "cost extraction failed; using 0 (ignore_errors)");
+                Ok(0.0)
+            }
+            Err(e) => Err(to_fatal(e)),
+        }
+    }
+
+    async fn query_chat(
+        &self,
+        messages: &[Message],
+    ) -> std::result::Result<Message, AgentFlowError> {
+        let prepared = self.prepare_chat_messages(messages).map_err(to_fatal)?;
+        let liter_msgs = Self::to_liter_messages(prepared).map_err(to_fatal)?;
+        let response = self
+            .with_interrupt(|| self.chat_once(liter_msgs))
+            .await
+            .map_err(to_fatal)?;
+
+        let cost = self
+            .finalize_cost_result(self.cost_from_usage(&response.model, response.usage.as_ref()))?;
+
+        let choice = response.choices.first();
+        let provider_message = choice.map(|c| &c.message);
+        let content_text = provider_message
+            .and_then(|m| m.text())
+            .map(|c| c.into_owned())
+            .unwrap_or_default();
+        let content = if content_text.is_empty() {
+            provider_message
+                .and_then(|m| m.content.as_ref())
+                .and_then(|c| serde_json::to_value(c).ok())
+                .and_then(|v| MessageContent::from_value(&v))
+        } else {
+            Some(MessageContent::Text(content_text.clone()))
+        };
+
+        let finish_reason = choice
+            .and_then(|c| c.finish_reason.as_ref())
+            .map(|f| match f {
+                FinishReason::Stop => "stop".to_string(),
+                FinishReason::Length => "length".to_string(),
+                FinishReason::ToolCalls => "tool_calls".to_string(),
+                FinishReason::ContentFilter => "content_filter".to_string(),
+                FinishReason::Other => "other".to_string(),
+            });
+
+        let response_value = serde_json::to_value(&response).unwrap_or(Value::Null);
+
+        let actions = match self.config.action_mode {
+            ActionMode::ToolCalling => {
+                let tool_calls: Vec<ToolCallRef> = provider_message
+                    .and_then(|m| m.tool_calls.as_ref())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|tc| {
+                                let v = serde_json::to_value(tc).ok()?;
+                                ToolCallRef::from_value(&v)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                parse_toolcall_actions(
+                    &tool_calls,
+                    &self.config.format_error_template,
+                    finish_reason.as_deref(),
+                    cost,
+                )
+            }
+            ActionMode::TextBased => parse_actions(
+                &content_text,
+                &self.config.action_regex,
+                &self.config.format_error_template,
+                finish_reason.as_deref(),
+                cost,
+            ),
+        };
+        let actions = match actions {
+            Ok(a) => a,
+            Err(mut err) => {
+                if let AgentFlowError::Format { messages } = &mut err {
+                    if let Some(m) = messages.first_mut() {
+                        m.extra.response = Some(response_value.clone());
+                        m.extra.cost = Some(cost);
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        debug!(n_actions = actions.len(), cost, "litellm chat query ok");
+
+        let mut rest = HashMap::new();
+        if let Some(m) = provider_message {
+            if let Ok(Value::Object(map)) = serde_json::to_value(m) {
+                for (k, v) in map {
+                    if k == "role" || k == "content" {
+                        continue;
+                    }
+                    if !v.is_null() {
+                        rest.insert(k, v);
+                    }
+                }
+            }
+        }
+
+        Ok(Message {
+            role: "assistant".into(),
+            content,
+            extra: MessageExtra {
+                actions: Some(actions),
+                cost: Some(cost),
+                timestamp: Some(now_secs()),
+                response: Some(response_value),
+                ..MessageExtra::default()
+            },
+            rest,
+        })
+    }
+
+    async fn query_responses(
+        &self,
+        messages: &[Message],
+    ) -> std::result::Result<Message, AgentFlowError> {
+        let prepared = prepare_responses_input(messages);
+        let input = Value::Array(prepared);
+        let (_obj, response) = self
+            .with_interrupt(|| self.responses_once(input))
+            .await
+            .map_err(to_fatal)?;
+
+        let usage = response
+            .get("usage")
+            .cloned()
+            .and_then(|v| serde_json::from_value::<liter_llm::types::ResponseUsage>(v).ok());
+        let cost = self.finalize_cost_result(
+            self.cost_from_response_usage(
+                response
+                    .get("model")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or(&self.config.model_name),
+                usage.as_ref(),
+            ),
+        )?;
+
+        let finish_reason = finish_reason_from_responses_api(&response);
+        let output = response
+            .get("output")
+            .and_then(|o| o.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let actions = match parse_toolcall_actions_response(
+            &output,
+            &self.config.format_error_template,
+            finish_reason.as_deref(),
+            cost,
+        ) {
+            Ok(a) => a,
+            Err(mut err) => {
+                if let AgentFlowError::Format { messages } = &mut err {
+                    if let Some(m) = messages.first_mut() {
+                        m.extra.response = Some(response.clone());
+                        m.extra.cost = Some(cost);
+                    }
+                }
+                return Err(err);
+            }
+        };
+        debug!(
+            n_actions = actions.len(),
+            cost, "litellm responses query ok"
+        );
+        Ok(message_from_responses_body(response, actions, cost))
+    }
+}
+
+fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
+    let api_key = resolve_api_key(config)?;
+    let max_retries = retry_stop_after_attempt(config.max_retries);
+    // liter-llm counts retries after the first attempt; align with our stop-after-attempt.
+    let liter_retries = max_retries.saturating_sub(1);
+
+    let mut llm = LlmConfig {
+        api_key: Some(api_key),
+        timeout_secs: Some(config.timeout_secs),
+        max_retries: Some(liter_retries),
+        model_hint: Some(config.model_name.clone()),
+        load_env: Some(false),
+        providers: config.providers.clone(),
+        ..Default::default()
+    };
+    if let Some(url) = &config.base_url {
+        if !url.is_empty() {
+            llm.base_url = Some(url.clone());
+        }
+    }
+
+    let json = serde_json::to_string(&llm)
+        .map_err(|e| BashcrabError::Config(format!("liter-llm config serialize: {e}")))?;
+    create_client_from_json(&json)
+        .map_err(|e| BashcrabError::Config(format!("liter-llm client: {e}")))
+}
+
+fn resolve_api_key(config: &LitellmConfig) -> Result<String> {
+    if let Some(k) = &config.api_key {
+        if !k.is_empty() {
+            return Ok(k.clone());
+        }
+    }
+    // Prefer provider-appropriate env vars (liter-llm / litellm convention), then OpenRouter.
+    for var in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "LITER_LLM_API_KEY",
+        "OPENROUTER_API_KEY",
+    ] {
+        if let Ok(v) = std::env::var(var) {
+            if !v.is_empty() {
+                return Ok(v);
+            }
+        }
+    }
+    Err(BashcrabError::Auth(
+        "API key required for LitellmModel. You can permanently set your API key with \
+         `mini-extra config set KEY VALUE`."
+            .into(),
+    ))
+}
+
+fn maybe_load_registry(path: Option<&Path>) -> Result<()> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if !path.is_file() {
+        return Ok(());
+    }
+    register_model_registry_file(path).map_err(BashcrabError::Config)?;
+    Ok(())
+}
+
+fn map_liter_error(err: LiterLlmError) -> BashcrabError {
+    match &err {
+        LiterLlmError::Authentication {
+            message, status, ..
+        } => {
+            // Match mini LitellmModel auth hint (user-visible interface string).
+            BashcrabError::Auth(format!(
+                "Authentication failed ({status}): {message} You can permanently set your API key with `mini-extra config set KEY VALUE`."
+            ))
+        }
+        LiterLlmError::ContextWindowExceeded { message, .. } => {
+            BashcrabError::Model(format!("ContextWindowExceeded: {message}"))
+        }
+        LiterLlmError::NotFound { message, .. } => {
+            BashcrabError::Model(format!("NotFound: {message}"))
+        }
+        LiterLlmError::BadRequest {
+            message, status, ..
+        } => {
+            // 400/422 — abort, never retry (G34).
+            BashcrabError::Model(format!("ClientError HTTP {status}: {message}"))
+        }
+        LiterLlmError::RateLimited { .. } => {
+            BashcrabError::Model("retryable HTTP 429: Rate limit exceeded".into())
+        }
+        LiterLlmError::ServerError {
+            message, status, ..
+        }
+        | LiterLlmError::ServiceUnavailable {
+            message, status, ..
+        } => BashcrabError::Model(format!("retryable HTTP {status}: {message}")),
+        LiterLlmError::Timeout | LiterLlmError::Network { .. } => {
+            BashcrabError::Model(format!("retryable transport: {err}"))
+        }
+        other => BashcrabError::Model(other.to_string()),
+    }
+}
+
+fn to_fatal(err: BashcrabError) -> AgentFlowError {
+    let (status, msg) = match &err {
+        BashcrabError::Auth(s) => ("AuthenticationError", s.clone()),
+        BashcrabError::Other(s) if s == "interrupted" => ("KeyboardInterrupt", s.clone()),
+        BashcrabError::Model(s) if s.contains("ContextWindowExceeded") => {
+            ("ContextWindowExceeded", s.clone())
+        }
+        BashcrabError::Model(s) if s.contains("NotFound") => ("NotFound", s.clone()),
+        other => ("ModelError", other.to_string()),
+    };
+    AgentFlowError::fatal(status, msg.clone(), msg)
+}
+
+fn now_secs() -> f64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+#[async_trait]
+impl Model for LitellmModel {
+    async fn query(&self, messages: &[Message]) -> std::result::Result<Message, AgentFlowError> {
+        let message = match self.config.api_style {
+            ApiStyle::ChatCompletions => self.query_chat(messages).await?,
+            ApiStyle::Responses => self.query_responses(messages).await?,
+        };
+        let cost = message.extra.cost.unwrap_or(0.0);
+        {
+            let mut c = self.cost.lock().await;
+            *c += cost;
+        }
+        self.n_calls.fetch_add(1, Ordering::Relaxed);
+        if let Err(msg) = global_model_stats().add(cost) {
+            return Err(AgentFlowError::fatal("GlobalModelStats", msg.clone(), msg));
+        }
+        Ok(message)
+    }
+
+    fn format_observation_messages(
+        &self,
+        actions: &[Action],
+        outputs: &[CommandOutput],
+        template_vars: &HashMap<String, Value>,
+    ) -> Result<Vec<Message>> {
+        if self.config.api_style == ApiStyle::Responses {
+            return format_response_observation_messages(
+                actions,
+                outputs,
+                &self.config.observation_template,
+                template_vars,
+            )
+            .map_err(Into::into);
+        }
+
+        if self.config.action_mode == ActionMode::ToolCalling
+            || actions.iter().any(|a| a.tool_call_id.is_some())
+        {
+            let mut msgs = format_toolcall_observation_messages(
+                actions,
+                outputs,
+                &self.config.observation_template,
+                template_vars,
+            )?;
+            if !self.config.multimodal_regex.is_empty() {
+                for m in &mut msgs {
+                    let mut v = m.to_api_value();
+                    v = expand_multimodal_content(v, &self.config.multimodal_regex)
+                        .map_err(BashcrabError::Model)?;
+                    if let Some(c) = v.get("content") {
+                        m.content = MessageContent::from_value(c);
+                    }
+                }
+            }
+            return Ok(msgs);
+        }
+
+        let mut env = strict_env();
+        env.add_template("observation", &self.config.observation_template)?;
+        let tmpl = env.get_template("observation")?;
+
+        let mut results = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let mut obj = serde_json::Map::new();
+            for (k, v) in template_vars {
+                obj.insert(k.clone(), v.clone());
+            }
+            obj.insert("output".into(), serde_json::to_value(output)?);
+            let content = tmpl.render(Value::Object(obj))?;
+            let mut msg = Message {
+                role: "user".into(),
+                content: Some(MessageContent::Text(content)),
+                extra: MessageExtra {
+                    raw_output: Some(output.output.clone()),
+                    returncode: Some(output.returncode),
+                    timestamp: Some(now_secs()),
+                    exception_info: if output.exception_info.is_empty() {
+                        None
+                    } else {
+                        Some(output.exception_info.clone())
+                    },
+                    other: output.extra.clone(),
+                    ..MessageExtra::default()
+                },
+                rest: HashMap::new(),
+            };
+            if !self.config.multimodal_regex.is_empty() {
+                let mut v = msg.to_api_value();
+                v = expand_multimodal_content(v, &self.config.multimodal_regex)
+                    .map_err(BashcrabError::Model)?;
+                if let Some(c) = v.get("content") {
+                    msg.content = MessageContent::from_value(c);
+                }
+            }
+            results.push(msg);
+        }
+        Ok(results)
+    }
+
+    fn format_message(&self, role: &str, content: &str) -> Message {
+        if self.config.api_style == ApiStyle::Responses {
+            return format_response_message(role, content);
+        }
+        format_chat_message(role, content, &self.config.multimodal_regex)
+    }
+
+    fn get_template_vars(&self) -> HashMap<String, Value> {
+        let mut map = HashMap::new();
+        map.insert(
+            "model_name".into(),
+            Value::String(self.config.model_name.clone()),
+        );
+        map.insert(
+            "action_regex".into(),
+            Value::String(self.config.action_regex.clone()),
+        );
+        map
+    }
+
+    fn serialize_info(&self) -> Value {
+        let model_type = match (self.config.api_style, self.config.action_mode) {
+            (ApiStyle::Responses, _) => "bashcrab::model::LitellmResponseModel",
+            (_, ActionMode::TextBased) => "bashcrab::model::LitellmTextbasedModel",
+            _ => "bashcrab::model::LitellmModel",
+        };
+        json!({
+            "model": self.config,
+            "model_type": model_type,
+        })
+    }
+
+    fn cost(&self) -> f64 {
+        self.cost.try_lock().map(|c| *c).unwrap_or(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fallback_prices_match_common_ids() {
+        let (i, o) = fallback_token_prices("openai/gpt-4o-mini").unwrap();
+        assert!(i > 0.0 && o > 0.0);
+        assert!(fallback_token_prices("totally-unknown-xyz").is_none());
+    }
+
+    #[test]
+    fn default_is_toolcalling_chat() {
+        let c = LitellmConfig::default();
+        assert_eq!(c.action_mode, ActionMode::ToolCalling);
+        assert_eq!(c.api_style, ApiStyle::ChatCompletions);
+        assert!(c.base_url.is_none());
+    }
+}

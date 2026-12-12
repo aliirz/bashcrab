@@ -19,7 +19,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 | Status | Count |
 |--------|------:|
-| Done | G01–G14, G18, G25 (oracle table), G32–G38 + BENCHMARKS (union of models+#12) |
+| Done | G01–G14, G18, G25 (oracle table), G32–G38 + BENCHMARKS (union of models+#12) + liter-llm |
 | Partial | G15–G17, G19, G31 (extras #3 has Done claims — pending integ verify) |
 | Missing / in flight | G20–G24, G26–G30 (swebench #5 — pending integ); docs D001–D470 gaps |
 | Intentionally different | GitHub issue mode, visual `-v` only |
@@ -43,8 +43,8 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 | ID | Item | Status |
 |----|------|--------|
-| G10 | Native tool-calling (v2 **DEFAULT**) | **Done** (`openrouter` / `ActionMode::ToolCalling`; `openrouter_textbased` kept) |
-| G11 | Responses API model classes | **Done** (`openrouter_response` / `litellm_response` / `portkey_response`; POST `/responses`, `BASH_TOOL_RESPONSE_API`, `function_call`→actions with `call_id`, observations `function_call_output`, `incomplete`+`max_output_tokens`→`length`, `format_message` `{type:message,role,content:[{type:input_text,text}]}`) |
+| G10 | Native tool-calling (v2 **DEFAULT**) | **Done** (default `litellm` / `ActionMode::ToolCalling`; `litellm_textbased` / `openrouter_textbased` kept) |
+| G11 | Responses API model classes | **Done** (`openrouter_response` / `litellm_response` via liter-llm / `portkey_response`; POST `/responses`, `BASH_TOOL_RESPONSE_API`, `function_call`→actions with `call_id`, observations `function_call_output`, `incomplete`+`max_output_tokens`→`length`, `format_message` `{type:message,role,content:[{type:input_text,text}]}`) |
 | G12 | Full provider message round-trip | **Done** (`MessageContent` string|blocks; `to_api_value` strips `extra`; Anthropic thinking reorder before send) |
 | G13 | Prompt-cache control | **Done** (`set_cache_control` + Claude auto-default) |
 | G14 | Multimodal content | **Done** (`multimodal_regex` → OpenAI content parts; empty disables; wired in `format_message` / prepare / observations) |
@@ -70,7 +70,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G29 | SWE-ReX Docker/Modal | **Missing** |
 | G30 | ConTree | **Missing** (implementable via public contree-sdk — not intentionally different) |
 | G31 | Docker/env config wiring | **Partial** |
-| G32 | Portkey / Requesty / provider-prefix routing | **Done** (`portkey`+`portkey_response`, `requesty`, LiteLLM-style prefixes `anthropic/`/`openai/`/`gemini/`/`deepseek/`/`hosted_vllm/` pass through) |
+| G32 | Portkey / Requesty / provider-prefix routing | **Done** (`portkey`+`portkey_response`, `requesty`; default **`litellm`** via liter-llm 3.0.4; prefixes `anthropic/`/`openai/`/`gemini/`/`deepseek/` routed by liter-llm; `openrouter/<model>` → native OpenRouter; `LITELLM_MODEL_REGISTRY_PATH` / `litellm_model_name_override`) |
 | G33 | Roulette / Interleaving / Deterministic | **Done** (`model_class` deterministic / roulette / interleaving) |
 | G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential; abort 400/401/403/404/422; retry only 408/429/5xx+transport — aligned with live #10) |
 | G35 | StrictUndefined | **Done** |
@@ -96,7 +96,8 @@ Historical stack (for reference / cherry-picks):
 3. **#10** `parity-live` — live OpenRouter fixes (on #6)
 4. **#7** `parity-toolcall` — G10
 5. **#9** `parity-agent` — G13/G14/G18/G35–G37
-6. **#11** `parity-models` — G11–G12/G32–G34 (+ liter-llm follow-up)
+6. **#11** `parity-models` — G11–G12/G32–G34
+6b. **#14** `parity-liter` — liter-llm 3.0.4 Litellm* (rebased onto integ #15)
 7. **#12** `parity-benchmarks` — G25/G38/BENCHMARKS
 8. **#3** `parity-extras` — G15–G19/G23–G24 (resolve `sh -c`, not `bash -lc`)
 9. **#5** `parity-swebench` — G20–G22/G26–G31
@@ -106,7 +107,20 @@ Historical stack (for reference / cherry-picks):
 
 See [`BENCHMARKS.md`](BENCHMARKS.md). Headline (measurement VM): bashcrab `--help`
 **~2 ms** median vs mini **~252 ms**; mock per-step **~1.55 ms**; release binary
-**~7.56 MiB**.
+**~7.56 MiB** before liter-llm; **~22.4 MiB** after liter-llm 3.0.4 (~+15.5 MiB).
+
+## liter-llm (litellm* rows)
+
+| Mini | Status |
+|------|--------|
+| Default `model_class` = litellm | **Done** (empty → `LitellmModel`; `openrouter/<model>` → native OpenRouter) |
+| `LitellmModel` / textbased / response | **Done** (`src/model/litellm.rs`, liter-llm 3.0.4) |
+| Cost via cost_calculator | **Done** (`usage_cost` / `completion_cost` + registry + fallback map) |
+| `LITELLM_MODEL_REGISTRY_PATH` / `litellm_model_registry` | **Done** |
+| `litellm_model_name_override` | **Done** |
+| Auth hints `mini-extra config set …` | **Done** (user-visible strings) |
+| Deterministic `raise` test action | **Done** |
+| hello_world uses LitellmModel | **Done** |
 
 ## CI checks
 

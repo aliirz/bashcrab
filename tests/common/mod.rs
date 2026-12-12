@@ -122,7 +122,7 @@ pub fn agent_config(output: Option<std::path::PathBuf>) -> AgentConfig {
 }
 
 pub fn make_agent(
-    model: OpenRouterModel,
+    model: impl Model + 'static,
     env: impl Environment + 'static,
     cfg: AgentConfig,
 ) -> DefaultAgent {

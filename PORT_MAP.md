@@ -14,7 +14,7 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 
 | Python | Rust | Status | Notes |
 |--------|------|--------|-------|
-| `litellm` | `liter-llm ="=3.0.4"` | Partial | confirmed litellm replacement; cost via liter_llm::cost; MSRV 1.89 OK |
+| `litellm` | `liter-llm =3.0.4` → `src/model/litellm.rs` | Done | default `model_class`; cost via liter_llm::cost; MSRV 1.89 OK; `openrouter/<model>` → native OpenRouter |
 | `jinja2` | `minijinja` | Done | StrictUndefined |
 | `pydantic` | `serde + serde_yaml/json` | Done |  |
 | `typer` | `clap` | Partial |  |
@@ -136,7 +136,7 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 | `minisweagent.models` | method | `GlobalModelStats.cost` | `src/model/global_stats.rs` | Partial | |
 | `minisweagent.models` | method | `GlobalModelStats.n_calls` | `src/model/global_stats.rs` | Partial | |
 | `minisweagent.models` | const | `GLOBAL_MODEL_STATS` | `src/model/global_stats.rs` | Partial | |
-| `minisweagent.models` | function | `get_model` | `src/model/factory.rs::build_model` | Partial | #11; litellm→liter-llm pending |
+| `minisweagent.models` | function | `get_model` | `src/model/factory.rs::build_model` | Done | #14; litellm→liter-llm; openrouter/ prefix → native |
 | `minisweagent.models` | function | `get_model_name` | `src/config.rs::resolve_model_name` | Partial | #3 |
 | `minisweagent.models` | function | `get_model_class` | `src/model/factory.rs::ModelClass::parse` | Partial | #11 |
 | `minisweagent.models.extra.roulette` | class | `RouletteModelConfig` | `src/model/roulette.rs` | Partial | #11 |
@@ -150,23 +150,23 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 | `minisweagent.models.extra.roulette` | class | `InterleavingModel` | `src/model/roulette.rs` | Partial | #11 |
 | `minisweagent.models.extra.roulette` | method | `InterleavingModel.__init__` | `src/model/roulette.rs::__init__` | Partial | #11; method inherits class status |
 | `minisweagent.models.extra.roulette` | method | `InterleavingModel.select_model` | `src/model/roulette.rs::select_model` | Partial | #11; method inherits class status |
-| `minisweagent.models.litellm_model` | class | `LitellmModelConfig` | `src/model/litellm.rs (pending)` | Missing | liter-llm 3.0.4 confirmed replacement |
-| `minisweagent.models.litellm_model` | class | `LitellmModel` | `src/model/litellm.rs (pending)` | Missing | PR liter stacked on #11 |
-| `minisweagent.models.litellm_model` | method | `LitellmModel.__init__` | `src/model/litellm.rs (pending)::__init__` | Missing | PR liter stacked on #11; method inherits class status |
-| `minisweagent.models.litellm_model` | method | `LitellmModel.query` | `src/model/litellm.rs (pending)::query` | Missing | PR liter stacked on #11; method inherits class status |
-| `minisweagent.models.litellm_model` | method | `LitellmModel.format_message` | `src/model/litellm.rs (pending)::format_message` | Missing | PR liter stacked on #11; method inherits class status |
-| `minisweagent.models.litellm_model` | method | `LitellmModel.format_observation_messages` | `src/model/litellm.rs (pending)::format_observation_messages` | Missing | PR liter stacked on #11; method inherits class status |
-| `minisweagent.models.litellm_model` | method | `LitellmModel.get_template_vars` | `src/model/litellm.rs (pending)::get_template_vars` | Missing | PR liter stacked on #11; method inherits class status |
-| `minisweagent.models.litellm_model` | method | `LitellmModel.serialize` | `src/model/litellm.rs (pending)::serialize` | Missing | PR liter stacked on #11; method inherits class status |
-| `minisweagent.models.litellm_response_model` | class | `LitellmResponseModelConfig` | `src/model/litellm.rs` | Missing |  |
-| `minisweagent.models.litellm_response_model` | class | `LitellmResponseModel` | `src/model/litellm.rs` | Missing | Responses via liter-llm + gaps |
-| `minisweagent.models.litellm_response_model` | method | `LitellmResponseModel.__init__` | `src/model/litellm.rs::__init__` | Missing | Responses via liter-llm + gaps; method inherits class status |
-| `minisweagent.models.litellm_response_model` | method | `LitellmResponseModel.query` | `src/model/litellm.rs::query` | Missing | Responses via liter-llm + gaps; method inherits class status |
-| `minisweagent.models.litellm_response_model` | method | `LitellmResponseModel.format_observation_messages` | `src/model/litellm.rs::format_observation_messages` | Missing | Responses via liter-llm + gaps; method inherits class status |
-| `minisweagent.models.litellm_textbased_model` | class | `LitellmTextbasedModelConfig` | `src/model/litellm.rs` | Missing |  |
-| `minisweagent.models.litellm_textbased_model` | class | `LitellmTextbasedModel` | `src/model/litellm.rs` | Missing |  |
-| `minisweagent.models.litellm_textbased_model` | method | `LitellmTextbasedModel.__init__` | `src/model/litellm.rs::__init__` | Missing | method inherits class status |
-| `minisweagent.models.litellm_textbased_model` | method | `LitellmTextbasedModel.format_observation_messages` | `src/model/litellm.rs::format_observation_messages` | Missing | method inherits class status |
+| `minisweagent.models.litellm_model` | class | `LitellmModelConfig` | `src/model/litellm.rs` | Done | liter-llm 3.0.4 LitellmModel |
+| `minisweagent.models.litellm_model` | class | `LitellmModel` | `src/model/litellm.rs` | Done | PR #14 rebased onto integ #15 |
+| `minisweagent.models.litellm_model` | method | `LitellmModel.__init__` | `src/model/litellm.rs::__init__` | Done | method inherits class status |
+| `minisweagent.models.litellm_model` | method | `LitellmModel.query` | `src/model/litellm.rs::query` | Done | method inherits class status |
+| `minisweagent.models.litellm_model` | method | `LitellmModel.format_message` | `src/model/litellm.rs::format_message` | Done | method inherits class status |
+| `minisweagent.models.litellm_model` | method | `LitellmModel.format_observation_messages` | `src/model/litellm.rs::format_observation_messages` | Done | method inherits class status |
+| `minisweagent.models.litellm_model` | method | `LitellmModel.get_template_vars` | `src/model/litellm.rs::get_template_vars` | Done | method inherits class status |
+| `minisweagent.models.litellm_model` | method | `LitellmModel.serialize` | `src/model/litellm.rs::serialize` | Done | method inherits class status |
+| `minisweagent.models.litellm_response_model` | class | `LitellmResponseModelConfig` | `src/model/litellm.rs` | Done |  |
+| `minisweagent.models.litellm_response_model` | class | `LitellmResponseModel` | `src/model/litellm.rs` | Done | Responses via liter-llm + gaps |
+| `minisweagent.models.litellm_response_model` | method | `LitellmResponseModel.__init__` | `src/model/litellm.rs::__init__` | Done | method inherits class status |
+| `minisweagent.models.litellm_response_model` | method | `LitellmResponseModel.query` | `src/model/litellm.rs::query` | Done | method inherits class status |
+| `minisweagent.models.litellm_response_model` | method | `LitellmResponseModel.format_observation_messages` | `src/model/litellm.rs::format_observation_messages` | Done | method inherits class status |
+| `minisweagent.models.litellm_textbased_model` | class | `LitellmTextbasedModelConfig` | `src/model/litellm.rs` | Done |  |
+| `minisweagent.models.litellm_textbased_model` | class | `LitellmTextbasedModel` | `src/model/litellm.rs` | Done |  |
+| `minisweagent.models.litellm_textbased_model` | method | `LitellmTextbasedModel.__init__` | `src/model/litellm.rs::__init__` | Done | method inherits class status |
+| `minisweagent.models.litellm_textbased_model` | method | `LitellmTextbasedModel.format_observation_messages` | `src/model/litellm.rs::format_observation_messages` | Done | method inherits class status |
 | `minisweagent.models.openrouter_model` | class | `OpenRouterModelConfig` | `src/model/openrouter.rs::OpenRouterConfig` | Done |  |
 | `minisweagent.models.openrouter_model` | class | `OpenRouterAPIError` | `src/error.rs` | Partial | #10 |
 | `minisweagent.models.openrouter_model` | class | `OpenRouterAuthenticationError` | `src/error.rs` | Partial |  |
@@ -372,12 +372,12 @@ crate path remains **Partial** until PR **#14** rebases onto integ.
 | `tests/models/test_content_string.py` | `tests/oracle_models_extra.rs` | Done | |
 | `tests/models/test_format_error_response_persistence.py` | `tests/toolcall_mock.rs`, `tests/integration_mock.rs` | Done | |
 | `tests/models/test_init.py` | `tests/oracle_models_parse.rs`, `tests/models_parity.rs` | Done | |
-| `tests/models/test_litellm_model.py` | `src/model/litellm.rs` via liter-llm (#14) | Partial | **blocked on liter-llm PR #14** rebase onto integ |
-| `tests/models/test_litellm_textbased_model.py` | liter-llm + TextBased (#14) | Partial | **blocked on liter-llm PR #14** |
+| `tests/models/test_litellm_model.py` | `tests/litellm_prefix_mock.rs`, `src/model/litellm.rs` (liter-llm 3.0.4) | Done | default litellm; `openrouter/<model>` → native OpenRouter; size in BENCHMARKS.md |
+| `tests/models/test_litellm_textbased_model.py` | `LitellmTextbasedModel` + `ActionMode::TextBased` (#14) | Done | |
 | `tests/models/test_openrouter_textbased_model.py` | `src/model/parse.rs`, `tests/integration_mock.rs` | Done | |
 | `tests/models/test_portkey_model.py` | `tests/models_parity.rs` (G32), factory | Done | Portkey class + HTTP via OpenAI-compat |
 | `tests/models/test_portkey_response_model.py` | `tests/responses_mock.rs` (G11) | Done | Responses API |
-| `tests/models/test_test_models.py` | `src/model/test_models.rs`, wiremock | Documented exception | DeterministicModel in-crate + HTTP mock; raise action still D413 |
+| `tests/models/test_test_models.py` | `src/model/test_models.rs`, wiremock | Documented exception | DeterministicModel in-crate + HTTP mock; `raise` → Fatal `TestRaise` (D413) |
 | `tests/models/test_truncation_finish_reason.py` | `src/model/parse.rs` + toolcall tests | Done | |
 | `tests/run/test_batch_progress.py` | `tests/oracle_batch_progress.rs`, `src/swebench/progress.rs` | Done | BatchProgress YAML + lifecycle |
 | `tests/run/test_cli_integration.py` | `tests/oracle_cli.rs`, `tests/interactive_parity.rs` | Done | |
@@ -393,7 +393,7 @@ crate path remains **Partial** until PR **#14** rebases onto integ.
 | `tests/test_init.py` | `tests/oracle_cli.rs` | Done | VERSION / --help UTF-8 |
 | `tests/utils/test_serialize.py` | `tests/oracle_serialize.rs` | Done | G08/G37 |
 
-**Test counts:** 41 mini test modules → Done=36, Partial=2, Missing=0, Documented exception=3.
+**Test counts:** 41 mini test modules → Done=38, Partial=0, Missing=0, Documented exception=3.
 
 ## CI gate
 
@@ -406,3 +406,12 @@ crate path remains **Partial** until PR **#14** rebases onto integ.
 | tag `v2.4.6` | `a83fcae82d2a08f0ee0c688f9d137b3566c097f8` | primary port target |
 | `main` | `04d809c` | follow-up delta (programbench.yaml + pre-commit as of inventory) |
 
+
+## liter-llm extras (PR #14)
+
+| Mini | bashcrab | Status |
+|---|---|---|
+| `LITELLM_MODEL_REGISTRY_PATH` / `litellm_model_registry` | env + `model.litellm_model_registry` | Done |
+| `litellm_model_name_override` | `model.litellm_model_name_override` | Done |
+| Auth hints `mini-extra config set …` | user-visible strings | Done |
+| Deterministic `raise` | `DeterministicModel` → Fatal `TestRaise` | Done |

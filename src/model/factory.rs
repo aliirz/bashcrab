@@ -1,6 +1,7 @@
 //! Model class registry / factory (mini `models/__init__.py`, G11/G32/G33).
 
 use crate::error::{BashcrabError, Result};
+use crate::model::litellm::{LitellmConfig, LitellmModel};
 use crate::model::openrouter::{
     default_base_url_for, ActionMode, ApiStyle, CostTracking, OpenRouterConfig, OpenRouterModel,
     ProviderKind,
@@ -33,8 +34,8 @@ pub enum ModelClass {
 impl ModelClass {
     pub fn parse(class: Option<&str>) -> std::result::Result<Self, String> {
         match class.map(str::trim).filter(|s| !s.is_empty()) {
-            // D269: mini defaults empty model_class to litellm.
-            None | Some("") => Ok(Self::Litellm),
+            // D269: mini defaults empty model_class to litellm (liter-llm in bashcrab).
+            None | Some("") | Some("litellm") | Some("LitellmModel") => Ok(Self::Litellm),
             Some("openrouter") | Some("OpenRouterModel") => Ok(Self::OpenRouter),
             Some("openrouter_textbased") | Some("OpenRouterTextbasedModel") => {
                 Ok(Self::OpenRouterTextbased)
@@ -42,7 +43,6 @@ impl ModelClass {
             Some("openrouter_response") | Some("OpenRouterResponseModel") => {
                 Ok(Self::OpenRouterResponse)
             }
-            Some("litellm") | Some("LitellmModel") => Ok(Self::Litellm),
             Some("litellm_textbased") | Some("LitellmTextbasedModel") => Ok(Self::LitellmTextbased),
             Some("litellm_response") | Some("LitellmResponseModel") => Ok(Self::LitellmResponse),
             Some("portkey") | Some("PortkeyModel") => Ok(Self::Portkey),
@@ -58,11 +58,24 @@ impl ModelClass {
                 Ok(Self::Interleaving)
             }
             Some(other) => Err(format!(
-                "Unknown model class: {other} (available: openrouter, openrouter_textbased, \
-                 openrouter_response, litellm, litellm_textbased, litellm_response, portkey, \
-                 portkey_response, requesty, deterministic, roulette, interleaving)"
+                "Unknown model class: {other} (resolved to {other}, available: litellm, \
+                 litellm_textbased, litellm_response, openrouter, openrouter_textbased, \
+                 openrouter_response, portkey, portkey_response, requesty, deterministic, \
+                 roulette, interleaving)"
             )),
         }
+    }
+
+    /// When `model_class` is the litellm default and the model id is `openrouter/...`,
+    /// use the native OpenRouter client (Ali: OpenRouter stays via `openrouter/<model>`).
+    pub fn resolve_for_model_name(self, model_name: Option<&str>) -> Self {
+        let Some(name) = model_name.map(str::trim).filter(|s| !s.is_empty()) else {
+            return self;
+        };
+        if matches!(self, Self::Litellm) && name.starts_with("openrouter/") {
+            return Self::OpenRouter;
+        }
+        self
     }
 
     pub fn action_mode(self) -> ActionMode {
@@ -114,6 +127,10 @@ pub struct ModelBuildOpts {
     pub outputs: Option<Vec<Value>>,
     pub nested_models: Option<Vec<HashMap<String, Value>>>,
     pub interleaving_sequence: Option<Vec<usize>>,
+    /// LiteLLM-compatible cost registry path (`LITELLM_MODEL_REGISTRY_PATH`).
+    pub litellm_model_registry: Option<String>,
+    /// Cost-lookup model id override (Portkey / alias mismatch).
+    pub litellm_model_name_override: Option<String>,
 }
 
 impl ModelBuildOpts {
@@ -178,13 +195,82 @@ impl ModelBuildOpts {
         if let Some(m) = &self.multimodal_regex {
             cfg.multimodal_regex = m.clone();
         }
+        if let Some(r) = &self.litellm_model_registry {
+            cfg.litellm_model_registry = Some(std::path::PathBuf::from(r));
+        }
+        if let Some(o) = &self.litellm_model_name_override {
+            cfg.litellm_model_name_override = o.clone();
+        }
+        cfg
+    }
+
+    /// Build a liter-llm [`LitellmConfig`] for `litellm*` model classes.
+    pub fn to_litellm_config(&self, class: ModelClass) -> LitellmConfig {
+        let action_mode = class.action_mode();
+        let format_error_template =
+            self.format_error_template
+                .clone()
+                .unwrap_or_else(|| match action_mode {
+                    ActionMode::TextBased => default_format_error_template().to_string(),
+                    ActionMode::ToolCalling => default_toolcall_format_error_template().to_string(),
+                });
+        let mut cfg = LitellmConfig {
+            action_mode,
+            api_style: class.api_style(),
+            format_error_template,
+            // No default base_url — liter-llm routes by provider prefix unless the
+            // user points at a LiteLLM / OpenAI-compatible proxy.
+            base_url: self.base_url.clone().filter(|u| !u.is_empty()),
+            ..LitellmConfig::default()
+        };
+        if let Some(name) = &self.model_name {
+            cfg.model_name = name.clone();
+        }
+        cfg.api_key = self.api_key.clone();
+        cfg.model_kwargs = self.model_kwargs.clone();
+        if let Some(r) = &self.action_regex {
+            cfg.action_regex = r.clone();
+        }
+        if let Some(t) = &self.observation_template {
+            cfg.observation_template = t.clone();
+        }
+        if let Some(c) = &self.cost_tracking {
+            cfg.cost_tracking = match c.as_str() {
+                "ignore_errors" => CostTracking::IgnoreErrors,
+                _ => CostTracking::Default,
+            };
+        }
+        if let Some(n) = self.max_retries {
+            cfg.max_retries = n;
+        }
+        if let Some(t) = self.timeout_secs {
+            cfg.timeout_secs = t;
+        }
+        if let Some(c) = &self.set_cache_control {
+            cfg.set_cache_control = if c == "null" || c.is_empty() {
+                None
+            } else {
+                Some(c.clone())
+            };
+        }
+        if let Some(m) = &self.multimodal_regex {
+            cfg.multimodal_regex = m.clone();
+        }
+        if let Some(r) = &self.litellm_model_registry {
+            cfg.litellm_model_registry = Some(std::path::PathBuf::from(r));
+        }
+        if let Some(o) = &self.litellm_model_name_override {
+            cfg.litellm_model_name_override = o.clone();
+        }
         cfg
     }
 }
 
 /// Build a [`Model`] from class + options.
 pub fn build_model(opts: ModelBuildOpts) -> Result<Arc<dyn Model>> {
-    let class = ModelClass::parse(opts.model_class.as_deref()).map_err(BashcrabError::Config)?;
+    let class = ModelClass::parse(opts.model_class.as_deref())
+        .map_err(BashcrabError::Config)?
+        .resolve_for_model_name(opts.model_name.as_deref());
     match class {
         ModelClass::Deterministic => {
             let outputs = opts.outputs.clone().unwrap_or_default();
@@ -202,6 +288,11 @@ pub fn build_model(opts: ModelBuildOpts) -> Result<Arc<dyn Model>> {
                 models,
                 opts.interleaving_sequence.clone(),
             )) as Arc<dyn Model>)
+        }
+        ModelClass::Litellm | ModelClass::LitellmTextbased | ModelClass::LitellmResponse => {
+            let cfg = opts.to_litellm_config(class);
+            let model = LitellmModel::new(cfg)?;
+            Ok(Arc::new(model) as Arc<dyn Model>)
         }
         _ => {
             let cfg = opts.to_openrouter_config(class);
@@ -261,7 +352,27 @@ mod tests {
     }
 
     #[test]
+    fn default_class_is_litellm() {
+        assert_eq!(ModelClass::parse(None).unwrap(), ModelClass::Litellm);
+        assert_eq!(ModelClass::parse(Some("")).unwrap(), ModelClass::Litellm);
+    }
+
+    #[test]
+    fn openrouter_model_name_selects_native_openrouter() {
+        let c = ModelClass::parse(None)
+            .unwrap()
+            .resolve_for_model_name(Some("openrouter/anthropic/claude-sonnet-4"));
+        assert_eq!(c, ModelClass::OpenRouter);
+        let kept = ModelClass::parse(Some("litellm_response"))
+            .unwrap()
+            .resolve_for_model_name(Some("openrouter/gpt-4o"));
+        assert_eq!(kept, ModelClass::LitellmResponse);
+    }
+
+    #[test]
     fn rejects_unknown() {
-        assert!(ModelClass::parse(Some("nope")).is_err());
+        let err = ModelClass::parse(Some("nope")).unwrap_err();
+        assert!(err.contains("resolved to nope"));
+        assert!(err.contains("available:"));
     }
 }

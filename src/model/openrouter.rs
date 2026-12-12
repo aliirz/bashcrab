@@ -3,6 +3,7 @@
 use crate::error::{AgentFlowError, BashcrabError, Result};
 use crate::model::anthropic_utils::reorder_anthropic_thinking_blocks;
 use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
+use crate::model::cost_registry::{lookup_registry_prices, register_model_registry_file};
 use crate::model::format_chat_message;
 use crate::model::global_stats::global_model_stats;
 use crate::model::multimodal::expand_multimodal_content;
@@ -156,6 +157,12 @@ pub struct OpenRouterConfig {
     /// Portkey provider hint when no virtual key (e.g. `openai`, `anthropic`).
     #[serde(default)]
     pub portkey_provider: Option<String>,
+    /// LiteLLM-compatible cost registry path (Portkey / local models).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub litellm_model_registry: Option<std::path::PathBuf>,
+    /// Override model id used only for cost lookup.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub litellm_model_name_override: String,
 }
 
 fn default_cost_tracking() -> CostTracking {
@@ -239,6 +246,11 @@ impl Default for OpenRouterConfig {
             api_style: ApiStyle::ChatCompletions,
             provider: ProviderKind::OpenRouter,
             portkey_provider: None,
+            litellm_model_registry: std::env::var("LITELLM_MODEL_REGISTRY_PATH")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
+            litellm_model_name_override: String::new(),
         }
     }
 }
@@ -253,6 +265,11 @@ pub struct OpenRouterModel {
 
 impl OpenRouterModel {
     pub fn new(config: OpenRouterConfig) -> Result<Self> {
+        if let Some(path) = config.litellm_model_registry.as_deref() {
+            if path.is_file() {
+                register_model_registry_file(path).map_err(BashcrabError::Config)?;
+            }
+        }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             .build()
@@ -441,7 +458,12 @@ impl OpenRouterModel {
             )));
         }
         // Retry only 408, 429, and 5xx (plus transport errors in is_retryable).
-        if code == 408 || code == 429 || status.is_server_error() {
+        if code == 429 {
+            return Err(BashcrabError::Model(
+                "retryable HTTP 429: Rate limit exceeded".into(),
+            ));
+        }
+        if code == 408 || status.is_server_error() {
             return Err(BashcrabError::Model(format!(
                 "retryable HTTP {code}: {text}"
             )));
@@ -536,46 +558,60 @@ impl OpenRouterModel {
     }
 
     fn extract_cost(&self, response: &Value) -> Result<f64> {
-        let mut cost = response
-            .pointer("/usage/cost")
+        let usage = response.get("usage");
+        let mut cost = usage
+            .and_then(|u| u.get("cost"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
         if cost <= 0.0 {
-            if let (Some(in_p), Some(out_p)) = (
+            let prompt = response
+                .pointer("/usage/prompt_tokens")
+                .or_else(|| response.pointer("/usage/input_tokens"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let completion = response
+                .pointer("/usage/completion_tokens")
+                .or_else(|| response.pointer("/usage/output_tokens"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let prices = match (
                 self.config.input_cost_per_token,
                 self.config.output_cost_per_token,
             ) {
-                let prompt = response
-                    .pointer("/usage/prompt_tokens")
-                    .or_else(|| response.pointer("/usage/input_tokens"))
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                let completion = response
-                    .pointer("/usage/completion_tokens")
-                    .or_else(|| response.pointer("/usage/output_tokens"))
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
+                (Some(i), Some(o)) => Some((i, o)),
+                _ => {
+                    let cost_model = if self.config.litellm_model_name_override.is_empty() {
+                        self.config.model_name.as_str()
+                    } else {
+                        self.config.litellm_model_name_override.as_str()
+                    };
+                    lookup_registry_prices(cost_model)
+                }
+            };
+            if let Some((in_p, out_p)) = prices {
                 cost = prompt * in_p + completion * out_p;
             }
         }
         if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
-            let msg = if self.config.provider == ProviderKind::OpenRouter {
-                format!(
+            let msg = match self.config.provider {
+                ProviderKind::OpenRouter => format!(
                     "No valid cost information available from OpenRouter API for model {}: \
                      Usage {:?}, cost {cost}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' \
-                     in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore \
-                     cost tracking errors (for example for free/local models).",
-                    self.config.model_name,
-                    response.get("usage")
-                )
-            } else {
-                format!(
-                    "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={:?}. \
-                     You can ignore this issue from your config file with cost_tracking: 'ignore_errors' \
-                     or set MSWEA_COST_TRACKING=ignore_errors for free/local models.",
-                    self.config.model_name,
-                    response.get("usage")
-                )
+                     in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost \
+                     tracking errors (for example for free/local models), more information at \
+                     https://klieret.short.gy/mini-local-models for more details. Still stuck? Please \
+                     open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    self.config.model_name, usage
+                ),
+                _ => format!(
+                    "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={usage:?}, \
+                     perhaps it's not registered? You can ignore this issue from your config file with \
+                     cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. \
+                     Alternatively check the 'Cost tracking' section in the documentation at \
+                     https://klieret.short.gy/mini-local-models. Still stuck? Please open a github issue at \
+                     https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    self.config.model_name
+                ),
             };
             return Err(BashcrabError::Model(msg));
         }

@@ -82,21 +82,38 @@ impl DeterministicModel {
         })
     }
 
-    async fn process_special(actions: &[Action]) -> bool {
+    /// Process special test actions. Returns `Ok(true)` to retry the query,
+    /// `Ok(false)` to continue, or `Err` for an explicit `raise` action (D413).
+    async fn process_special(
+        actions: &[Action],
+        raw_actions: Option<&Value>,
+    ) -> std::result::Result<bool, AgentFlowError> {
+        // Mini: `if "raise" in action: raise action["raise"]`
+        if let Some(Value::Array(arr)) = raw_actions {
+            for item in arr {
+                if let Some(raise_val) = item.get("raise") {
+                    let msg = match raise_val {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    return Err(AgentFlowError::fatal("TestRaise", msg.clone(), msg));
+                }
+            }
+        }
         for action in actions {
             let cmd = &action.command;
             if let Some(rest) = cmd.strip_prefix("/sleep ") {
                 if let Ok(secs) = rest.trim().parse::<f64>() {
                     tokio::time::sleep(std::time::Duration::from_secs_f64(secs)).await;
-                    return true;
+                    return Ok(true);
                 }
             }
             if let Some(rest) = cmd.strip_prefix("/warning") {
                 warn!("{}", rest);
-                return true;
+                return Ok(true);
             }
         }
-        false
+        Ok(false)
     }
 }
 
@@ -105,10 +122,21 @@ impl Model for DeterministicModel {
     async fn query(&self, _messages: &[Message]) -> std::result::Result<Message, AgentFlowError> {
         loop {
             let output = self.next_output()?;
-            // Optional raise via extra.actions[{"raise": ...}] — skip in Rust; use FormatError path.
-            let mut actions = output
-                .pointer("/extra/actions")
-                .and_then(|a| serde_json::from_value::<Vec<Action>>(a.clone()).ok())
+            let raw_actions = output.pointer("/extra/actions").cloned();
+            // Raise stubs first (mini `_process_test_actions`).
+            if Self::process_special(&[], raw_actions.as_ref()).await? {
+                continue;
+            }
+            // Filter out raise-only stubs so Action deserialize does not fail.
+            let mut actions = raw_actions
+                .as_ref()
+                .and_then(|a| a.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|v| v.get("raise").is_none())
+                        .filter_map(|v| serde_json::from_value::<Action>(v.clone()).ok())
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
 
             if actions.is_empty() {
@@ -156,7 +184,7 @@ impl Model for DeterministicModel {
                 }
             }
 
-            if Self::process_special(&actions).await {
+            if Self::process_special(&actions, raw_actions.as_ref()).await? {
                 continue;
             }
 

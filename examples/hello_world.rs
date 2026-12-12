@@ -1,7 +1,7 @@
 //! G38 — simplest library usage (mini `run/hello_world.py` spirit).
 //!
 //! ```bash
-//! export OPENROUTER_API_KEY=sk-or-...
+//! export OPENAI_API_KEY=...   # or ANTHROPIC_API_KEY / OPENROUTER_API_KEY
 //! cargo run --example hello_world -- -t "echo hello from bashcrab"
 //! # or positional:
 //! cargo run --example hello_world -- "echo hello from bashcrab"
@@ -10,10 +10,10 @@
 //! For a richer CLI (config merge, TUI, docker), use the `bashcrab` binary.
 //! See README cookbook notes and [mini cookbook](https://mini-swe-agent.com/latest/advanced/cookbook/).
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
-use bashcrab::model::{ActionMode, CostTracking, OpenRouterConfig, OpenRouterModel};
+use bashcrab::model::{ActionMode, CostTracking, LitellmConfig, LitellmModel};
 use bashcrab::{Environment, Model};
 use clap::Parser;
 use std::sync::Arc;
@@ -68,23 +68,25 @@ async fn main() -> Result<()> {
         })
         .unwrap_or_else(|| "echo hello from bashcrab".into());
 
-    let api_key = std::env::var("OPENROUTER_API_KEY")
-        .or_else(|_| std::env::var("OPENAI_API_KEY"))
-        .ok();
-    if api_key.is_none() {
-        bail!("set OPENROUTER_API_KEY (or OPENAI_API_KEY) to run hello_world");
-    }
-
     let model_name = args
         .model
         .or_else(|| std::env::var("MSWEA_MODEL_NAME").ok())
         .or_else(|| std::env::var("BASHCRAB_MODEL").ok())
         .unwrap_or_else(|| "anthropic/claude-sonnet-4".into());
 
-    let model = OpenRouterModel::new(OpenRouterConfig {
+    // D443–D444: hello_world uses LitellmModel (liter-llm). openrouter/<model>
+    // still routes to native OpenRouter via factory when used through build_model.
+    let model = LitellmModel::new(LitellmConfig {
         model_name,
-        base_url: args.base_url,
-        api_key,
+        base_url: if args.base_url.contains("openrouter.ai") {
+            None
+        } else {
+            Some(args.base_url)
+        },
+        api_key: std::env::var("OPENROUTER_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
+            .ok(),
         action_mode: if args.textbased {
             ActionMode::TextBased
         } else {
