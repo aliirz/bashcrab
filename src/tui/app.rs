@@ -607,7 +607,7 @@ fn detect_git_branch(cwd: &std::path::Path) -> Option<String> {
 
 fn open_in_editor(initial: &str) -> Option<String> {
     let editor = std::env::var("EDITOR").unwrap_or_else(|_| "vi".into());
-    let path = std::env::temp_dir().join(format!("shellfish-edit-{}.sh", std::process::id()));
+    let path = std::env::temp_dir().join(format!("bashcrab-edit-{}.sh", std::process::id()));
     std::fs::write(&path, initial).ok()?;
     let status = std::process::Command::new("sh")
         .arg("-c")

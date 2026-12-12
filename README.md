@@ -1,14 +1,17 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/shellfish-banner.svg" type="image/svg+xml" />
-    <source media="(prefers-color-scheme: dark)" srcset="assets/shellfish-banner.png" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/shellfish-banner-light.svg" type="image/svg+xml" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/shellfish-banner-light.png" />
-    <img src="assets/shellfish-banner.png" alt="shellfish" width="100%" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/bashcrab-banner.svg" type="image/svg+xml" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/bashcrab-banner.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/bashcrab-banner-light.svg" type="image/svg+xml" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/bashcrab-banner-light.png" />
+    <img src="assets/bashcrab-banner.png" alt="bashcrab" width="100%" />
   </picture>
 </p>
 
-# shellfish
+# bashcrab
+
+[![CI](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml/badge.svg)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
+[![coverage](https://img.shields.io/badge/coverage-lcov%20artifact-informational)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 
 A minimal, bash-only coding agent harness in Rust — inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). OpenRouter-native, production-minded, and built for daily work.
 
@@ -19,28 +22,28 @@ The model’s only tool is **bash**. There is no tool-calling API: the model rep
 ```bash
 cargo install --path .
 # or, once published:
-# cargo install shellfish
+# cargo install bashcrab
 ```
 
-Requires a recent Rust toolchain (1.75+).
+Requires Rust **1.85+** (MSRV declared in `Cargo.toml`).
 
 ## Quickstart (OpenRouter)
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...
-shellfish -m anthropic/claude-sonnet-4 -t "Add a README section about install"
+bashcrab -m anthropic/claude-sonnet-4 -t "Add a README section about install"
 ```
 
 Non-interactive / CI:
 
 ```bash
-shellfish run -t "Fix the failing test" -m anthropic/claude-sonnet-4 -y -o out.traj.json
+bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4 -y -o out.traj.json
 ```
 
 Any OpenAI-compatible endpoint works:
 
 ```bash
-shellfish --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
+bashcrab --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
 ```
 
 ## Modes
@@ -58,7 +61,7 @@ shellfish --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -
 YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). Builtin default is textbased fences (` ```mswea_bash_command `), matching mini’s `mini_textbased.yaml` / `default.yaml`.
 
 ```bash
-shellfish -c config/default.yaml -c my-overrides.yaml -m openai/gpt-4o
+bashcrab -c config/default.yaml -c my-overrides.yaml -m openai/gpt-4o
 ```
 
 Useful keys:
@@ -130,7 +133,7 @@ Interactive mode opens a scrolling **Ledger**:
 
 ## Comparison with mini-swe-agent
 
-| | mini-swe-agent | shellfish |
+| | mini-swe-agent | bashcrab |
 |---|---|---|
 | Language | Python | Rust |
 | Default action style (v2 `mini`) | Native tool calls | Text fences (v1 / textbased philosophy) |

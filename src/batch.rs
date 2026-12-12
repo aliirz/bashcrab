@@ -1,6 +1,6 @@
 //! Batch / SWE-bench extension point.
 //!
-//! Shellfish's core loop is intentionally single-task. Batch evaluation
+//! Bashcrab's core loop is intentionally single-task. Batch evaluation
 //! (SWE-bench, ProgramBench, custom suites) should sit *outside* the agent:
 //!
 //! 1. Load instances (HF dataset, JSONL, …).
@@ -11,7 +11,7 @@
 //! 4. Collect `submission` from the exit extras into a `preds.json`-style map.
 //!
 //! Mini-swe-agent implements this in `mini-extra swebench`. A future
-//! `shellfish bench` subcommand can follow the same pattern without changing
+//! `bashcrab bench` subcommand can follow the same pattern without changing
 //! the agent core.
 //!
 //! ```ignore

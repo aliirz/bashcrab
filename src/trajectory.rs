@@ -21,7 +21,7 @@ pub struct TrajectoryInfo {
     #[serde(default)]
     pub mini_version: String,
     #[serde(default)]
-    pub shellfish_version: String,
+    pub bashcrab_version: String,
     #[serde(default)]
     pub exit_status: String,
     #[serde(default)]
@@ -53,7 +53,7 @@ impl Trajectory {
 
         let mut config = json!({
             "agent": agent_config,
-            "agent_type": "shellfish::agent::DefaultAgent",
+            "agent_type": "bashcrab::agent::DefaultAgent",
         });
         if let (Value::Object(cfg), Value::Object(m)) = (&mut config, model_info) {
             for (k, v) in m {
@@ -73,8 +73,8 @@ impl Trajectory {
                     api_calls,
                 },
                 config,
-                mini_version: format!("shellfish/{VERSION}"),
-                shellfish_version: VERSION.to_string(),
+                mini_version: format!("bashcrab/{VERSION}"),
+                bashcrab_version: VERSION.to_string(),
                 exit_status,
                 submission,
             },

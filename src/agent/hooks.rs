@@ -93,7 +93,7 @@ pub trait UiSink: Send {
 /// Shared handle type used by interactive agent wrappers.
 pub type UiHandle = Box<dyn UiSink>;
 
-/// Plain line-oriented UI for `shellfish run` and `--no-tui`.
+/// Plain line-oriented UI for `bashcrab run` and `--no-tui`.
 pub struct PlainUi {
     pub mode: InteractiveMode,
     pub yolo: bool,

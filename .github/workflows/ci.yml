@@ -4,32 +4,141 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  CARGO_INCREMENTAL: "0"
 
 jobs:
-  check:
-    name: fmt · clippy · test
+  fmt:
+    name: fmt
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: rustfmt
+      - run: cargo fmt --all -- --check
 
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
+  test:
+    name: test (${{ matrix.os }} / ${{ matrix.rust }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        rust: [stable, "1.85"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-${{ matrix.os }}-${{ matrix.rust }}
+      - name: Unit + mock e2e + fixture e2e
+        run: cargo test --all-targets -- --skip docker_python_slim_completes_task
+      - name: Insta snapshots
+        run: cargo test --lib tui::render::tests::ledger_renders_snapshot
 
-      - name: cargo clippy
-        run: cargo clippy --all-targets -- -D warnings
+  e2e-docker:
+    name: e2e docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Pull image
+        run: docker pull python:3.12-slim
+      - name: Docker environment e2e
+        run: cargo test --test e2e_docker -- --nocapture
 
-      - name: cargo test
-        run: cargo test --all-targets
+  e2e-fixture:
+    name: e2e fixture repo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Fixture edit-and-verify loop
+        run: cargo test --test e2e_fixture_repo -- --nocapture
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Generate coverage (skip docker)
+        run: |
+          cargo llvm-cov --all-targets --lcov --output-path lcov.info \
+            -- --skip docker_python_slim_completes_task
+          cargo llvm-cov report --summary-only | tee coverage-summary.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            lcov.info
+            coverage-summary.txt
+
+  live-smoke:
+    name: live OpenRouter smoke
+    # Never on fork PRs; only main pushes / manual dispatch when secret present.
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check for API key
+        id: key
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+        run: |
+          if [ -n "${OPENROUTER_API_KEY}" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "OPENROUTER_API_KEY secret not set — skipping live smoke"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.key.outputs.present == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.key.outputs.present == 'true'
+      - name: Build release binary
+        if: steps.key.outputs.present == 'true'
+        run: cargo build --release
+      - name: Run live smoke
+        if: steps.key.outputs.present == 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          BASHCRAB_SMOKE_MODEL: ${{ vars.BASHCRAB_SMOKE_MODEL }}
+          BASHCRAB_SMOKE_COST_LIMIT: "0.05"
+          BASHCRAB_SMOKE_OUT: ${{ github.workspace }}/target/smoke
+        run: |
+          export BASHCRAB_SMOKE_MODEL="${BASHCRAB_SMOKE_MODEL:-openrouter/auto}"
+          bash scripts/live_smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: live-smoke-trajectory
+          path: target/smoke/
+          if-no-files-found: warn

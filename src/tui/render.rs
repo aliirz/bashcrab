@@ -133,7 +133,7 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
 
     let block = Block::default()
         .borders(Borders::NONE)
-        .title(Span::styled(" shellfish ", Style::default().fg(ORANGE)));
+        .title(Span::styled(" bashcrab ", Style::default().fg(ORANGE)));
     let para = Paragraph::new(lines)
         .block(block)
         .wrap(Wrap { trim: false });
@@ -427,8 +427,7 @@ mod tests {
     use ratatui::Terminal;
     use std::path::PathBuf;
 
-    #[test]
-    fn ledger_renders_snapshot() {
+    fn render_ledger_text() -> String {
         let mut ui = LedgerUi::new(
             "anthropic/claude-sonnet-4".into(),
             PathBuf::from("/tmp/proj"),
@@ -470,18 +469,15 @@ mod tests {
             }
             lines.push(line.trim_end().to_string());
         }
-        let content = lines.join("\n");
-        // Persist a text render for docs / PR walkthrough when requested.
-        if let Ok(path) = std::env::var("SHELLFISH_TUI_DUMP") {
+        lines.join("\n")
+    }
+
+    #[test]
+    fn ledger_renders_snapshot() {
+        let content = render_ledger_text();
+        if let Ok(path) = std::env::var("BASHCRAB_TUI_DUMP") {
             let _ = std::fs::write(path, &content);
         }
-        // Sanity: key UI strings present in the rendered buffer
-        assert!(content.contains("shellfish") || content.contains("pending"));
-        assert!(content.contains("cat README.md") || content.contains("README"));
-        assert!(
-            content.contains("CONFIRM")
-                || content.contains("confirm")
-                || content.contains("CONFIRM ")
-        );
+        insta::assert_snapshot!("ledger_confirm_card", content);
     }
 }

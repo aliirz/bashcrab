@@ -103,7 +103,7 @@ impl Environment for LocalEnvironment {
     fn serialize_info(&self) -> Value {
         json!({
             "environment": self.config,
-            "environment_type": "shellfish::env::LocalEnvironment",
+            "environment_type": "bashcrab::env::LocalEnvironment",
         })
     }
 }

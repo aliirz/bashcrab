@@ -1,4 +1,4 @@
-//! Error types for shellfish.
+//! Error types for bashcrab.
 //!
 //! Agent-flow interrupts mirror mini-swe-agent's exception hierarchy:
 //! [`AgentFlowError`] carries one or more messages to append to the history.
@@ -8,7 +8,7 @@ use thiserror::Error;
 
 /// Top-level library error.
 #[derive(Debug, Error)]
-pub enum ShellfishError {
+pub enum BashcrabError {
     #[error(transparent)]
     Io(#[from] std::io::Error),
 
@@ -124,4 +124,4 @@ impl AgentFlowError {
     }
 }
 
-pub type Result<T> = std::result::Result<T, ShellfishError>;
+pub type Result<T> = std::result::Result<T, BashcrabError>;

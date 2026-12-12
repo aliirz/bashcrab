@@ -1,4 +1,4 @@
-//! shellfish — a minimal bash-only coding agent harness.
+//! bashcrab — a minimal bash-only coding agent harness.
 //!
 //! Faithful Rust reimplementation of the [mini-swe-agent](https://mini-swe-agent.com/)
 //! design: one tool (bash), linear message history, independent subprocesses per step.
@@ -15,7 +15,7 @@ pub mod tui;
 pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
 pub use config::AppConfig;
 pub use env::{DockerEnvironment, Environment, LocalEnvironment};
-pub use error::{AgentFlowError, ShellfishError};
+pub use error::{AgentFlowError, BashcrabError};
 pub use model::{Message, Model, OpenRouterModel};
 pub use trajectory::Trajectory;
 

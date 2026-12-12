@@ -1,7 +1,7 @@
 //! Docker environment — `docker exec` into a long-lived container.
 
 use crate::env::{check_finished, uname_vars, Environment};
-use crate::error::{AgentFlowError, Result, ShellfishError};
+use crate::error::{AgentFlowError, BashcrabError, Result};
 use crate::model::CommandOutput;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -99,7 +99,7 @@ impl DockerEnvironment {
     }
 
     async fn start_container(&self) -> Result<()> {
-        let name = format!("shellfish-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let name = format!("bashcrab-{}", &Uuid::new_v4().simple().to_string()[..8]);
         let mut cmd = Command::new(&self.config.executable);
         cmd.arg("run")
             .arg("-d")
@@ -121,11 +121,11 @@ impl DockerEnvironment {
         let output =
             tokio::time::timeout(Duration::from_secs(self.config.pull_timeout), cmd.output())
                 .await
-                .map_err(|_| ShellfishError::Environment("docker pull/start timed out".into()))?
-                .map_err(|e| ShellfishError::Environment(format!("docker run failed: {e}")))?;
+                .map_err(|_| BashcrabError::Environment("docker pull/start timed out".into()))?
+                .map_err(|e| BashcrabError::Environment(format!("docker run failed: {e}")))?;
 
         if !output.status.success() {
-            return Err(ShellfishError::Environment(format!(
+            return Err(BashcrabError::Environment(format!(
                 "docker run failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             )));
@@ -228,7 +228,7 @@ impl Environment for DockerEnvironment {
     fn serialize_info(&self) -> Value {
         json!({
             "environment": self.config,
-            "environment_type": "shellfish::env::DockerEnvironment",
+            "environment_type": "bashcrab::env::DockerEnvironment",
         })
     }
 

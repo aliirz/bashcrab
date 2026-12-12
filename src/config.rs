@@ -1,6 +1,6 @@
 //! YAML configuration loading (mini-swe-agent compatible layout).
 
-use crate::error::{Result, ShellfishError};
+use crate::error::{BashcrabError, Result};
 use crate::model::{CostTracking, OpenRouterConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -287,7 +287,7 @@ impl AppConfig {
                 if alt.exists() {
                     Self::from_yaml_file(&alt)?
                 } else {
-                    return Err(ShellfishError::Config(format!(
+                    return Err(BashcrabError::Config(format!(
                         "config not found: {}",
                         path.display()
                     )));

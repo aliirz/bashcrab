@@ -1,0 +1,34 @@
+---
+source: src/tui/render.rs
+expression: content
+---
+ bashcrab
+  List the repo root
+  $ ls -la ✓ 42ms
+    README.md
+    src
+    Cargo.toml
+
+› Read the README
+  $ cat README.md …
+
+
+
+
+
+
+
+
+
+┌ pending command ─────────────────────────────────────────────────────────────────────────────────┐
+│Read the README                                                                                   │
+│$ cat README.md                                                                                   │
+│risk: looks safe                                                                                  │
+│[Enter] run   [e] edit   [r] reject   [i] instruct   Shift-Y yolo                                 │
+│                                                                                                  │
+│                                                                                                  │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────────────────────────
+>   (? help · m mode · o fold · Space pause)
+
+ anthropic/claude-sonnet… │ step 3/50 ░░░░░░░░ │ $0.120/$3.00 │ CONFIRM │ 01:35 │ /tmp/proj (main)

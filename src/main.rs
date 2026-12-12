@@ -1,22 +1,22 @@
-//! shellfish CLI — interactive Ledger TUI + non-interactive `run`.
+//! bashcrab CLI — interactive Ledger TUI + non-interactive `run`.
 
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
-use shellfish::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
-use shellfish::config::AppConfig;
-use shellfish::env::{
+use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
+use bashcrab::config::AppConfig;
+use bashcrab::env::{
     DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
 };
-use shellfish::model::{OpenRouterConfig, OpenRouterModel};
-use shellfish::tui::create_ledger_ui;
-use shellfish::{Environment, Model};
+use bashcrab::model::{OpenRouterConfig, OpenRouterModel};
+use bashcrab::tui::create_ledger_ui;
+use bashcrab::{Environment, Model};
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "shellfish",
+    name = "bashcrab",
     about = "A minimal bash-only coding agent harness (mini-swe-agent philosophy, Rust)",
     version
 )]
@@ -157,7 +157,7 @@ async fn main() -> Result<()> {
     if config.agent.output_path.is_none() {
         let dir = dirs::data_local_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("shellfish");
+            .join("bashcrab");
         let _ = std::fs::create_dir_all(&dir);
         config.agent.output_path = Some(dir.join("last_run.traj.json"));
     }
@@ -193,7 +193,7 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|| "(none)".into())
         );
     } else {
-        let ui: Box<dyn shellfish::agent::UiSink> = if cli.yolo || noninteractive {
+        let ui: Box<dyn bashcrab::agent::UiSink> = if cli.yolo || noninteractive {
             Box::new(PlainUi::yolo())
         } else {
             let mut p = PlainUi::confirm();
@@ -237,13 +237,13 @@ async fn run_with_tui(
 
     // Safety: we need the LedgerUi after run for summary. Use a wrapper channel approach —
     // for v0.1, run with ledger boxed and print summary from agent result + traj path.
-    let ui: Box<dyn shellfish::agent::UiSink> = Box::new(ledger);
+    let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
     let result = agent.run(task).await?;
 
     // Summary outside TUI (terminal restored after confirm loops).
     eprintln!(
-        "\nshellfish summary: status={} steps={} cost=${:.4}",
+        "\nbashcrab summary: status={} steps={} cost=${:.4}",
         result.get("exit_status").map(|s| s.as_str()).unwrap_or(""),
         agent.n_calls,
         agent.cost
@@ -257,7 +257,7 @@ async fn run_with_tui(
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
     let mut or = config.to_openrouter_config();
     if or.model_name.is_empty() || or.model_name == OpenRouterConfig::default().model_name {
-        if let Ok(m) = std::env::var("SHELLFISH_MODEL") {
+        if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
             or.model_name = m;
         } else if let Ok(m) = std::env::var("MSWEA_MODEL") {
             or.model_name = m;

@@ -44,6 +44,6 @@ impl InteractiveMode {
 
 /// Thin wrapper name kept for API parity with mini's InteractiveAgent.
 ///
-/// In shellfish, interactivity is provided by [`crate::agent::UiSink`]
+/// In bashcrab, interactivity is provided by [`crate::agent::UiSink`]
 /// implementations (PlainUi / TUI), so this type mainly documents intent.
 pub struct InteractiveAgent;

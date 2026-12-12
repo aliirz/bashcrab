@@ -1,6 +1,6 @@
 //! OpenAI-compatible chat completions client (OpenRouter-first).
 
-use crate::error::{AgentFlowError, Result, ShellfishError};
+use crate::error::{AgentFlowError, BashcrabError, Result};
 use crate::model::parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REGEX};
 use crate::model::{CommandOutput, Message, MessageExtra, Model};
 use async_trait::async_trait;
@@ -48,6 +48,9 @@ pub struct OpenRouterConfig {
     pub max_retries: u32,
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
+    /// Base backoff between retries in milliseconds (doubles each attempt, capped).
+    #[serde(default = "default_initial_backoff_ms")]
+    pub initial_backoff_ms: u64,
 }
 
 fn default_base_url() -> String {
@@ -64,6 +67,9 @@ fn default_max_retries() -> u32 {
 }
 fn default_timeout_secs() -> u64 {
     60
+}
+fn default_initial_backoff_ms() -> u64 {
+    500
 }
 fn default_observation() -> String {
     r#"{% if output.exception_info -%}
@@ -109,6 +115,7 @@ impl Default for OpenRouterConfig {
             cost_tracking: CostTracking::Default,
             max_retries: default_max_retries(),
             timeout_secs: default_timeout_secs(),
+            initial_backoff_ms: default_initial_backoff_ms(),
         }
     }
 }
@@ -126,7 +133,7 @@ impl OpenRouterModel {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             .build()
-            .map_err(ShellfishError::Http)?;
+            .map_err(BashcrabError::Http)?;
         Ok(Self {
             config,
             client,
@@ -142,7 +149,7 @@ impl OpenRouterModel {
             }
         }
         std::env::var("OPENROUTER_API_KEY").map_err(|_| {
-            ShellfishError::Auth(
+            BashcrabError::Auth(
                 "OPENROUTER_API_KEY not set. Export it or put api_key in the model config.".into(),
             )
         })
@@ -195,8 +202,8 @@ impl OpenRouterModel {
             .post(self.chat_url())
             .header("Authorization", format!("Bearer {key}"))
             .header("Content-Type", "application/json")
-            .header("HTTP-Referer", "https://github.com/aliirz/shellfish")
-            .header("X-Title", "shellfish")
+            .header("HTTP-Referer", "https://github.com/aliirz/bashcrab")
+            .header("X-Title", "bashcrab")
             .json(&body)
             .send()
             .await?;
@@ -205,21 +212,21 @@ impl OpenRouterModel {
         let text = resp.text().await?;
 
         if status.as_u16() == 401 {
-            return Err(ShellfishError::Auth(format!(
+            return Err(BashcrabError::Auth(format!(
                 "Authentication failed ({status}): {text}"
             )));
         }
         if status.as_u16() == 429 || status.is_server_error() {
-            return Err(ShellfishError::Model(format!(
+            return Err(BashcrabError::Model(format!(
                 "retryable HTTP {status}: {text}"
             )));
         }
         if !status.is_success() {
-            return Err(ShellfishError::Model(format!("HTTP {status}: {text}")));
+            return Err(BashcrabError::Model(format!("HTTP {status}: {text}")));
         }
 
         serde_json::from_str(&text)
-            .map_err(|e| ShellfishError::Model(format!("invalid JSON response: {e}; body={text}")))
+            .map_err(|e| BashcrabError::Model(format!("invalid JSON response: {e}; body={text}")))
     }
 
     async fn request_with_retries(&self, messages: &[Value]) -> Result<Value> {
@@ -229,22 +236,26 @@ impl OpenRouterModel {
             tokio::select! {
                 biased;
                 _ = tokio::signal::ctrl_c() => {
-                    return Err(ShellfishError::Other("interrupted".into()));
+                    return Err(BashcrabError::Other("interrupted".into()));
                 }
                 result = self.request_once(messages) => {
                     match result {
                         Ok(v) => return Ok(v),
-                        Err(ShellfishError::Auth(e)) => return Err(ShellfishError::Auth(e)),
+                        Err(BashcrabError::Auth(e)) => return Err(BashcrabError::Auth(e)),
                         Err(e) if attempt + 1 >= self.config.max_retries => return Err(e),
                         Err(e) => {
                             attempt += 1;
-                            let backoff = ((1u64 << attempt.min(5)) * 2).min(60);
-                            warn!(attempt, backoff, error = %e, "model request failed; retrying");
+                            let backoff_ms = self
+                                .config
+                                .initial_backoff_ms
+                                .saturating_mul(1u64 << (attempt - 1).min(5))
+                                .min(60_000);
+                            warn!(attempt, backoff_ms, error = %e, "model request failed; retrying");
                             tokio::select! {
                                 _ = tokio::signal::ctrl_c() => {
-                                    return Err(ShellfishError::Other("interrupted".into()));
+                                    return Err(BashcrabError::Other("interrupted".into()));
                                 }
-                                _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+                                _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
                             }
                         }
                     }
@@ -269,7 +280,7 @@ impl OpenRouterModel {
                 // OpenAI-compatible servers often omit cost; treat as zero when tokens present.
                 return Ok(0.0);
             }
-            return Err(ShellfishError::Model(format!(
+            return Err(BashcrabError::Model(format!(
                 "No valid cost information from API for model {}: usage={:?}. \
                  Set cost_tracking: ignore_errors in config for free/local models.",
                 self.config.model_name,
@@ -405,7 +416,7 @@ impl Model for OpenRouterModel {
     fn serialize_info(&self) -> Value {
         json!({
             "model": self.config,
-            "model_type": "shellfish::model::OpenRouterModel",
+            "model_type": "bashcrab::model::OpenRouterModel",
         })
     }
 
