@@ -630,14 +630,9 @@ fn apply_slice(
     }
 }
 
-/// Deterministic Fisher–Yates shuffle with a simple LCG (seed 42 like mini).
+/// Deterministic Fisher–Yates matching CPython `random.seed(seed); random.shuffle`.
 fn shuffle_seeded<T>(items: &mut [T], seed: u64) {
-    let mut state = seed;
-    for i in (1..items.len()).rev() {
-        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
-        let j = (state as usize) % (i + 1);
-        items.swap(i, j);
-    }
+    crate::utils::python_shuffle(items, seed);
 }
 
 #[cfg(test)]
@@ -706,6 +701,21 @@ mod tests {
         let original: Vec<_> = instances.iter().map(|i| i.instance_id.clone()).collect();
         let shuffled: Vec<_> = a.iter().map(|i| i.instance_id.clone()).collect();
         assert_ne!(original, shuffled);
+    }
+
+    #[test]
+    fn shuffle_matches_cpython_random_seed_42() {
+        // Oracle: python3 -c "import random; ids=sorted(...); random.seed(42); random.shuffle(ids)"
+        let instances: Vec<_> = (0..10).map(|i| inst(&format!("id{i:03}"))).collect();
+        let a = filter_instances(&instances, "", "", true).unwrap();
+        let got: Vec<_> = a.iter().map(|i| i.instance_id.as_str()).collect();
+        assert_eq!(
+            got,
+            vec![
+                "id007", "id003", "id002", "id008", "id005", "id006", "id009", "id004", "id000",
+                "id001"
+            ]
+        );
     }
 
     #[test]

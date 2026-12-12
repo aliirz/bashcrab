@@ -88,14 +88,61 @@ fn resolve_instances_path(explicit: Option<&Path>) -> Result<PathBuf> {
     if cache.exists() {
         return Ok(cache);
     }
+    // D172: discover via `pip install programbench` (Python load_all_instances) and cache JSON.
+    if let Some(exported) = try_export_programbench_via_python(&cache) {
+        return Ok(exported);
+    }
     Err(BashcrabError::Config(
         "ProgramBench instances not found. Mini uses `pip install programbench` + \
          load_all_instances(); bashcrab needs a JSON/JSONL/parquet file or directory. \
          Pass --instances PATH, or set $BASHCRAB_PROGRAMBENCH_INSTANCES, or place \
          ~/.cache/bashcrab/programbench/instances.json \
-         (fields: instance_id, image_name, …)."
+         (fields: instance_id, image_name, …). Tried `python3 -c 'from programbench…'`."
             .into(),
     ))
+}
+
+/// Export instances from an installed `programbench` package into `cache_path`.
+fn try_export_programbench_via_python(cache_path: &Path) -> Option<PathBuf> {
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let out = cache_path.display().to_string();
+    let script = format!(
+        r#"
+import json, sys
+from pathlib import Path
+try:
+    from programbench.utils.load_data import load_all_instances
+except Exception as e:
+    print(e, file=sys.stderr)
+    sys.exit(2)
+inst = load_all_instances(include_tests=False)
+Path({out:?}).write_text(json.dumps(inst))
+print(len(inst))
+"#
+    );
+    let result = std::process::Command::new("python3")
+        .arg("-c")
+        .arg(&script)
+        .output()
+        .ok()?;
+    if !result.status.success() {
+        warn!(
+            "programbench python discovery failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return None;
+    }
+    if cache_path.exists() {
+        info!(
+            "Discovered ProgramBench instances via pip programbench → {}",
+            cache_path.display()
+        );
+        Some(cache_path.to_path_buf())
+    } else {
+        None
+    }
 }
 
 fn builtin_programbench_config() -> AppConfig {
@@ -464,6 +511,7 @@ pub async fn run_programbench(args: ProgramBenchArgs) -> Result<()> {
     };
     std::fs::create_dir_all(&output)?;
     info!("Results will be saved to {}", output.display());
+    let _ = crate::utils::add_file_handler(output.join("minisweagent.log"), true);
 
     let instances_path = resolve_instances_path(args.instances.as_deref())?;
     info!(path = %instances_path.display(), "loading ProgramBench instances");

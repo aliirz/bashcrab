@@ -13,8 +13,9 @@
 //! - `POST {base}/close`           (cleanup)
 //!
 //! Point `base_url` / `host` at a mock (wiremock) or a real SWE-ReX server.
-//! Aliases `remote`, `swerex_docker`, and `swerex_modal` all resolve here via
-//! [`crate::env::get_environment`].
+//! Alias `remote` resolves here. Prefer `swerex_docker` /
+//! [`crate::env::SwerexDockerEnvironment`] (real DockerDeployment) and
+//! `swerex_modal` / [`crate::env::SwerexModalEnvironment`] for mini-class parity.
 
 use crate::env::{check_finished, uname_vars, Environment};
 use crate::error::{AgentFlowError, BashcrabError, Result};
@@ -365,9 +366,11 @@ impl Environment for RemoteEnvironment {
 
     fn serialize_info(&self) -> Value {
         json!({
-            "environment": self.config,
-            "environment_type": "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
-            "note": "SWE-ReX-shaped HTTP client; Rust stand-in for swerex_docker / swerex_modal",
+            "config": {
+                "environment": self.config,
+                "environment_type": "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
+            },
+            "note": "SWE-ReX RemoteRuntime HTTP client (BYO server / deployment already started)",
         })
     }
 

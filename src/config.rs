@@ -603,10 +603,11 @@ pub fn validate_class_flags(
     }
     if let Some(c) = environment_class {
         match c.to_ascii_lowercase().as_str() {
-            "local" | "docker" | "singularity" | "bubblewrap" | "bwrap" | "remote" => {}
+            "local" | "docker" | "podman" | "singularity" | "apptainer" | "bubblewrap"
+            | "bwrap" | "remote" | "swerex_docker" | "swerex_modal" | "contree" => {}
             other => {
                 return Err(BashcrabError::Config(format!(
-                    "unknown --environment-class `{other}` (expected: local | docker | singularity | bubblewrap | remote)"
+                    "unknown --environment-class `{other}` (expected: local | docker | podman | singularity | apptainer | bubblewrap | remote | swerex_docker | swerex_modal | contree)"
                 )));
             }
         }

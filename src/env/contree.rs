@@ -651,14 +651,21 @@ pub fn config_from_section(
         forward_env: section.forward_env.clone(),
         interpreter: section.interpreter.clone().unwrap_or(defaults.interpreter),
         timeout: section.timeout.unwrap_or(defaults.timeout),
+        // D369: registry import credentials from config or env (DOCKER_* / CONTREE_IMPORT_*).
         import_username: section
             .extra
             .get("import_username")
-            .and_then(|v| v.as_str().map(str::to_string)),
+            .and_then(|v| v.as_str().map(str::to_string))
+            .or_else(|| std::env::var("CONTREE_IMPORT_USERNAME").ok())
+            .or_else(|| std::env::var("DOCKER_USERNAME").ok())
+            .or_else(|| std::env::var("MSWEA_CONTREE_IMPORT_USERNAME").ok()),
         import_password: section
             .extra
             .get("import_password")
-            .and_then(|v| v.as_str().map(str::to_string)),
+            .and_then(|v| v.as_str().map(str::to_string))
+            .or_else(|| std::env::var("CONTREE_IMPORT_PASSWORD").ok())
+            .or_else(|| std::env::var("DOCKER_PASSWORD").ok())
+            .or_else(|| std::env::var("MSWEA_CONTREE_IMPORT_PASSWORD").ok()),
         poll_interval_secs: section
             .extra
             .get("poll_interval_secs")
@@ -1029,6 +1036,29 @@ mod tests {
         assert_eq!(cfg.contree_config.token.as_deref(), Some("t"));
         assert_eq!(cfg.import_username.as_deref(), Some("u"));
         assert_eq!(cfg.interpreter, vec!["bash", "-lc"]);
+    }
+
+    #[test]
+    fn import_credentials_fall_back_to_docker_env() {
+        // D369
+        std::env::set_var("DOCKER_USERNAME", "reg-user");
+        std::env::set_var("DOCKER_PASSWORD", "reg-pass");
+        let mut extra = Map::new();
+        extra.insert(
+            "contree_config".into(),
+            json!({ "url": "http://localhost:9", "token": "t", "project": "p" }),
+        );
+        let section = EnvironmentSection {
+            environment_class: Some("contree".into()),
+            image: Some("busybox".into()),
+            extra: extra.into_iter().collect(),
+            ..Default::default()
+        };
+        let cfg = config_from_section(&section).unwrap();
+        assert_eq!(cfg.import_username.as_deref(), Some("reg-user"));
+        assert_eq!(cfg.import_password.as_deref(), Some("reg-pass"));
+        std::env::remove_var("DOCKER_USERNAME");
+        std::env::remove_var("DOCKER_PASSWORD");
     }
 
     #[test]

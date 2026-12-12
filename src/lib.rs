@@ -17,6 +17,7 @@ pub mod swebench;
 pub mod template;
 pub mod trajectory;
 pub mod tui;
+pub mod utils;
 
 pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
 pub use config::{get_config_path, resolve_model_name, validate_class_flags, AppConfig};

@@ -6,6 +6,8 @@ mod docker;
 mod local;
 mod remote;
 mod singularity;
+mod swerex_docker;
+mod swerex_modal;
 
 pub use bubblewrap::{bubblewrap_available, BubblewrapEnvironment, BubblewrapEnvironmentConfig};
 pub use contree::{ContreeConfig, ContreeEnvironment, ContreeEnvironmentConfig, DEFAULT_BASE_URL};
@@ -15,6 +17,8 @@ pub use remote::{RemoteEnvironment, RemoteEnvironmentConfig};
 pub use singularity::{
     singularity_available, SingularityEnvironment, SingularityEnvironmentConfig,
 };
+pub use swerex_docker::{SwerexDockerEnvironment, SwerexDockerEnvironmentConfig};
+pub use swerex_modal::{SwerexModalEnvironment, SwerexModalEnvironmentConfig};
 
 use crate::config::EnvironmentSection;
 use crate::error::{AgentFlowError, BashcrabError, Result};
@@ -89,14 +93,22 @@ pub fn environment_aliases() -> &'static [(&'static str, &'static str)] {
             "remote",
             "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
         ),
-        // Closest Rust equivalents to mini's SWE-ReX wrappers:
         (
             "swerex_docker",
             "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
         ),
         (
             "swerex_modal",
-            "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
+            "minisweagent.environments.extra.swerex_modal.SwerexModalEnvironment",
+        ),
+        // D004: podman / apptainer aliases (same classes, different executables)
+        (
+            "podman",
+            "minisweagent.environments.docker.DockerEnvironment",
+        ),
+        (
+            "apptainer",
+            "minisweagent.environments.singularity.SingularityEnvironment",
         ),
         (
             "contree",
@@ -114,12 +126,12 @@ fn normalize_env_class(spec: &str) -> String {
     let lower = leaf.to_ascii_lowercase();
     match lower.as_str() {
         "local" => "local".into(),
-        "docker" => "docker".into(),
-        "singularity" => "singularity".into(),
+        "docker" | "podman" => "docker".into(),
+        "singularity" | "apptainer" => "singularity".into(),
         "bubblewrap" | "bwrap" => "bubblewrap".into(),
-        "remote" | "swerex_docker" | "swerex_modal" | "swerexdocker" | "swerexmodal" => {
-            "remote".into()
-        }
+        "remote" => "remote".into(),
+        "swerex_docker" | "swerexdocker" => "swerex_docker".into(),
+        "swerex_modal" | "swerexmodal" => "swerex_modal".into(),
         "contree" => "contree".into(),
         other => other.to_string(),
     }
@@ -127,7 +139,13 @@ fn normalize_env_class(spec: &str) -> String {
 
 /// Construct an [`Environment`] from a config section (mini `get_environment`).
 pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Environment>> {
-    let class = normalize_env_class(section.environment_class.as_deref().unwrap_or("local"));
+    let raw_class = section.environment_class.as_deref().unwrap_or("local");
+    let class = normalize_env_class(raw_class);
+    let raw_lower = raw_class
+        .rsplit([':', '.'])
+        .next()
+        .unwrap_or(raw_class)
+        .to_ascii_lowercase();
 
     match class.as_str() {
         "local" => {
@@ -147,13 +165,25 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
         }
         "docker" => {
             let defaults = DockerEnvironmentConfig::default();
+            // D004: environment_class=podman → docker class with podman executable
+            let executable = section
+                .executable
+                .clone()
+                .or_else(|| {
+                    if raw_lower.contains("podman") {
+                        Some("podman".into())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(defaults.executable);
             let dc = DockerEnvironmentConfig {
                 image: section.image.clone().unwrap_or(defaults.image),
                 cwd: section.cwd.clone().unwrap_or(defaults.cwd),
                 env: section.env.clone(),
                 forward_env: section.forward_env.clone(),
                 timeout: section.timeout.unwrap_or(defaults.timeout),
-                executable: section.executable.clone().unwrap_or(defaults.executable),
+                executable,
                 run_args: section
                     .run_args
                     .clone()
@@ -193,13 +223,25 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
         }
         "singularity" => {
             let defaults = SingularityEnvironmentConfig::default();
+            // D004: environment_class=apptainer → singularity class with apptainer executable
+            let executable = section
+                .executable
+                .clone()
+                .or_else(|| {
+                    if raw_lower.contains("apptainer") {
+                        Some("apptainer".into())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(defaults.executable);
             let sc = SingularityEnvironmentConfig {
                 image: section.image.clone().unwrap_or(defaults.image),
                 cwd: section.cwd.clone().unwrap_or(defaults.cwd),
                 env: section.env.clone(),
                 forward_env: section.forward_env.clone(),
                 timeout: section.timeout.unwrap_or(defaults.timeout),
-                executable: section.executable.clone().unwrap_or(defaults.executable),
+                executable,
                 sandbox_build_retries: section
                     .extra
                     .get("sandbox_build_retries")
@@ -235,71 +277,125 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             Ok(Arc::new(BubblewrapEnvironment::new(bc)?))
         }
         "remote" => {
-            let defaults = RemoteEnvironmentConfig::default();
-            let base_url = section
+            let rc = remote_config_from_section(section)?;
+            Ok(Arc::new(RemoteEnvironment::new(rc).await?))
+        }
+        "swerex_docker" => {
+            // Prefer BYO runtime URL → RemoteEnvironment; else real DockerDeployment.
+            if section
                 .extra
                 .get("base_url")
                 .and_then(|v| v.as_str())
-                .map(str::to_string)
-                .or_else(|| {
-                    section.extra.get("host").and_then(|v| v.as_str()).map(|h| {
-                        let port = section
-                            .extra
-                            .get("port")
-                            .and_then(|p| p.as_u64())
-                            .map(|p| p as u16)
-                            .or(defaults.port);
-                        let mut host = h.to_string();
-                        if !host.starts_with("http://") && !host.starts_with("https://") {
-                            host = format!("http://{host}");
-                        }
-                        match port {
-                            Some(p) => format!("{host}:{p}"),
-                            None => host,
-                        }
-                    })
-                });
-            let rc = RemoteEnvironmentConfig {
-                base_url,
-                host: section
-                    .extra
-                    .get("host")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&defaults.host)
-                    .to_string(),
-                port: section
-                    .extra
-                    .get("port")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as u16)
-                    .or(defaults.port),
-                image: section.image.clone(),
+                .is_some()
+                || section.extra.get("host").and_then(|v| v.as_str()).is_some()
+            {
+                let rc = remote_config_from_section(section)?;
+                return Ok(Arc::new(RemoteEnvironment::new(rc).await?));
+            }
+            let defaults = SwerexDockerEnvironmentConfig::default();
+            let mut deployment_extra_kwargs = HashMap::new();
+            if let Some(Value::Object(map)) = section.extra.get("deployment_extra_kwargs") {
+                deployment_extra_kwargs = map.clone().into_iter().collect();
+            }
+            for key in [
+                "container_runtime",
+                "docker_args",
+                "startup_timeout",
+                "port",
+            ] {
+                if let Some(v) = section.extra.get(key) {
+                    deployment_extra_kwargs.insert(key.to_string(), v.clone());
+                }
+            }
+            let sc = SwerexDockerEnvironmentConfig {
+                image: section
+                    .image
+                    .clone()
+                    .ok_or_else(|| BashcrabError::Config("swerex_docker requires image".into()))?,
                 cwd: section.cwd.clone().unwrap_or(defaults.cwd),
-                env: section.env.clone(),
                 timeout: section.timeout.unwrap_or(defaults.timeout),
+                deployment_extra_kwargs,
+                container_runtime: section
+                    .executable
+                    .clone()
+                    .or_else(|| {
+                        section
+                            .extra
+                            .get("container_runtime")
+                            .and_then(|v| v.as_str().map(str::to_string))
+                    })
+                    .unwrap_or(defaults.container_runtime),
                 startup_timeout: section
                     .extra
                     .get("startup_timeout")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(defaults.startup_timeout),
+                docker_args: section
+                    .extra
+                    .get("docker_args")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or(defaults.docker_args),
+                port: section
+                    .extra
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u16),
+                remove_container: section
+                    .extra
+                    .get("remove_container")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true),
+            };
+            Ok(Arc::new(SwerexDockerEnvironment::new(sc).await?))
+        }
+        "swerex_modal" => {
+            let defaults = SwerexModalEnvironmentConfig::default();
+            let mc = SwerexModalEnvironmentConfig {
+                image: section
+                    .image
+                    .clone()
+                    .ok_or_else(|| BashcrabError::Config("swerex_modal requires image".into()))?,
+                cwd: section.cwd.clone().unwrap_or(defaults.cwd),
+                timeout: section.timeout.unwrap_or(defaults.timeout),
+                env: section.env.clone(),
+                startup_timeout: section
+                    .extra
+                    .get("startup_timeout")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(defaults.startup_timeout),
+                runtime_timeout: section
+                    .extra
+                    .get("runtime_timeout")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(defaults.runtime_timeout),
+                deployment_timeout: section
+                    .extra
+                    .get("deployment_timeout")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(defaults.deployment_timeout),
+                install_pipx: section
+                    .extra
+                    .get("install_pipx")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(defaults.install_pipx),
+                modal_sandbox_kwargs: section
+                    .extra
+                    .get("modal_sandbox_kwargs")
+                    .and_then(|v| {
+                        v.as_object()
+                            .map(|m| m.iter().map(|(k, val)| (k.clone(), val.clone())).collect())
+                    })
+                    .unwrap_or_default(),
+                base_url: section
+                    .extra
+                    .get("base_url")
+                    .and_then(|v| v.as_str().map(str::to_string)),
                 auth_token: section
                     .extra
                     .get("auth_token")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                create_session_on_start: section
-                    .extra
-                    .get("create_session_on_start")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(defaults.create_session_on_start),
-                session: section
-                    .extra
-                    .get("session")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("default")
-                    .to_string(),
+                    .and_then(|v| v.as_str().map(str::to_string)),
             };
-            Ok(Arc::new(RemoteEnvironment::new(rc).await?))
+            Ok(Arc::new(SwerexModalEnvironment::new(mc).await?))
         }
         "contree" => {
             let cc = contree::config_from_section(section)?;
@@ -317,6 +413,73 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             )))
         }
     }
+}
+
+fn remote_config_from_section(section: &EnvironmentSection) -> Result<RemoteEnvironmentConfig> {
+    let defaults = RemoteEnvironmentConfig::default();
+    let base_url = section
+        .extra
+        .get("base_url")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| {
+            section.extra.get("host").and_then(|v| v.as_str()).map(|h| {
+                let port = section
+                    .extra
+                    .get("port")
+                    .and_then(|p| p.as_u64())
+                    .map(|p| p as u16)
+                    .or(defaults.port);
+                let mut host = h.to_string();
+                if !host.starts_with("http://") && !host.starts_with("https://") {
+                    host = format!("http://{host}");
+                }
+                match port {
+                    Some(p) => format!("{host}:{p}"),
+                    None => host,
+                }
+            })
+        });
+    Ok(RemoteEnvironmentConfig {
+        base_url,
+        host: section
+            .extra
+            .get("host")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&defaults.host)
+            .to_string(),
+        port: section
+            .extra
+            .get("port")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u16)
+            .or(defaults.port),
+        image: section.image.clone(),
+        cwd: section.cwd.clone().unwrap_or(defaults.cwd),
+        env: section.env.clone(),
+        timeout: section.timeout.unwrap_or(defaults.timeout),
+        startup_timeout: section
+            .extra
+            .get("startup_timeout")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(defaults.startup_timeout),
+        auth_token: section
+            .extra
+            .get("auth_token")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        create_session_on_start: section
+            .extra
+            .get("create_session_on_start")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(defaults.create_session_on_start),
+        session: section
+            .extra
+            .get("session")
+            .and_then(|v| v.as_str())
+            .unwrap_or("default")
+            .to_string(),
+    })
 }
 
 /// Check whether an executable name resolves on PATH.
@@ -463,6 +626,22 @@ mod tests {
         assert!(keys.contains(&"remote"));
         assert!(keys.contains(&"swerex_docker"));
         assert!(keys.contains(&"swerex_modal"));
+        assert!(keys.contains(&"podman"));
+        assert!(keys.contains(&"apptainer"));
+    }
+
+    #[test]
+    fn normalize_podman_apptainer_and_swerex() {
+        assert_eq!(normalize_env_class("podman"), "docker");
+        assert_eq!(normalize_env_class("apptainer"), "singularity");
+        assert_eq!(normalize_env_class("swerex_docker"), "swerex_docker");
+        assert_eq!(normalize_env_class("swerex_modal"), "swerex_modal");
+        assert_eq!(
+            normalize_env_class(
+                "minisweagent.environments.extra.swerex_modal.SwerexModalEnvironment"
+            ),
+            "swerex_modal"
+        );
     }
 
     #[tokio::test]
@@ -496,6 +675,12 @@ mod tests {
     fn aliases_include_contree() {
         let keys: Vec<_> = environment_aliases().iter().map(|(k, _)| *k).collect();
         assert!(keys.contains(&"contree"));
+        let modal = environment_aliases()
+            .iter()
+            .find(|(k, _)| *k == "swerex_modal")
+            .map(|(_, v)| *v)
+            .unwrap();
+        assert!(modal.contains("swerex_modal.SwerexModalEnvironment"));
     }
 
     #[test]

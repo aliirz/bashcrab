@@ -241,9 +241,15 @@ async fn remove_from_preds_file_async(
     Ok(())
 }
 
+fn builtin_swebench_config() -> AppConfig {
+    // D131: mini defaults `-c` to builtin `benchmarks/swebench.yaml`.
+    AppConfig::from_yaml_str(include_str!("../../config/benchmarks/swebench.yaml"))
+        .unwrap_or_else(|_| AppConfig::builtin_default())
+}
+
 fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppConfig> {
     let mut config = if args_paths.is_empty() {
-        AppConfig::builtin_default()
+        builtin_swebench_config()
     } else {
         AppConfig::load_layered(args_paths)?
     };
@@ -393,6 +399,8 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
     };
     std::fs::create_dir_all(&output)?;
     info!("Results will be saved to {}", output.display());
+    // D147: mini `add_file_handler(output_path / "minisweagent.log")`
+    let _ = crate::utils::add_file_handler(output.join("minisweagent.log"), true);
 
     let mut instances = load_instances(&args.subset, &args.split).await?;
     instances = filter_instances(
@@ -427,9 +435,28 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
     let preds_lock = Arc::new(Mutex::new(()));
     let workers = args.workers.max(1);
     let sem = Arc::new(Semaphore::new(workers));
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_flag = cancel.clone();
+    tokio::spawn(async move {
+        // D150: first Ctrl-C cancels pending jobs (second exits process via default).
+        let _ = tokio::signal::ctrl_c().await;
+        info!("Cancelling all pending jobs. Press ^C again to exit immediately.");
+        crate::utils::log::write_to_file_handlers(
+            "INFO",
+            "Cancelling all pending jobs. Press ^C again to exit immediately.",
+        );
+        cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
 
     let mut handles = Vec::new();
     for instance in instances {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            info!(
+                "Skipping remaining instance {} (cancelled)",
+                instance.instance_id
+            );
+            continue;
+        }
         let permit = sem
             .clone()
             .acquire_owned()
@@ -439,9 +466,13 @@ pub async fn run_swebench_batch(args: SwebenchBatchArgs) -> Result<()> {
         let config = config.clone();
         let progress = progress.clone();
         let preds_lock = preds_lock.clone();
+        let cancel = cancel.clone();
         let id = instance.instance_id.clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             if let Err(e) =
                 process_instance(instance, output, config, progress.clone(), preds_lock).await
             {
