@@ -29,3 +29,9 @@ Later values override earlier ones. For one setting, you can pass `-c mini.yaml 
 ## What goes where
 
 `agent` holds prompts, limits and the interaction mode. `model` holds the model name, class and provider settings. `environment` controls command execution, including the timeout. Use `mini_textbased.yaml` instead of `mini.yaml` for fenced shell commands rather than native tool calls.
+
+## Global settings
+
+Keys and the default model live in a global `.env` file, not in your checkout. `bashcrab-extra config path` prints the file, and `config edit` opens it in `$EDITOR`. A value in your shell environment overrides the file.
+
+Rust callers can supply their own defaults and validation by implementing the runtime config provider trait. [`docs/CONFIG_PROVIDERS.md`](https://github.com/aliirz/bashcrab/blob/60abd26f/docs/CONFIG_PROVIDERS.md) covers that path.

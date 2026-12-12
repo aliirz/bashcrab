@@ -19,9 +19,7 @@ bashcrab run -t "Run the existing tests and report failures" \
 
 ## Exit codes
 
-- **0**: submitted (also the fallback for an empty status).
-- **1**: other failure.
-- **2**: step or cost limit reached.
-- **3**: repeated response-format errors.
-- **4**: authentication error.
-- **5**: time limit reached.
+- **0**: the run ended through the agent loop: submitted, step or cost limit reached, repeated response-format errors, or time limit reached.
+- **1**: an uncaught error ended the process, including an interruption you end with a second Ctrl+C.
+
+A limit or an interruption still leaves a saved trajectory, so you can read where the run stopped.

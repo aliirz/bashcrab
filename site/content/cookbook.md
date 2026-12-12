@@ -17,7 +17,7 @@ cargo run --example hello_world -- \
 
 ## Inside the loop
 
-This excerpt from [`hello_world.rs`](https://github.com/aliirz/bashcrab/blob/cb6dd758/examples/hello_world.rs) shows where the pieces meet. The example configures the model and environment before this call.
+This excerpt from [`hello_world.rs`](https://github.com/aliirz/bashcrab/blob/60abd26f/examples/hello_world.rs) shows where the pieces meet. The example configures the model and environment before this call.
 
 ```rust
 let mut agent = DefaultAgent::new(

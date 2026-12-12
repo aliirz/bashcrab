@@ -14,7 +14,7 @@ With Rust 1.89 or newer:
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach cb6dd758
+git switch --detach 60abd26f
 cargo install --path . --locked
 ```
 

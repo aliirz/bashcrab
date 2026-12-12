@@ -17,3 +17,7 @@ The Ledger opens when you start an interactive task in a terminal. Read past com
 Use **j** and **k** to scroll; **o** toggles folded output. The status line shows the mode, step count, cost and working directory. Review the history before approving the next action: files persist, but a `cd` in one command does not carry over to the next.
 
 Confirm is the starting mode. **m** cycles the display through confirm, step, yolo and human. Use [`run`](@/run.md) when you want plain terminal output.
+
+## Stop or steer a run
+
+**Ctrl+C** once pauses the agent and asks for a comment. Type one to send the agent back with it, or leave it empty to continue. Press **Ctrl+C** a second time to end the run; the trajectory is still saved. A saved command records the text you approved, including any edit you made before running it.

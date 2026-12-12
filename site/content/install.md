@@ -12,7 +12,7 @@ Check `rustc --version` for **1.89 or newer**. The checkout below matches this e
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach cb6dd758
+git switch --detach 60abd26f
 cargo install --path . --locked
 bashcrab --version
 ```
@@ -21,7 +21,15 @@ If your shell cannot find the command, add Cargo’s binary directory (usually `
 
 ## Connect a model
 
-For OpenRouter, set `OPENROUTER_API_KEY` in your shell’s environment. Keep the key out of your checkout. Use a model ID available to your account; model calls can incur charges.
+On a terminal, the first interactive run asks for a default model and an API key, then writes both to the global `.env` file. Run the setup again, or change a single value, with `bashcrab-extra`:
+
+```sh
+bashcrab-extra config setup
+bashcrab-extra config set OPENROUTER_API_KEY sk-or-...
+bashcrab-extra config path
+```
+
+Keys in your shell environment also work. Keep them out of your checkout. Use a model ID available to your account; model calls can incur charges.
 
 ```sh
 bashcrab --model-class openrouter -m openai/gpt-4o \
