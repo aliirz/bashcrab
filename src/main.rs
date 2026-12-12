@@ -448,7 +448,7 @@ fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
     }
     // D005/D105: one factory honours `model_class` (default litellm) instead of
     // always building the native OpenRouter client.
-    bashcrab::model::build_model(opts)
+    Ok(bashcrab::model::build_model(opts)?)
 }
 
 fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {
