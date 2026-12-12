@@ -7,8 +7,8 @@ use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{
     auto_cache_control_for_model, backoff_duration, build_model, expand_multimodal_content,
     retry_stop_after_attempt, set_cache_control, wait_exponential_secs, ActionMode, ApiStyle,
-    CostTracking, Message, MessageContent, ModelBuildOpts, ModelClass, OpenRouterConfig,
-    OpenRouterModel, ProviderKind,
+    CostTracking, DeterministicModel, Message, MessageContent, ModelBuildOpts, ModelClass,
+    OpenRouterConfig, OpenRouterModel, ProviderKind,
 };
 use bashcrab::{Environment, Model};
 use serde_json::json;
@@ -98,15 +98,19 @@ fn g32_provider_classes_and_prefixes() {
             .api_style(),
         ApiStyle::Responses
     );
-    // Provider-prefix model names pass through unchanged.
+    // Provider-prefix model names pass through unchanged to liter-llm LitellmConfig.
     let cfg = ModelBuildOpts {
         model_name: Some("anthropic/claude-sonnet-4".into()),
         model_class: Some("litellm".into()),
         ..Default::default()
     }
-    .to_openrouter_config(ModelClass::Litellm);
+    .to_litellm_config(ModelClass::Litellm);
     assert_eq!(cfg.model_name, "anthropic/claude-sonnet-4");
-    assert_eq!(cfg.provider, ProviderKind::Generic);
+    assert!(cfg.base_url.is_none());
+    assert_eq!(
+        ModelClass::parse(Some("litellm")).unwrap().provider(),
+        ProviderKind::Generic
+    );
 
     for prefix in ["openai/", "gemini/", "deepseek/", "hosted_vllm/"] {
         let name = format!("{prefix}model");
@@ -115,8 +119,28 @@ fn g32_provider_classes_and_prefixes() {
             model_class: Some("litellm".into()),
             ..Default::default()
         }
-        .to_openrouter_config(ModelClass::Litellm);
+        .to_litellm_config(ModelClass::Litellm);
         assert_eq!(cfg.model_name, name);
+    }
+}
+
+#[tokio::test]
+async fn d413_deterministic_raise_action_aborts() {
+    let model = DeterministicModel::new(vec![json!({
+        "role": "assistant",
+        "content": "",
+        "extra": {"actions": [{"raise": "boom-from-test"}]}
+    })]);
+    let err = model.query(&[]).await.unwrap_err();
+    match err {
+        bashcrab::AgentFlowError::Fatal { messages, .. } => {
+            assert_eq!(
+                messages[0].extra.exception_str.as_deref(),
+                Some("boom-from-test")
+            );
+            assert_eq!(messages[0].extra.exit_status.as_deref(), Some("TestRaise"));
+        }
+        other => panic!("expected Fatal, got {other:?}"),
     }
 }
 

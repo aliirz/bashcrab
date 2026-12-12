@@ -164,14 +164,14 @@ bashcrab is a line-by-line behavioural **port** of mini (see `PORT_MAP.md`). The
 | | mini-swe-agent | bashcrab |
 |---|---|---|
 | Language | Python | Rust |
-| Default action style (v2 `mini`) | Native tool calls | Native tool calls (`openrouter`); text fences via `openrouter_textbased` |
-| Model routing | litellm / OpenRouter / Portkey | OpenRouter-first OpenAI-compatible HTTP |
+| Default action style (v2 `mini`) | Native tool calls | Native tool calls (default `litellm`); text fences via `litellm_textbased` / `openrouter_textbased` |
+| Model routing | litellm / OpenRouter / Portkey | **Default `litellm`** via liter-llm 3.0.4; native OpenRouter for `openrouter*` / `openrouter/<model>` |
 | Interactive UI | Rich REPL | ratatui Ledger TUI |
 | Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
 | Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
 | Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |
 
-We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. Default action mode matches mini v2 (`openrouter` tool-calling); keep `openrouter_textbased` for fence-only workflows.
+We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. Default action mode matches mini v2 (`litellm` tool-calling via liter-llm); `openrouter/<model>` selects native OpenRouter; keep `*_textbased` for fence-only workflows.
 
 ## License
 

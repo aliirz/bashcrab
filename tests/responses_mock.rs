@@ -35,6 +35,8 @@ fn responses_body(command: &str, call_id: &str, cost: f64) -> serde_json::Value 
     json!({
         "id": "resp_test",
         "object": "response",
+        "created_at": 1,
+        "model": "test/mock",
         "status": "completed",
         "output": [{
             "type": "function_call",
@@ -42,7 +44,12 @@ fn responses_body(command: &str, call_id: &str, cost: f64) -> serde_json::Value 
             "name": "bash",
             "arguments": serde_json::json!({ "command": command }).to_string()
         }],
-        "usage": { "input_tokens": 10, "output_tokens": 20, "cost": cost }
+        "usage": {
+            "input_tokens": 10,
+            "output_tokens": 20,
+            "total_tokens": 30,
+            "cost": cost
+        }
     })
 }
 
@@ -235,14 +242,13 @@ async fn litellm_response_provider_generic_posts_responses() {
         .mount(&server)
         .await;
 
-    let model = OpenRouterModel::new(OpenRouterConfig {
+    let model = bashcrab::model::LitellmModel::new(bashcrab::model::LitellmConfig {
         model_name: "openai/gpt-4o".into(),
-        base_url: server.uri(),
+        base_url: Some(server.uri()),
         api_key: Some("k".into()),
         cost_tracking: CostTracking::IgnoreErrors,
-        initial_backoff_ms: 20,
+        max_retries: 1,
         api_style: ApiStyle::Responses,
-        provider: ProviderKind::Generic,
         ..Default::default()
     })
     .unwrap();

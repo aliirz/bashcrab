@@ -2,8 +2,10 @@
 
 mod anthropic_utils;
 mod cache_control;
+mod cost_registry;
 mod factory;
 mod global_stats;
+mod litellm;
 mod multimodal;
 mod openrouter;
 mod parse;
@@ -18,6 +20,7 @@ pub use anthropic_utils::reorder_anthropic_thinking_blocks;
 pub use cache_control::{auto_cache_control_for_model, set_cache_control};
 pub use factory::{build_model, ModelBuildOpts, ModelClass};
 pub use global_stats::{global_model_stats, GlobalModelStats};
+pub use litellm::{LitellmConfig, LitellmModel, LitellmResponseModel, LitellmTextbasedModel};
 pub use multimodal::expand_multimodal_content;
 pub use openrouter::{
     ActionMode, ApiStyle, CostTracking, OpenRouterConfig, OpenRouterModel, ProviderKind,

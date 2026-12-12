@@ -120,7 +120,7 @@ environment:
   timeout: 30
 
 model:
-  model_class: openrouter_textbased
+  model_class: litellm_textbased
   # G07: default enforces cost when the provider returns usage.cost (OpenRouter).
   # For free/local servers set cost_tracking: ignore_errors or MSWEA_COST_TRACKING=ignore_errors.
   cost_tracking: default

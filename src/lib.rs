@@ -28,7 +28,11 @@ pub use global_config::{
     KNOWN_GLOBAL_ENV_KEYS,
 };
 pub use inspector::{discover_trajectory_files, load_trajectory_messages, messages_to_steps};
-pub use model::{global_model_stats, CostTracking, Message, MessageExtra, Model, OpenRouterModel};
+pub use model::{
+    build_model, global_model_stats, ActionMode, ApiStyle, CostTracking, LitellmConfig,
+    LitellmModel, LitellmResponseModel, LitellmTextbasedModel, Message, MessageContent,
+    MessageExtra, Model, ModelClass, OpenRouterModel, ProviderKind,
+};
 pub use trajectory::Trajectory;
 
 /// Crate version string (also written into trajectories).

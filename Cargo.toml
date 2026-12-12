@@ -34,6 +34,7 @@ crossterm = "0.28"
 ctrlc = "3"
 dirs = "5"
 dotenvy = "0.15"
+liter-llm = { version = "=3.0.4", default-features = true }
 minijinja = { version = "2", features = ["json", "loader"] }
 nix = { version = "0.29", features = ["process", "signal"] }
 parquet = { version = "53.4", default-features = false, features = ["arrow", "snap", "zstd"] }
