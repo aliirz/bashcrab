@@ -206,7 +206,7 @@ fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
             opts.model_name = Some(m);
         }
     }
-    Ok(crate::model::build_model(opts)?)
+    crate::model::build_model(opts)
 }
 
 /// Strip `raw_output` from message extras (mini `ProgramBenchAgent.serialize`).
