@@ -57,6 +57,7 @@ pub const KNOWN_GLOBAL_ENV_KEYS: &[&str] = &[
     "MSWEA_SINGULARITY_EXECUTABLE",
     "MSWEA_BUBBLEWRAP_EXECUTABLE",
     "MSWEA_INSPECTOR_STYLE_PATH",
+    "LITELLM_MODEL_REGISTRY_PATH",
 ];
 
 /// Exact mini `_SETUP_HELP` (prompt texts match mini; D074–D084).

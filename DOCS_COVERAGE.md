@@ -10,19 +10,19 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
-| Covered | 326 | ~380+ | + history/Esc+Enter, jless, style path, setup strings, Building specs, swebench log/Ctrl-C/shuffle/progress, swerex deploy, podman/apptainer |
-| Partial | 70 | ~25 | Remaining: liter-llm price table (#14); Ctrl+R polish optional |
-| Missing | 31 | ~5 | Remaining: LITELLM_MODEL_REGISTRY_PATH (#14), raise test action |
+| Covered | 326 | ~385+ | + history/Esc+Enter, jless, style, Building specs, swebench log/Ctrl-C/shuffle/progress, swerex, podman/apptainer, **LITELLM registry**, **raise** |
+| Partial | 70 | ~15 | Remaining: D385 liter-llm cost **calculator price table** UX; Ctrl+R polish optional (D030) |
+| Missing | 31 | ~1 | Remaining: D258 config_class N/A (exception candidate) |
 | Unverified | 25 | ~8 | Several verified via tests; see below |
 
 ### Test oracle (`PORT_MAP.md` § Test oracle — 41 mini modules)
 
 | Status | Count |
 |--------|------:|
-| Done | **38** |
+| Done | **39** |
 | Partial | **0** |
 | Missing | **0** |
-| Documented exception | **3** (DeterministicModel/raise, inspector UI, live fire) |
+| Documented exception | **2** (inspector UI, live fire) |
 
 ### Closed / improved on this integ head
 
@@ -53,6 +53,8 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D369** contree import credentials from config or `$DOCKER_USERNAME`/`$DOCKER_PASSWORD` / `$CONTREE_IMPORT_*`
 - **D204 / D370 / D371** real `SwerexDockerEnvironment` (DockerDeployment-shaped `docker run` + swerex-remote + kill 10s)
 - **D205 / D307 / D372 / D373** real `SwerexModalEnvironment` (ModalDeployment config defaults, Python bridge or `base_url`, **stop 10s**)
+- **D413** DeterministicModel `{"raise":"FormatError"}` → `AgentFlowError::Format` (`src/model/test_models.rs`)
+- **D187 / D281 / D282 / D380** `LITELLM_MODEL_REGISTRY_PATH` + `model.litellm_model_registry` register if file exists (`src/model/cost_registry.rs` / liter-llm)
 
 ### Closed on integ (extras / inspector / prompts)
 
@@ -69,8 +71,7 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 | IDs | Why still open |
 |-----|----------------|
 | D030 | Ctrl+R search UX is basic reverse-i-search (works; polish optional) |
-| D187, D281–D282, D380, D385 | liter-llm registry file + cost calculator price table (#14) |
-| D413 | DeterministicModel `raise` action skipped in Rust |
+| D385 | liter-llm **cost calculator price table** UI / calculator surface (registry load closed under D187+) |
 | D258 | custom config_class extension N/A in Rust (documented exception candidate) |
 
 ### Unverified → checked on this tip

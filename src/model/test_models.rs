@@ -88,15 +88,11 @@ impl DeterministicModel {
         actions: &[Action],
         raw_actions: Option<&Value>,
     ) -> std::result::Result<bool, AgentFlowError> {
-        // Mini: `if "raise" in action: raise action["raise"]`
+        // Mini: `if "raise" in action: raise action["raise"]` (D413).
         if let Some(Value::Array(arr)) = raw_actions {
             for item in arr {
                 if let Some(raise_val) = item.get("raise") {
-                    let msg = match raise_val {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    };
-                    return Err(AgentFlowError::fatal("TestRaise", msg.clone(), msg));
+                    return Err(raise_action_to_error(raise_val));
                 }
             }
         }
@@ -114,6 +110,44 @@ impl DeterministicModel {
             }
         }
         Ok(false)
+    }
+}
+
+/// Map a mini `{"raise": ...}` test action to [`AgentFlowError`] (D413).
+fn raise_action_to_error(raise_val: &Value) -> AgentFlowError {
+    let kind = raise_val
+        .as_str()
+        .or_else(|| raise_val.get("type").and_then(|t| t.as_str()))
+        .or_else(|| raise_val.get("exception_type").and_then(|t| t.as_str()))
+        .unwrap_or("Exception");
+    let message = raise_val
+        .get("message")
+        .and_then(|m| m.as_str())
+        .unwrap_or("")
+        .to_string();
+    match kind {
+        "FormatError" => AgentFlowError::Format {
+            messages: if message.is_empty() {
+                vec![]
+            } else {
+                vec![crate::model::Message::user(message)]
+            },
+        },
+        "LimitsExceeded" => AgentFlowError::limits_exceeded(),
+        "TimeExceeded" => AgentFlowError::time_exceeded(),
+        other => AgentFlowError::fatal(
+            other,
+            if message.is_empty() {
+                format!("raised: {raise_val}")
+            } else {
+                message.clone()
+            },
+            if message.is_empty() {
+                format!("raised: {raise_val}")
+            } else {
+                message
+            },
+        ),
     }
 }
 
@@ -342,5 +376,31 @@ mod tests {
             msg.rest.get("type").and_then(|v| v.as_str()),
             Some("message")
         );
+    }
+
+    #[tokio::test]
+    async fn raise_action_propagates_format_error() {
+        // mini: DeterministicModel(outputs=[make_output("", [{"raise": FormatError()}])])
+        let model = DeterministicModel::new(vec![json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"raise": "FormatError"}]}
+        })]);
+        let err = model.query(&[]).await.expect_err("raise must fail");
+        assert!(
+            matches!(err, AgentFlowError::Format { .. }),
+            "expected FormatError, got {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn raise_action_with_type_object() {
+        let model = DeterministicModel::new(vec![json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"raise": {"type": "FormatError", "message": "bad"}}]}
+        })]);
+        let err = model.query(&[]).await.expect_err("raise must fail");
+        assert!(matches!(err, AgentFlowError::Format { .. }));
     }
 }
