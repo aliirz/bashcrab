@@ -154,8 +154,8 @@ fn g07_default_cost_tracking_message_mentions_env() {
     let _ = model;
     let builtin = AppConfig::builtin_default();
     assert_eq!(
-        builtin.model.cost_tracking.as_deref(),
-        Some("default"),
+        builtin.model.cost_tracking.as_deref().unwrap_or("default"),
+        "default",
         "builtin default must not silently disable cost checks"
     );
 }

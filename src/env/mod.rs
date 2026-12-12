@@ -583,6 +583,11 @@ fn hostname() -> Option<String> {
         .or_else(|| std::env::var("COMPUTERNAME").ok())
 }
 
+pub fn unknown_environment_message(spec: &str) -> String {
+    const MAPPING: &str = "{'docker': 'minisweagent.environments.docker.DockerEnvironment', 'singularity': 'minisweagent.environments.singularity.SingularityEnvironment', 'local': 'minisweagent.environments.local.LocalEnvironment', 'swerex_docker': 'minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment', 'swerex_modal': 'minisweagent.environments.extra.swerex_modal.SwerexModalEnvironment', 'bubblewrap': 'minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment', 'contree': 'minisweagent.environments.extra.contree.ContreeEnvironment'}";
+    format!("Unknown environment type: {spec} (resolved to {spec}, available: {MAPPING})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,9 +737,4 @@ env:
         assert_eq!(section.cwd.as_deref(), Some("/workspace"));
         assert_eq!(section.timeout, Some(180));
     }
-}
-
-pub fn unknown_environment_message(spec: &str) -> String {
-    const MAPPING: &str = "{'docker': 'minisweagent.environments.docker.DockerEnvironment', 'singularity': 'minisweagent.environments.singularity.SingularityEnvironment', 'local': 'minisweagent.environments.local.LocalEnvironment', 'swerex_docker': 'minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment', 'swerex_modal': 'minisweagent.environments.extra.swerex_modal.SwerexModalEnvironment', 'bubblewrap': 'minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment', 'contree': 'minisweagent.environments.extra.contree.ContreeEnvironment'}";
-    format!("Unknown environment type: {spec} (resolved to {spec}, available: {MAPPING})")
 }

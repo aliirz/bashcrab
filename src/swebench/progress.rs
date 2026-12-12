@@ -190,34 +190,6 @@ fn shorten_left(s: &str, max_len: usize) -> String {
     format!("...{}", &s[s.len() - (max_len - 3)..])
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::tempdir;
-
-    #[test]
-    fn writes_exit_status_yaml() {
-        let dir = tempdir().unwrap();
-        let path = dir.path().join("exit_statuses.yaml");
-        let p = BatchProgress::with_yaml_report(2, Some(path.clone()));
-        p.on_instance_start("a");
-        p.on_instance_end("a", "Submitted");
-        p.on_uncaught_exception("b", "IoError");
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("instances_by_exit_status"));
-        assert!(text.contains("Submitted"));
-        assert!(text.contains("Uncaught IoError"));
-    }
-
-    #[test]
-    fn eta_empty_until_progress() {
-        let p = BatchProgress::new(10);
-        assert!(p.eta_text().is_empty());
-        p.on_instance_end("x", "Submitted");
-        assert!(p.eta_text().starts_with("eta:"));
-    }
-}
-
 /// Batch query progress uses the same UiSink events as the interactive frontend.
 pub struct ProgressUi {
     pub progress: std::sync::Arc<BatchProgress>,
@@ -258,4 +230,32 @@ impl crate::agent::UiSink for ProgressUi {
 
 pub fn step_status(step: u64, cost: f64) -> String {
     format!("Step {step:3} (${cost:.2})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn writes_exit_status_yaml() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("exit_statuses.yaml");
+        let p = BatchProgress::with_yaml_report(2, Some(path.clone()));
+        p.on_instance_start("a");
+        p.on_instance_end("a", "Submitted");
+        p.on_uncaught_exception("b", "IoError");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("instances_by_exit_status"));
+        assert!(text.contains("Submitted"));
+        assert!(text.contains("Uncaught IoError"));
+    }
+
+    #[test]
+    fn eta_empty_until_progress() {
+        let p = BatchProgress::new(10);
+        assert!(p.eta_text().is_empty());
+        p.on_instance_end("x", "Submitted");
+        assert!(p.eta_text().starts_with("eta:"));
+    }
 }
