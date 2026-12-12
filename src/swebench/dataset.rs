@@ -1,8 +1,9 @@
-//! Dataset aliases, JSON/JSONL loading, HF datasets-server fetch, filter/slice/shuffle.
+//! Dataset aliases, JSON/JSONL/parquet loading, HF hub fetch, filter/slice/shuffle.
 //!
-//! No Python `datasets` dependency (G21): aliases map to HuggingFace dataset ids and
-//! are loaded via the public datasets-server HTTP API, with local JSON/JSONL and
-//! cache-dir fallbacks.
+//! Rust equivalent of mini's Python `datasets` dependency (pyproject): aliases map to
+//! HuggingFace dataset ids and load via datasets-server HTTP + hub parquet/arrow
+//! (same data plane as `datasets.load_dataset`), with local JSON/JSONL/parquet and
+//! offline cache-dir fallbacks.
 
 use crate::error::{BashcrabError, Result};
 use regex::Regex;

@@ -34,12 +34,19 @@ use tracing::{debug, info, warn};
 /// Default Contree / Nebius sandboxes endpoint (contree-client `DEFAULT_BASE_URL`).
 pub const DEFAULT_BASE_URL: &str = "https://api.tokenfactory.nebius.com/sandboxes";
 
-/// Contree connection settings (mini `ContreeConfig` / connection profile subset).
+/// Contree connection settings (mini `contree_sdk.config.ContreeConfig` + newer profile).
+///
+/// Mini ContreeConfig (sdk ≥0.2) uses `base_url` + `token` (values or env-var *names*).
+/// Newer SDK profiles also accept `url` / `project` / `auth_type`. We accept all keys.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ContreeConfig {
-    /// API origin without `/v1` (e.g. `https://api.tokenfactory.nebius.com/sandboxes`).
+    /// Mini ContreeConfig field (preferred). API origin without `/v1`.
+    #[serde(default)]
+    pub base_url: Option<String>,
+    /// Alias for [`Self::base_url`] (newer SDK / ConnectionConfig).
     #[serde(default)]
     pub url: Option<String>,
+    /// Auth token, or the env-var *name* to load from (mini ContreeConfig behavior).
     #[serde(default)]
     pub token: Option<String>,
     #[serde(default)]
@@ -47,7 +54,7 @@ pub struct ContreeConfig {
     /// `iam` (default) or `jwt` — recorded for parity; Bearer auth either way.
     #[serde(default)]
     pub auth_type: Option<String>,
-    /// Extra JSON passthrough for forward-compat with mini ContreeConfig.
+    /// Extra JSON passthrough for remaining ContreeConfig knobs (poll intervals, …).
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }
@@ -660,30 +667,62 @@ pub fn config_from_section(
     })
 }
 
+/// Resolve Contree API base URL the way mini ContreeConfig does:
+/// config value may itself be an env-var *name* (e.g. `"CONTREE_BASE_URL"`).
 fn resolve_base_url(cfg: &ContreeConfig) -> String {
-    cfg.url
+    let raw = cfg
+        .base_url
         .clone()
         .filter(|s| !s.is_empty())
+        .or_else(|| cfg.url.clone().filter(|s| !s.is_empty()))
+        .or_else(|| std::env::var("CONTREE_BASE_URL").ok())
         .or_else(|| std::env::var("CONTREE_URL").ok())
         .or_else(|| std::env::var("MSWEA_CONTREE_URL").ok())
-        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string())
-        .trim_end_matches('/')
-        .to_string()
+        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
+    let resolved = if looks_like_env_name(&raw) {
+        std::env::var(&raw).unwrap_or(raw)
+    } else {
+        raw
+    };
+    resolved.trim_end_matches('/').to_string()
 }
 
 fn resolve_token(cfg: &ContreeConfig) -> Result<String> {
-    cfg.token
+    let raw = cfg
+        .token
         .clone()
         .filter(|s| !s.is_empty())
         .or_else(|| std::env::var("CONTREE_TOKEN").ok())
         .or_else(|| std::env::var("NEBIUS_API_KEY").ok())
-        .or_else(|| std::env::var("MSWEA_CONTREE_TOKEN").ok())
-        .ok_or_else(|| {
-            BashcrabError::Environment(
-                "Contree token missing: set contree_config.token or $CONTREE_TOKEN / $NEBIUS_API_KEY"
-                    .into(),
-            )
-        })
+        .or_else(|| std::env::var("MSWEA_CONTREE_TOKEN").ok());
+    let Some(raw) = raw else {
+        return Err(BashcrabError::Environment(
+            "Contree token missing: set contree_config.token or $CONTREE_TOKEN / $NEBIUS_API_KEY"
+                .into(),
+        ));
+    };
+    // Mini ContreeConfig: if the field value is an env-var name, load from env.
+    if looks_like_env_name(&raw) {
+        if let Ok(v) = std::env::var(&raw) {
+            if !v.is_empty() {
+                return Ok(v);
+            }
+        }
+    }
+    if raw.is_empty() || looks_like_env_name(&raw) {
+        return Err(BashcrabError::Environment(
+            "Contree token missing: set contree_config.token or $CONTREE_TOKEN / $NEBIUS_API_KEY"
+                .into(),
+        ));
+    }
+    Ok(raw)
+}
+
+fn looks_like_env_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains("://")
+        && s.chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
 fn looks_like_uuid(s: &str) -> bool {
@@ -1006,5 +1045,18 @@ mod tests {
     fn missing_token_errors() {
         let err = resolve_token(&ContreeConfig::default()).unwrap_err();
         assert!(err.to_string().contains("token"), "{err}");
+    }
+
+    #[test]
+    fn contree_config_accepts_mini_base_url_key() {
+        let cfg: ContreeConfig = serde_json::from_value(json!({
+            "base_url": "http://127.0.0.1:9",
+            "token": "tok",
+            "project": "p"
+        }))
+        .unwrap();
+        assert_eq!(cfg.base_url.as_deref(), Some("http://127.0.0.1:9"));
+        assert_eq!(resolve_base_url(&cfg), "http://127.0.0.1:9");
+        assert_eq!(resolve_token(&cfg).unwrap(), "tok");
     }
 }

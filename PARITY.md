@@ -5,6 +5,7 @@ and docs at [mini-swe-agent.com/latest](https://mini-swe-agent.com/latest/).
 Status values: **done** · **partial** · **missing** · **n/a** (intentionally different).
 
 > Updated as parity work lands. Merge order for implementation PRs is at the bottom.
+> Module-level port tracker for envs/benchmarks: [`PORT_MAP.md`](./PORT_MAP.md) (100% Rust port).
 
 ## Summary
 

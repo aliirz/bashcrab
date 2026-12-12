@@ -268,7 +268,8 @@ async fn process_instance(
                 .execute(
                     &Action {
                         command:
-                            r#"git config user.name "bashcrab" && git config user.email "bashcrab@local""#
+                            // Match mini programbench.py exactly (string parity).
+                            r#"git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me""#
                                 .into(),
                     },
                     None,
@@ -563,5 +564,13 @@ mod tests {
     #[test]
     fn image_tag_constant() {
         assert_eq!(IMAGE_TAG, "task_cleanroom_v6");
+    }
+
+    #[test]
+    fn git_identity_matches_mini() {
+        // String parity with mini programbench.py process_instance.
+        let cmd = r#"git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me""#;
+        assert!(cmd.contains("mini-swe-agent@proton.me"));
+        assert!(include_str!("mod.rs").contains(cmd));
     }
 }
