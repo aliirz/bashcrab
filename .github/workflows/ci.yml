@@ -12,6 +12,16 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  port-map:
+    name: port-map
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check PORT_MAP.md statuses
+        # Strict mode (Done | Documented exception only) is the end state of the port.
+        # Allow Partial/Missing while stacked parity PRs land; remove --allow-partial when green.
+        run: python3 scripts/check_port_map.py --allow-partial
+
   fmt:
     name: fmt
     runs-on: ubuntu-latest
