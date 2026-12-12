@@ -348,18 +348,70 @@ impl DefaultAgent {
         Ok(message)
     }
 
+    /// Exact mini `_should_ask_confirmation`: confirm mode and not whitelisted.
     fn should_ask_confirmation(&self, command: &str) -> bool {
         let mode = self.ui.mode();
         match mode {
-            // Human already typed the command.
-            InteractiveMode::Human => false,
-            // Step always asks; Yolo still goes through UI (Ledger gates destructive).
-            InteractiveMode::Step | InteractiveMode::Yolo => true,
             InteractiveMode::Confirm => !self
                 .config
                 .whitelist_actions
                 .iter()
                 .any(|pat| whitelist_matches(pat, command)),
+            // bashcrab Ledger "STEP" always confirms (beyond mini's three modes).
+            InteractiveMode::Step => true,
+            // mini yolo/human: never confirm. Typed-`y` for destructive is a
+            // bashcrab UI extra applied separately in [`Self::needs_typed_y_gate`].
+            InteractiveMode::Yolo | InteractiveMode::Human => false,
+        }
+    }
+
+    /// bashcrab extra ON TOP of mini: typed-`y` for destructive commands.
+    fn needs_typed_y_gate(&self, command: &str) -> bool {
+        if self.ui.mode() == InteractiveMode::Human {
+            return false;
+        }
+        assess_risk(command).requires_typed_confirm
+    }
+
+    async fn apply_confirm_decision(
+        &mut self,
+        decision: ConfirmDecision,
+        original_command: &str,
+        command: &mut String,
+    ) -> std::result::Result<(), AgentFlowError> {
+        match decision {
+            ConfirmDecision::Run => Ok(()),
+            ConfirmDecision::RunAndYolo => {
+                self.config.mode = InteractiveMode::Yolo;
+                self.ui.set_mode(InteractiveMode::Yolo);
+                Ok(())
+            }
+            ConfirmDecision::Edit(edited) => {
+                self.add_messages(vec![Message::user(format!(
+                    "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{original_command}\n```\nExecuted:\n```\n{edited}\n```"
+                ))]);
+                *command = edited;
+                Ok(())
+            }
+            ConfirmDecision::SwitchToHuman => {
+                self.config.mode = InteractiveMode::Human;
+                self.ui.set_mode(InteractiveMode::Human);
+                Err(AgentFlowError::user_interruption(
+                    SWITCH_HUMAN_MESSAGE.to_string(),
+                    "UserRejection",
+                ))
+            }
+            ConfirmDecision::Reject(note) => Err(AgentFlowError::user_interruption(
+                rejection_message(&note),
+                "UserRejection",
+            )),
+            ConfirmDecision::Instruct(note) => Err(AgentFlowError::user_interruption(
+                format!("The user added a new task: {note}"),
+                "UserNewTask",
+            )),
+            ConfirmDecision::Quit => Err(AgentFlowError::submitted(Message::exit(
+                "UserQuit", "", "UserQuit",
+            ))),
         }
     }
 
@@ -373,60 +425,82 @@ impl DefaultAgent {
         }
 
         let thought = extract_thought(message.content_str());
+
+        // mini `_ask_confirmation_or_interrupt`: one prompt for the whole batch
+        // when any command needs confirm-mode confirmation.
+        let mini_confirm = actions
+            .iter()
+            .any(|a| self.should_ask_confirmation(&a.command));
+        if mini_confirm {
+            // Prefer a non-whitelisted command for the prompt; fall back to first.
+            let (prompt_cmd, risk) = actions
+                .iter()
+                .find(|a| self.should_ask_confirmation(&a.command))
+                .map(|a| {
+                    let mut r = assess_risk(&a.command);
+                    // If any sibling is destructive, surface typed-y on the batch prompt.
+                    if actions
+                        .iter()
+                        .any(|x| assess_risk(&x.command).requires_typed_confirm)
+                    {
+                        r.requires_typed_confirm = true;
+                        if r.summary.is_empty() {
+                            r.summary = "destructive command in batch".into();
+                        }
+                    }
+                    (a.command.clone(), r)
+                })
+                .unwrap_or_else(|| {
+                    let c = actions[0].command.clone();
+                    (c.clone(), assess_risk(&c))
+                });
+            let display = if actions.len() == 1 {
+                prompt_cmd
+            } else {
+                format!(
+                    "{} action(s): {}",
+                    actions.len(),
+                    actions
+                        .iter()
+                        .map(|a| a.command.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ; ")
+                )
+            };
+            let decision = self.ui.confirm_command(&thought, &display, &risk).await;
+            // Batch confirm never edits a single command string; ignore Edit body.
+            let mut scratch = display.clone();
+            self.apply_confirm_decision(decision, &display, &mut scratch)
+                .await?;
+        }
+
         let mut outputs = Vec::new();
 
         for action in &actions {
             let mut command = action.command.clone();
             let risk = assess_risk(&command);
 
-            let decision = if self.should_ask_confirmation(&command) {
+            // Typed-`y` gate ON TOP of mini (yolo + confirm already approved).
+            // Skip if we already went through the batch confirm above for confirm mode
+            // and that prompt included typed-y — still re-check per command when the
+            // batch prompt was non-destructive but this command is destructive, or
+            // when mode is yolo (mini never confirms; we still gate destructive).
+            let need_typed =
+                self.needs_typed_y_gate(&command) && (!mini_confirm || risk.requires_typed_confirm);
+            // If mini_confirm already ran with typed-y on the batch, PlainUi/Ledger
+            // already required `y`. Re-prompting every sibling is noisy; only gate
+            // when we did not already mini-confirm, or when this is a yolo path.
+            let decision = if need_typed && !mini_confirm {
+                self.ui.confirm_command(&thought, &command, &risk).await
+            } else if need_typed && mini_confirm && self.ui.mode() == InteractiveMode::Yolo {
+                // Switched to yolo mid-batch via /y on confirm — still gate destructive.
                 self.ui.confirm_command(&thought, &command, &risk).await
             } else {
                 ConfirmDecision::Run
             };
 
-            match decision {
-                ConfirmDecision::Run => {}
-                ConfirmDecision::RunAndYolo => {
-                    self.config.mode = InteractiveMode::Yolo;
-                    self.ui.set_mode(InteractiveMode::Yolo);
-                }
-                ConfirmDecision::Edit(edited) => {
-                    // History the model sees is marked as user-edited.
-                    self.add_messages(vec![Message::user(format!(
-                        "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{}\n```\nExecuted:\n```\n{edited}\n```",
-                        action.command
-                    ))]);
-                    command = edited;
-                }
-                ConfirmDecision::SwitchToHuman => {
-                    self.config.mode = InteractiveMode::Human;
-                    self.ui.set_mode(InteractiveMode::Human);
-                    // Exact mini interrupt content — do NOT wrap again.
-                    return Err(AgentFlowError::user_interruption(
-                        SWITCH_HUMAN_MESSAGE.to_string(),
-                        "UserRejection",
-                    ));
-                }
-                ConfirmDecision::Reject(note) => {
-                    // Wrap plain user text once (mini).
-                    return Err(AgentFlowError::user_interruption(
-                        rejection_message(&note),
-                        "UserRejection",
-                    ));
-                }
-                ConfirmDecision::Instruct(note) => {
-                    return Err(AgentFlowError::user_interruption(
-                        format!("The user added a new task: {note}"),
-                        "UserNewTask",
-                    ));
-                }
-                ConfirmDecision::Quit => {
-                    return Err(AgentFlowError::submitted(Message::exit(
-                        "UserQuit", "", "UserQuit",
-                    )));
-                }
-            }
+            self.apply_confirm_decision(decision, &action.command, &mut command)
+                .await?;
 
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),

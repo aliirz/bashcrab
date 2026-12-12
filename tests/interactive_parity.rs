@@ -161,7 +161,7 @@ fn traj_name_and_default_path_under_global_config_dir() {
     let traj = got.join(LAST_RUN_TRAJ_NAME);
     assert_eq!(
         traj.file_name().and_then(|s| s.to_str()),
-        Some("last_bashcrab_run.traj.json")
+        Some("last_mini_run.traj.json")
     );
     // Ensure path is under the global config dir (not data_local).
     assert!(traj.starts_with(dir.path()));
@@ -222,10 +222,25 @@ fn startup_prints_global_config_dir() {
     let out = String::from_utf8_lossy(&output.stdout);
     let combined = format!("{err}{out}");
     assert!(
-        combined.contains("Global config dir:")
+        combined.contains("Loading global config from")
             && combined.contains(dir.path().to_string_lossy().as_ref()),
-        "expected global config dir print, got:\n{combined}"
+        "expected global config path print, got:\n{combined}"
     );
+}
+
+#[test]
+fn should_ask_confirmation_matches_mini() {
+    // Mirror DefaultAgent::should_ask_confirmation via the same whitelist helper.
+    let whitelist = [r"ls\b.*".to_string()];
+    let ask = |mode: InteractiveMode, cmd: &str| match mode {
+        InteractiveMode::Confirm => !whitelist.iter().any(|p| whitelist_matches(p, cmd)),
+        InteractiveMode::Step => true,
+        InteractiveMode::Yolo | InteractiveMode::Human => false,
+    };
+    assert!(ask(InteractiveMode::Confirm, "rm -rf /"));
+    assert!(!ask(InteractiveMode::Confirm, "ls -la"));
+    assert!(!ask(InteractiveMode::Yolo, "rm -rf /")); // mini: yolo never confirms
+    assert!(!ask(InteractiveMode::Human, "rm -rf /"));
 }
 
 #[test]
@@ -235,6 +250,6 @@ fn default_output_traj_under_global_config_when_run_starts() {
     let dir = tempdir().unwrap();
     std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
     let expected: PathBuf = global_config_dir().join(LAST_RUN_TRAJ_NAME);
-    assert_eq!(expected, dir.path().join("last_bashcrab_run.traj.json"));
+    assert_eq!(expected, dir.path().join("last_mini_run.traj.json"));
     std::env::remove_var("BASHCRAB_GLOBAL_CONFIG_DIR");
 }

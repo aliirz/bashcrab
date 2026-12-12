@@ -149,12 +149,15 @@ async fn main() -> Result<()> {
         cli.environment_class.as_deref(),
     )?;
 
-    // Print global config dir at startup (mini: path printed when you start).
+    // mini `__init__`: print global config path unless MSWEA_SILENT_STARTUP.
     if std::env::var("MSWEA_SILENT_STARTUP").is_err()
         && std::env::var("BASHCRAB_SILENT_STARTUP").is_err()
     {
-        let dir = ensure_global_config_dir().unwrap_or_else(|_| global_config_dir());
-        eprintln!("Global config dir: {}", dir.display());
+        let _ = ensure_global_config_dir();
+        eprintln!(
+            "Loading global config from '{}'",
+            global_config_file().display()
+        );
     }
 
     // Explicit `-c` does NOT auto-load mini.yaml (mini parity). Empty → default_for_cli.

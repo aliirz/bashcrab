@@ -47,7 +47,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `-t` / `--task` | yes | yes | **done** |
 | `-m` / `--model` | yes | yes | **done** |
 | `-c` / `--config` (multi, merge) | yes + `key=value`; default `mini.yaml` / `MSWEA_MINI_CONFIG_PATH`; explicit `-c` skips implicit default | yes + path/`MSWEA_CONFIG_DIR`/builtins + `key=value` JSON; default **mini.yaml** | **done** (G15) |
-| `-o` / `--output` | yes (default last run traj) | yes | **partial** (data-local last-run path) |
+| `-o` / `--output` | yes (default `last_mini_run.traj.json` under global config dir) | yes (same default path under bashcrab global config dir) | **done** |
 | `-y` / `--yolo` | yes | yes | **done** |
 | `-l` / `--cost-limit` | yes | yes | **done** |
 | `--step-limit` | via config | CLI flag | **done** (bashcrab extra) |
@@ -73,11 +73,11 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | Confirm Enter approve / reject text / `/u` | yes | Exact mini reject + SwitchToHuman (no double-wrap); destructive typed-`y` on top | **done** (G19) |
 | `whitelist_actions` | yes | `re.match` start-anchored in confirm path | **done** (G19) |
 | Ctrl-C interrupt → slash handler + Temporary interruption | yes | PlainUi slash/mode → `Temporary interruption caught.` / `Interrupted by user: …` | **done** (G19) |
-| Global config dir print + last traj there | yes (`last_mini_run.traj.json`) | prints dir; saves `last_bashcrab_run.traj.json` under global config dir | **done** (G15/G19) |
+| Global config dir print + last traj there | yes (`last_mini_run.traj.json`) | `Loading global config from '…'`; saves `last_mini_run.traj.json` under global config dir | **done** (G15/G19) |
 | Default mode confirm (TUI + run) | yes | confirm unless `-y`; `run` no longer forces yolo | **done** (G19) |
 | `confirm_exit` | yes | yes | **done** |
 | Step / cost / wall-time limits | yes | yes | **done** |
-| Limit re-prompt on exceed | yes | Ledger LimitDecision | **partial** |
+| Limit re-prompt on exceed | yes | PlainUi exact mini prompts; Ledger LimitDecision | **done** (PlainUi) / Ledger UI **n/a** |
 | Format-error retry budget | yes | yes | **done** |
 | Trajectory save each step | yes | yes | **done** |
 | ProgressTrackingAgent (batch) | yes | **missing** | |
@@ -181,7 +181,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | mini interactive | Ledger / bashcrab | Status |
 |------------------|-------------------|--------|
 | Mode confirm / yolo / human | confirm / yolo / step / human | **done** |
-| Cost & step limit prompts | LimitDecision | **partial** |
+| Cost & step limit prompts | PlainUi mini-exact + Ledger LimitDecision | **done** |
 | Exit confirm | yes | **done** |
 | Risk classification (bashcrab extra) | Ledger risk | **done** (beyond mini) |
 | Visual UI (`-v` / Cockpit) | mini v2 removed | **n/a** | Intentionally different — Ledger only; no visual/`-v` UI |

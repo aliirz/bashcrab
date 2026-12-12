@@ -353,20 +353,23 @@ impl UiSink for PlainUi {
         cost: f64,
         cost_limit: f64,
     ) -> LimitDecision {
-        if !self.stdout_is_tty || self.yolo {
+        // mini: non-interactive → raise LimitsExceeded (Stop) without prompting.
+        if !self.stdout_is_tty {
             return LimitDecision::Stop;
         }
+        // Exact mini InteractiveAgent.query LimitsExceeded prompt.
         println!(
-            "Limits exceeded. Limits: {step_limit} steps, ${cost_limit}. Current: {steps} steps, ${cost:.2}."
+            "Limits exceeded. Limits: {step_limit} steps, ${cost_limit}.\n\
+             Current spend: {steps} steps, ${cost:.2}."
         );
-        print!("New step limit (or empty to stop): ");
+        print!("New step limit: ");
         let _ = io::stdout().flush();
         let mut step_line = String::new();
         if io::stdin().read_line(&mut step_line).is_err() {
             return LimitDecision::Stop;
         }
         let step_line = step_line.trim();
-        if step_line.is_empty() || step_line == "q" {
+        if step_line.is_empty() {
             return LimitDecision::Stop;
         }
         print!("New cost limit: ");
@@ -375,8 +378,14 @@ impl UiSink for PlainUi {
         if io::stdin().read_line(&mut cost_line).is_err() {
             return LimitDecision::Stop;
         }
-        let new_steps: u32 = step_line.parse().unwrap_or(step_limit);
-        let new_cost: f64 = cost_line.trim().parse().unwrap_or(cost_limit);
+        let new_steps: u32 = match step_line.parse() {
+            Ok(n) => n,
+            Err(_) => return LimitDecision::Stop,
+        };
+        let new_cost: f64 = match cost_line.trim().parse() {
+            Ok(n) => n,
+            Err(_) => return LimitDecision::Stop,
+        };
         LimitDecision::Raise {
             step_limit: new_steps,
             cost_limit: new_cost,
@@ -384,21 +393,58 @@ impl UiSink for PlainUi {
     }
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
-        if self.yolo || !self.stdout_is_tty {
-            return ConfirmDecision::Run;
-        }
-        println!("Agent wants to finish.\n{submission}");
-        print!("New task (Enter to quit): ");
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line).is_err() {
+        // mini `_check_for_new_task_or_submit` with slash handling.
+        if !self.stdout_is_tty {
             return ConfirmDecision::Quit;
         }
-        let line = line.trim();
-        if line.is_empty() {
-            ConfirmDecision::Quit
-        } else {
-            ConfirmDecision::Instruct(line.into())
+        println!("Agent wants to finish.\n{submission}");
+        loop {
+            print!("Type new task or Enter to quit (/h for commands)\n> ");
+            let _ = io::stdout().flush();
+            let Some(raw) = read_user_line_raw() else {
+                return ConfirmDecision::Quit;
+            };
+            match handle_slash_line(self.mode, &raw) {
+                SlashOutcome::Help => {
+                    println!("{}", help_text(self.mode));
+                    continue;
+                }
+                SlashOutcome::Multiline => {
+                    if let Some(body) = read_multiline_body() {
+                        let body = body.trim();
+                        if body.is_empty() {
+                            return ConfirmDecision::Quit;
+                        }
+                        return ConfirmDecision::Instruct(body.to_string());
+                    }
+                    continue;
+                }
+                SlashOutcome::AlreadyInMode { message } => {
+                    println!("{message}");
+                    continue;
+                }
+                SlashOutcome::Switched {
+                    mode,
+                    line: tok,
+                    message,
+                } => {
+                    println!("{message}");
+                    self.set_mode(mode);
+                    // mini: `/u` → interrupt "Switched to human mode."; other mode
+                    // switches re-ask the finish prompt.
+                    if tok == "/u" {
+                        return ConfirmDecision::SwitchToHuman;
+                    }
+                    continue;
+                }
+                SlashOutcome::Passthrough(text) => {
+                    let text = text.trim();
+                    if text.is_empty() {
+                        return ConfirmDecision::Quit;
+                    }
+                    return ConfirmDecision::Instruct(text.to_string());
+                }
+            }
         }
     }
 
