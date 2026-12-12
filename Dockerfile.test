@@ -1,0 +1,7 @@
+FROM rust:1.100-bookworm
+WORKDIR /app
+COPY . .
+ENV CARGO_REGISTRIES_CRATES_IO_PROTOCOL=sparse
+ENV CARGO_TERM_COLOR=never
+RUN cargo fetch
+RUN cargo test --all-targets --no-run

@@ -8,7 +8,6 @@ use bashcrab::global_config::{
     configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
     load_global_dotenv, reload_global_dotenv, set_key, setup_interactive, unset_key,
 };
-use bashcrab::model::OpenRouterModel;
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{Parser, Subcommand};
@@ -352,23 +351,26 @@ async fn run_with_tui(
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
-    let mut or = config.to_openrouter_config();
-    if or.model_name.is_empty() {
-        or.model_name = resolve_model_name(None, config)?;
+    let mut opts = config.to_model_build_opts();
+    if opts
+        .model_name
+        .as_deref()
+        .map(str::is_empty)
+        .unwrap_or(true)
+    {
+        opts.model_name = Some(resolve_model_name(None, config)?);
     }
     if let Ok(ct) = std::env::var("MSWEA_COST_TRACKING") {
-        or.cost_tracking = match ct.as_str() {
-            "ignore_errors" => bashcrab::model::CostTracking::IgnoreErrors,
-            _ => bashcrab::model::CostTracking::Default,
-        };
+        opts.cost_tracking = Some(ct);
     }
     if let Ok(n) = std::env::var("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT") {
         if let Ok(n) = n.parse() {
-            or.max_retries = n;
+            opts.max_retries = Some(n);
         }
     }
-    let model = OpenRouterModel::new(or).context("create OpenRouter model")?;
-    Ok(Arc::new(model))
+    // D005/D105: one factory honours `model_class` (default litellm) instead of
+    // always building the native OpenRouter client.
+    Ok(bashcrab::model::build_model(opts)?)
 }
 
 fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {

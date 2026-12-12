@@ -61,7 +61,7 @@ fn g02_missing_api_key_exits_nonzero_quickly() {
 }
 
 #[tokio::test]
-async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
+async fn g02_g34_http_400_invalid_model_retries_then_reports_api_error() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -70,7 +70,7 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
                 r#"{"error":{"message":"no/such-model-xyz is not a valid model"}}"#,
             ),
         )
-        .expect(1) // must not retry
+        .expect(3) // 1 attempt + 2 retries (D379)
         .mount(&server)
         .await;
 
@@ -81,8 +81,8 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         base_url: server.uri(),
         api_key: Some("test-key".into()),
         cost_tracking: CostTracking::IgnoreErrors,
-        max_retries: 10,
-        initial_backoff_ms: 50,
+        max_retries: 2,
+        initial_backoff_ms: 20,
         timeout_secs: 5,
         ..Default::default()
     })
@@ -108,24 +108,18 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         Box::new(PlainUi::yolo()),
     );
     let started = Instant::now();
-    let result = agent
-        .run("say hi")
-        .await
-        .expect("agent returns Ok with exit_status");
+    let outcome = agent.run("say hi").await;
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
-        "400 must fail fast; took {:?}",
+        "400 retries must stay bounded; took {:?}",
         started.elapsed()
     );
-    let status = result.get("exit_status").map(String::as_str).unwrap_or("");
-    let sub = result.get("submission").cloned().unwrap_or_default();
-    assert!(
-        status == "ModelError"
-            || sub.contains("ClientError")
-            || sub.contains("400")
-            || status.contains("400"),
-        "got status={status} submission={sub}"
-    );
+    let status = match outcome {
+        Ok(result) => result.get("exit_status").cloned().unwrap_or_default(),
+        Err(bashcrab::error::BashcrabError::Api { class, .. }) => class,
+        Err(other) => panic!("unexpected agent error: {other}"),
+    };
+    assert_eq!(status, "OpenRouterAPIError");
 }
 
 #[tokio::test]

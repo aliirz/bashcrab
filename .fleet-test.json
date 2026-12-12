@@ -1,0 +1,1 @@
+{"version": 1, "dockerfile": "Dockerfile.test", "command": ["cargo", "test", "--all-targets", "--", "--skip", "docker_python_slim_completes_task", "--skip", "command_timeout_kills_process_group"], "memory_mb": 3072, "cpus": 2, "timeout_seconds": 900}

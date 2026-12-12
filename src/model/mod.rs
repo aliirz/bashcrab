@@ -30,7 +30,10 @@ pub use parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REG
 pub use response_api::{
     bash_tool_response_api, finish_reason_from_responses_api, parse_toolcall_actions_response,
 };
-pub use retry::{backoff_duration, retry_stop_after_attempt, wait_exponential_secs};
+pub use retry::{
+    backoff_duration, is_retryable, retry_model_request, retry_stop_after_attempt,
+    wait_exponential_secs,
+};
 pub use roulette::{InterleavingModel, RouletteModel};
 pub use test_models::DeterministicModel;
 pub use toolcall::{
@@ -125,7 +128,9 @@ fn blocks_to_display_text(blocks: &[Value]) -> String {
 pub struct Message {
     #[serde(default)]
     pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Always serialised, including `null` (mini keeps `content: null` for
+    /// tool-calling assistant turns).
+    #[serde(default)]
     pub content: Option<MessageContent>,
     #[serde(default, skip_serializing_if = "MessageExtra::is_empty")]
     pub extra: MessageExtra,
@@ -202,9 +207,13 @@ impl Message {
         if !self.role.is_empty() {
             map.insert("role".into(), Value::String(self.role.clone()));
         }
-        if let Some(c) = &self.content {
-            map.insert("content".into(), c.to_value());
-        }
+        map.insert(
+            "content".into(),
+            self.content
+                .as_ref()
+                .map(MessageContent::to_value)
+                .unwrap_or(Value::Null),
+        );
         for (k, v) in &self.rest {
             map.insert(k.clone(), v.clone());
         }
