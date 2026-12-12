@@ -72,7 +72,7 @@ pub fn test_model_toolcalling(base_url: &str) -> OpenRouterModel {
 pub fn toolcall_response(command: &str, call_id: &str, cost: f64) -> ResponseTemplate {
     let arguments = serde_json::json!({ "command": command }).to_string();
     ResponseTemplate::new(200).set_body_json(json!({
-        "id": "chatcmpl-test",
+        "id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": "test/mock",
         "choices": [{
             "index": 0,
             "finish_reason": "tool_calls",

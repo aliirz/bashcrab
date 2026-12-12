@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
-use tracing::{debug, warn};
+use tracing::debug;
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 const PORTKEY_BASE_URL: &str = "https://api.portkey.ai/v1";
@@ -51,8 +51,8 @@ fn python_repr(value: &Value) -> String {
         Value::Null => "None".into(),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
-        Value::Number(n) => n.as_f64().map(py_float).unwrap_or_else(|| n.to_string()),
-        Value::String(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => crate::utils::python_repr(s),
         Value::Array(items) => {
             let inner: Vec<String> = items.iter().map(python_repr).collect();
             format!("[{}]", inner.join(", "))
@@ -60,7 +60,7 @@ fn python_repr(value: &Value) -> String {
         Value::Object(map) => {
             let inner: Vec<String> = map
                 .iter()
-                .map(|(k, v)| format!("'{}': {}", k.replace('\'', "\\'"), python_repr(v)))
+                .map(|(k, v)| format!("{}: {}", crate::utils::python_repr(k), python_repr(v)))
                 .collect();
             format!("{{{}}}", inner.join(", "))
         }
@@ -296,7 +296,19 @@ pub struct OpenRouterModel {
 }
 
 impl OpenRouterModel {
-    pub fn new(config: OpenRouterConfig) -> Result<Self> {
+    pub fn new(mut config: OpenRouterConfig) -> Result<Self> {
+        if config.api_key.as_deref().unwrap_or_default().is_empty() {
+            let env_key = match config.provider {
+                ProviderKind::Portkey => "PORTKEY_API_KEY",
+                ProviderKind::Requesty => "REQUESTY_API_KEY",
+                ProviderKind::OpenRouter => "OPENROUTER_API_KEY",
+                ProviderKind::Generic => "OPENAI_API_KEY",
+            };
+            config.api_key = std::env::var(env_key).ok().filter(|key| !key.is_empty());
+            if config.provider == ProviderKind::Portkey && config.api_key.is_none() {
+                return Err(BashcrabError::Config("Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`.".into()));
+            }
+        }
         if let Some(path) = config.litellm_model_registry.as_deref() {
             if path.is_file() {
                 register_model_registry_file(path).map_err(BashcrabError::Config)?;
@@ -316,35 +328,6 @@ impl OpenRouterModel {
 
     pub fn config(&self) -> &OpenRouterConfig {
         &self.config
-    }
-
-    fn api_key(&self) -> Result<String> {
-        if let Some(k) = &self.config.api_key {
-            if !k.is_empty() {
-                return Ok(k.clone());
-            }
-        }
-        match self.config.provider {
-            ProviderKind::Portkey => std::env::var("PORTKEY_API_KEY").map_err(|_| {
-                BashcrabError::Auth(
-                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`."
-                        .into(),
-                )
-            }),
-            ProviderKind::Requesty => std::env::var("REQUESTY_API_KEY").map_err(|_| {
-                BashcrabError::Auth(
-                    "REQUESTY_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `bashcrab-extra config set REQUESTY_API_KEY YOUR_KEY`.".into(),
-                )
-            }),
-            ProviderKind::OpenRouter | ProviderKind::Generic => std::env::var("OPENROUTER_API_KEY")
-                .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .map_err(|_| {
-                    BashcrabError::Auth(
-                        "OPENROUTER_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `bashcrab-extra config set OPENROUTER_API_KEY YOUR_KEY`."
-                            .into(),
-                    )
-                }),
-        }
     }
 
     fn endpoint_url(&self) -> String {
@@ -440,7 +423,7 @@ impl OpenRouterModel {
     }
 
     async fn request_once(&self, input: &[Value]) -> Result<Value> {
-        let key = self.api_key()?;
+        let key = self.config.api_key.as_deref().unwrap_or_default();
         let mut body = match self.config.api_style {
             ApiStyle::ChatCompletions => {
                 let mut body = json!({
@@ -481,7 +464,7 @@ impl OpenRouterModel {
             .client
             .post(self.endpoint_url())
             .header("Content-Type", "application/json");
-        let req = self.apply_auth_headers(req, &key);
+        let req = self.apply_auth_headers(req, key);
         let resp = req.json(&body).send().await?;
 
         let status = resp.status();
@@ -496,7 +479,7 @@ impl OpenRouterModel {
                     "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`."
                 }
                 ProviderKind::Requesty => {
-                    "REQUESTY_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `bashcrab-extra config set REQUESTY_API_KEY YOUR_KEY`."
+                    return Err(BashcrabError::api("RequestyAuthenticationError", "Authentication failed. You can permanently set your API key with `bashcrab-extra config set REQUESTY_API_KEY YOUR_KEY`."));
                 }
                 ProviderKind::OpenRouter => {
                     "Authentication failed. You can permanently set your API key with `bashcrab-extra config set OPENROUTER_API_KEY YOUR_KEY`."
@@ -509,14 +492,22 @@ impl OpenRouterModel {
         }
         if code == 429 {
             return Err(BashcrabError::api(
-                "OpenRouterRateLimitError",
+                if self.config.provider == ProviderKind::Requesty {
+                    "RequestyRateLimitError"
+                } else {
+                    "OpenRouterRateLimitError"
+                },
                 "Rate limit exceeded",
             ));
         }
         if !status.is_success() {
             // Exact mini `OpenRouterAPIError` text.
             return Err(BashcrabError::api(
-                "OpenRouterAPIError",
+                if self.config.provider == ProviderKind::Requesty {
+                    "RequestyAPIError"
+                } else {
+                    "OpenRouterAPIError"
+                },
                 format!("HTTP {code}: {text}"),
             ));
         }
@@ -543,7 +534,14 @@ impl OpenRouterModel {
             .and_then(|u| u.get("cost"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
-        if cost <= 0.0 {
+        if self.config.provider == ProviderKind::Requesty {
+            return if cost == 0.0 {
+                Err(BashcrabError::api("RequestyAPIError", format!("No cost information available from Requesty API for model {}. Cost tracking is required but not provided by the API response.", self.config.model_name)))
+            } else {
+                Ok(cost)
+            };
+        }
+        if cost <= 0.0 && self.config.provider != ProviderKind::OpenRouter {
             let prompt = response
                 .pointer("/usage/prompt_tokens")
                 .or_else(|| response.pointer("/usage/input_tokens"))
@@ -579,7 +577,7 @@ impl OpenRouterModel {
                 ProviderKind::OpenRouter => format!(
                     "No valid cost information available from OpenRouter API for model {}: Usage {}, cost {}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://klieret.short.gy/mini-local-models for more details. Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
                     self.config.model_name,
-                    python_repr(usage.unwrap_or(&Value::Null)),
+                    usage.map(python_repr).unwrap_or_else(|| "{}".into()),
                     py_float(cost)
                 ),
                 _ => format!(
@@ -736,16 +734,7 @@ impl OpenRouterModel {
     }
 
     fn finalize_cost(&self, response: &Value) -> std::result::Result<f64, AgentFlowError> {
-        let cost = match self.extract_cost(response) {
-            Ok(c) => c,
-            Err(e) if self.config.cost_tracking == CostTracking::IgnoreErrors => {
-                warn!(error = %e, "cost extraction failed; using 0 (ignore_errors)");
-                0.0
-            }
-            Err(e) => return Err(Self::to_fatal(e)),
-        };
-        // Record under async lock in query; here we only compute.
-        Ok(cost)
+        self.extract_cost(response).map_err(Self::to_fatal)
     }
 }
 

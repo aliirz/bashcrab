@@ -22,8 +22,7 @@ use crate::model::response_api::{
 };
 use crate::model::retry::{retry_model_request, retry_stop_after_attempt};
 use crate::model::toolcall::{
-    bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
-    parse_toolcall_actions, ToolCallRef,
+    bash_tool, format_toolcall_observation_messages, parse_toolcall_actions, ToolCallRef,
 };
 use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra, Model};
 use crate::template::strict_env;
@@ -34,8 +33,8 @@ use liter_llm::types::{
     FinishReason, ResponseObject, ResponseTool, Usage,
 };
 use liter_llm::{
-    create_client_from_json, DefaultClient, LiterLlmError, LlmClient, LlmConfig, LlmProviderConfig,
-    ResponseClient,
+    create_client_from_json, DefaultClient, LiterLlmError, LlmClient, LlmClientRaw, LlmConfig,
+    LlmProviderConfig, ResponseClient,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -71,52 +70,30 @@ fn resolve_usage_usd(
     prompt_tokens: u64,
     completion_tokens: u64,
     catalog: impl Fn(&str) -> Option<f64>,
-) -> f64 {
+) -> Option<f64> {
     if let (Some(input), Some(output)) = (config_input, config_output) {
-        return prompt_tokens as f64 * input + completion_tokens as f64 * output;
+        return Some(prompt_tokens as f64 * input + completion_tokens as f64 * output);
     }
     for candidate in cost_candidates(model) {
         if let Some(cost) = price_table_cost(candidate, prompt_tokens, completion_tokens) {
-            return cost;
+            return Some(cost);
         }
     }
     for candidate in cost_candidates(model) {
         if let Some(cost) = catalog(candidate) {
-            return cost;
+            return Some(cost);
         }
     }
-    0.0
+    // This legacy direct-provider alias is still priced by mini's LiteLLM
+    // table (1.113.3), but absent from liter-llm 3.0.4's DeepSeek catalog.
+    if model == "deepseek/deepseek-chat" {
+        return Some(prompt_tokens as f64 * 2.8e-7 + completion_tokens as f64 * 4.2e-7);
+    }
+    None
 }
 
 fn default_observation() -> String {
-    r#"{% if output.exception_info -%}
-<exception>{{output.exception_info}}</exception>
-{% endif -%}
-<returncode>{{output.returncode}}</returncode>
-{% if output.output | length < 10000 -%}
-<output>
-{{ output.output -}}
-</output>
-{%- else -%}
-<warning>
-The output of your last command was too long.
-Please try a different command that produces less output.
-If you're looking at a file you can try use head, tail or sed to view a smaller number of lines selectively.
-If you're using grep or find and it produced too much output, you can use a more selective search pattern.
-If you really need to see something from the full command's output, you can redirect output to a file and then search in that file.
-</warning>
-{%- set elided_chars = output.output | length - 10000 -%}
-<output_head>
-{{ output.output[:5000] }}
-</output_head>
-<elided_chars>
-{{ elided_chars }} characters elided
-</elided_chars>
-<output_tail>
-{{ output.output[-5000:] }}
-</output_tail>
-{%- endif -%}"#
-        .to_string()
+    "{% if output.exception_info %}<exception>{{output.exception_info}}</exception>\n{% endif %}<returncode>{{output.returncode}}</returncode>\n<output>\n{{output.output}}</output>".into()
 }
 
 fn default_cost_tracking() -> CostTracking {
@@ -180,10 +157,10 @@ pub struct LitellmConfig {
 }
 
 fn default_action_regex() -> String {
-    DEFAULT_ACTION_REGEX.to_string()
+    DEFAULT_ACTION_REGEX.trim_start_matches("(?s)").to_string()
 }
 fn default_format_error() -> String {
-    default_toolcall_format_error_template().to_string()
+    "{{ error }}".into()
 }
 fn default_max_retries() -> u32 {
     10
@@ -200,7 +177,7 @@ impl Default for LitellmConfig {
             api_key: None,
             model_kwargs: HashMap::new(),
             action_regex: default_action_regex(),
-            format_error_template: default_toolcall_format_error_template().to_string(),
+            format_error_template: default_format_error(),
             observation_template: default_observation(),
             cost_tracking: default_cost_tracking(),
             max_retries: default_max_retries(),
@@ -243,7 +220,7 @@ impl LitellmConfig {
 /// Mini `LitellmModel` — liter-llm-backed chat Completions + tool calling.
 pub struct LitellmModel {
     config: LitellmConfig,
-    client: DefaultClient,
+    client: tokio::sync::OnceCell<DefaultClient>,
     cost: Arc<Mutex<f64>>,
     n_calls: AtomicU64,
 }
@@ -269,6 +246,12 @@ impl LitellmModel {
                 }
             }
         }
+        // Move the credential out of serializable kwargs before saving config.
+        let explicit_key = resolve_api_key(&config);
+        config.model_kwargs.remove("api_key");
+        if !explicit_key.is_empty() {
+            config.api_key = Some(explicit_key);
+        }
         // D274: liter-llm has no built-in OpenRouter provider. Mini's litellm
         // routes `openrouter/<model>` to openrouter.ai/api/v1, strips the prefix
         // and signs with OPENROUTER_API_KEY. Register that route unless the user
@@ -280,21 +263,6 @@ impl LitellmModel {
                 .as_ref()
                 .is_some_and(|p| p.iter().any(|e| e.name == "openrouter"))
         {
-            if config.api_key.as_deref().map(str::is_empty).unwrap_or(true) {
-                match std::env::var("OPENROUTER_API_KEY") {
-                    Ok(key) if !key.is_empty() => config.api_key = Some(key),
-                    // Mini's OpenAI SDK raises this before any request is sent.
-                    _ => {
-                        return Err(BashcrabError::api(
-                            "AuthenticationError",
-                            "The api_key client option must be set either by passing api_key to \
-                             the client or by setting the OPENROUTER_API_KEY environment \
-                             variable. You can permanently set your API key with \
-                             `bashcrab-extra config set OPENROUTER_API_KEY YOUR_KEY`.",
-                        ));
-                    }
-                }
-            }
             config.push_provider(
                 "openrouter",
                 "https://openrouter.ai/api/v1",
@@ -302,13 +270,19 @@ impl LitellmModel {
             );
         }
         maybe_load_registry(config.litellm_model_registry.as_deref())?;
-        let client = build_liter_client(&config)?;
         Ok(Self {
             config,
-            client,
+            client: tokio::sync::OnceCell::new(),
             cost: Arc::new(Mutex::new(0.0)),
             n_calls: AtomicU64::new(0),
         })
+    }
+
+    // Mini creates the SDK client on the first query, after agent setup.
+    async fn client(&self) -> Result<&DefaultClient> {
+        self.client
+            .get_or_try_init(|| async { build_liter_client(&self.config) })
+            .await
     }
 
     fn cost_model_name(&self) -> &str {
@@ -341,11 +315,11 @@ impl LitellmModel {
         set_cache_control(prepared, mode.as_deref()).map_err(BashcrabError::Model)
     }
 
-    fn to_liter_messages(values: Vec<Value>) -> Result<Vec<liter_llm::types::Message>> {
+    fn to_liter_messages(values: &[Value]) -> Result<Vec<liter_llm::types::Message>> {
         values
-            .into_iter()
+            .iter()
             .map(|v| {
-                serde_json::from_value(v).map_err(|e| {
+                liter_llm::types::Message::deserialize(v).map_err(|e| {
                     BashcrabError::Model(format!("message conversion for liter-llm failed: {e}"))
                 })
             })
@@ -405,18 +379,63 @@ impl LitellmModel {
             .and_then(|v| v.as_str())
     }
 
+    fn chat_request(&self, messages: Vec<Value>) -> Result<ChatCompletionRequest> {
+        let typed_messages = Self::to_liter_messages(&messages)?;
+        let mut extra_body = self.merge_kwargs_into_extra_body();
+        // liter-llm 3.0.4's AssistantMessage drops OpenRouter reasoning_details.
+        // Its supported extra_body override restores the field at its native
+        // messages[].reasoning_details location, after typed serialization.
+        // Keep every other provider on its normal typed/transform path.
+        if self.config.model_name.starts_with("openrouter/")
+            && messages
+                .iter()
+                .any(|m| m.get("reasoning_details").is_some())
+        {
+            let mut replay = serde_json::to_value(&typed_messages)
+                .map_err(|e| BashcrabError::Model(format!("serialize chat history: {e}")))?;
+            for (typed, original) in replay.as_array_mut().unwrap().iter_mut().zip(&messages) {
+                if let Some(details) = original.get("reasoning_details") {
+                    typed["reasoning_details"] = details.clone();
+                }
+            }
+            // Preserve an explicit model_kwargs.messages override, like mini.
+            extra_body
+                .get_or_insert_with(|| json!({}))
+                .as_object_mut()
+                .unwrap()
+                .entry("messages")
+                .or_insert(replay);
+        }
+        Ok(ChatCompletionRequest {
+            model: self.config.model_name.clone(),
+            messages: typed_messages,
+            tools: self.bash_tools()?,
+            extra_body,
+            ..Default::default()
+        })
+    }
+
     async fn chat_once(
         &self,
-        messages: Vec<liter_llm::types::Message>,
-    ) -> Result<ChatCompletionResponse> {
-        let req = ChatCompletionRequest {
-            model: self.config.model_name.clone(),
-            messages,
-            tools: self.bash_tools()?,
-            extra_body: self.merge_kwargs_into_extra_body(),
-            ..Default::default()
-        };
-        self.client.chat(req).await.map_err(map_liter_error)
+        messages: Vec<Value>,
+    ) -> Result<(ChatCompletionResponse, Option<Value>)> {
+        let req = self.chat_request(messages)?;
+        let client = self.client().await?;
+        if self.config.model_name.starts_with("openrouter/") {
+            // Capture before the dependency's typed reply discards the field;
+            // transport, prefix routing, auth and provider transforms stay there.
+            client
+                .chat_raw(req)
+                .await
+                .map(|exchange| (exchange.data, exchange.raw_response))
+                .map_err(|e| map_liter_error(e, &self.config.model_name))
+        } else {
+            client
+                .chat(req)
+                .await
+                .map(|response| (response, None))
+                .map_err(|e| map_liter_error(e, &self.config.model_name))
+        }
     }
 
     async fn responses_once(&self, input: Value) -> Result<(ResponseObject, Value)> {
@@ -428,10 +447,11 @@ impl LitellmModel {
             ..Default::default()
         };
         let obj = self
-            .client
+            .client()
+            .await?
             .create_response(req)
             .await
-            .map_err(map_liter_error)?;
+            .map_err(|e| map_liter_error(e, &self.config.model_name))?;
         // liter-llm's ResponseObject omits incomplete_details; serialize then
         // re-parse so our finish_reason helper can still see status. Gaps vs
         // OpenAI (e.g. incomplete_details) are filled when present on the wire
@@ -454,8 +474,8 @@ impl LitellmModel {
     /// with tenacity's 4s–60s exponential backoff (D379).
     async fn chat_with_retries(
         &self,
-        messages: Vec<liter_llm::types::Message>,
-    ) -> Result<ChatCompletionResponse> {
+        messages: Vec<Value>,
+    ) -> Result<(ChatCompletionResponse, Option<Value>)> {
         let max_attempts = retry_stop_after_attempt(self.config.max_retries);
         retry_model_request(
             max_attempts,
@@ -480,13 +500,13 @@ impl LitellmModel {
         // the id echoed on the response. `litellm_model_name_override` replaces
         // that key when set.
         let cost_model = self.cost_model_name().to_string();
-        let mut cost = 0.0;
-        if let Some(u) = usage {
-            cost = self.usage_usd(&cost_model, u.prompt_tokens, u.completion_tokens, |m| {
+        let empty = Usage::default();
+        let u = usage.unwrap_or(&empty);
+        self.enforce_cost(
+            self.usage_usd(&cost_model, u.prompt_tokens, u.completion_tokens, |m| {
                 usage_cost(m, u)
-            });
-        }
-        self.enforce_cost(cost, usage.map(|u| json!(u)))
+            }),
+        )
     }
 
     fn cost_from_response_usage(
@@ -494,13 +514,12 @@ impl LitellmModel {
         usage: Option<&liter_llm::types::ResponseUsage>,
     ) -> Result<f64> {
         let cost_model = self.cost_model_name().to_string();
-        let mut cost = 0.0;
-        if let Some(u) = usage {
-            cost = self.usage_usd(&cost_model, u.input_tokens, u.output_tokens, |m| {
-                completion_cost(m, u.input_tokens, u.output_tokens)
-            });
-        }
-        self.enforce_cost(cost, usage.map(|u| json!(u)))
+        let (input, output) = usage
+            .map(|u| (u.input_tokens, u.output_tokens))
+            .unwrap_or_default();
+        self.enforce_cost(self.usage_usd(&cost_model, input, output, |m| {
+            completion_cost(m, input, output)
+        }))
     }
 
     /// Mini `LitellmModel._calculate_cost` reads litellm's price table
@@ -518,7 +537,7 @@ impl LitellmModel {
         prompt_tokens: u64,
         completion_tokens: u64,
         catalog: impl Fn(&str) -> Option<f64>,
-    ) -> f64 {
+    ) -> Option<f64> {
         resolve_usage_usd(
             self.config.input_cost_per_token,
             self.config.output_cost_per_token,
@@ -529,18 +548,24 @@ impl LitellmModel {
         )
     }
 
-    fn enforce_cost(&self, cost: f64, _usage: Option<Value>) -> Result<f64> {
-        if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
+    fn enforce_cost(&self, cost: Option<f64>) -> Result<f64> {
+        let name = self.cost_model_name();
+        if cost.unwrap_or_default() <= 0.0 && self.config.cost_tracking == CostTracking::Default {
+            let provider = name.split_once('/').map(|(p, _)| p);
+            let reason = match (cost, provider) {
+                (Some(value), _) => format!("Cost must be > 0.0, got {}", py_float(value)),
+                (None, Some(p @ ("openai"|"anthropic"|"deepseek"|"openrouter"|"gemini"|"hosted_vllm"))) => format!("This model isn't mapped yet. model={name}, custom_llm_provider={p}. Add it here - https://github.com/BerriAI/litellm/blob/main/model_prices_and_context_window.json."),
+                _ => format!("litellm.BadRequestError: LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model={name}\n Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers"),
+            };
             // Exact mini `LitellmModel._calculate_cost` wording (D385/D398);
             // mini raises `RuntimeError`, which becomes the exit status.
             let msg = format!(
-                "Error calculating cost for model {}: Cost must be > 0.0, got {}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://klieret.short.gy/mini-local-models.  Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
-                self.config.model_name,
-                py_float(cost)
+                "Error calculating cost for model {}: {reason}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://klieret.short.gy/mini-local-models.  Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                self.config.model_name
             );
             return Err(BashcrabError::api("RuntimeError", msg));
         }
-        Ok(cost.max(0.0))
+        Ok(cost.unwrap_or_default().max(0.0))
     }
 
     fn finalize_cost_result(
@@ -562,13 +587,15 @@ impl LitellmModel {
         messages: &[Message],
     ) -> std::result::Result<Message, AgentFlowError> {
         let prepared = self.prepare_chat_messages(messages).map_err(to_fatal)?;
-        let liter_msgs = Self::to_liter_messages(prepared).map_err(to_fatal)?;
-        let response = self.chat_with_retries(liter_msgs).await.map_err(to_fatal)?;
+        let (response, raw_response) = self.chat_with_retries(prepared).await.map_err(to_fatal)?;
 
         let cost = self.finalize_cost_result(self.cost_from_usage(response.usage.as_ref()))?;
 
-        let choice = response.choices.first();
-        let provider_message = choice.map(|c| &c.message);
+        let choice = response
+            .choices
+            .first()
+            .ok_or_else(|| to_fatal(BashcrabError::api("IndexError", "list index out of range")))?;
+        let provider_message = Some(&choice.message);
         let content_text = provider_message
             .and_then(|m| m.text())
             .map(|c| c.into_owned())
@@ -582,17 +609,15 @@ impl LitellmModel {
             Some(MessageContent::Text(content_text.clone()))
         };
 
-        let finish_reason = choice
-            .and_then(|c| c.finish_reason.as_ref())
-            .map(|f| match f {
-                FinishReason::Stop => "stop".to_string(),
-                FinishReason::Length => "length".to_string(),
-                FinishReason::ToolCalls => "tool_calls".to_string(),
-                FinishReason::ContentFilter => "content_filter".to_string(),
-                FinishReason::Other => "other".to_string(),
-            });
+        let finish_reason = choice.finish_reason.as_ref().map(|f| match f {
+            FinishReason::Stop => "stop".to_string(),
+            FinishReason::Length => "length".to_string(),
+            FinishReason::ToolCalls => "tool_calls".to_string(),
+            FinishReason::ContentFilter => "content_filter".to_string(),
+            FinishReason::Other => "other".to_string(),
+        });
 
-        let response_value = serde_json::to_value(&response).unwrap_or(Value::Null);
+        let response_value = chat_response_dump(&response, raw_response.as_ref());
 
         let actions = match self.config.action_mode {
             ActionMode::ToolCalling => {
@@ -638,18 +663,18 @@ impl LitellmModel {
         debug!(n_actions = actions.len(), cost, "litellm chat query ok");
 
         let mut rest = HashMap::new();
-        if let Some(m) = provider_message {
-            if let Ok(Value::Object(map)) = serde_json::to_value(m) {
-                for (k, v) in map {
-                    if k == "role" || k == "content" {
-                        continue;
-                    }
-                    if !v.is_null() {
-                        rest.insert(k, v);
-                    }
-                }
-            }
+        if let Some(map) = response_value
+            .pointer("/choices/0/message")
+            .and_then(Value::as_object)
+        {
+            rest.extend(
+                map.iter()
+                    .filter(|(k, _)| !matches!(k.as_str(), "role" | "content"))
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
         }
+        rest.entry("provider_specific_fields".to_owned())
+            .or_insert(Value::Null);
 
         Ok(Message {
             role: "assistant".into(),
@@ -711,7 +736,13 @@ impl LitellmModel {
 }
 
 fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
-    let api_key = resolve_api_key(config);
+    let mut api_key = resolve_api_key(config);
+    if api_key.is_empty() && config.model_name.starts_with("openrouter/") {
+        api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+        if api_key.is_empty() {
+            return Err(BashcrabError::api("AuthenticationError", "The api_key client option must be set either by passing api_key to the client or by setting the OPENROUTER_API_KEY environment variable. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."));
+        }
+    }
     // Retries are owned by `retry_model_request` (mini tenacity), not liter-llm,
     // so the attempt count and backoff match mini exactly. `load_env` lets
     // liter-llm pick the provider-specific key (`OPENAI_API_KEY`,
@@ -771,10 +802,42 @@ fn maybe_load_registry(path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-fn map_liter_error(err: LiterLlmError) -> BashcrabError {
+fn map_liter_error(err: LiterLlmError, model: &str) -> BashcrabError {
+    let provider = match model.split_once('/').map(|(p, _)| p) {
+        Some("openrouter") => "Openrouter",
+        Some("deepseek") => "Deepseek",
+        Some("anthropic") => "Anthropic",
+        Some("gemini") => "Gemini",
+        _ => "OpenAI",
+    };
+    let api = |class: &str, message: &str| {
+        BashcrabError::api(
+            class,
+            format!("litellm.{class}: {provider}Exception - {message}"),
+        )
+    };
     match &err {
+        LiterLlmError::Authentication {
+            status: 403,
+            message,
+            ..
+        } if provider == "Openrouter" => BashcrabError::api(
+            "APIError",
+            format!("litellm.APIError: APIError: OpenrouterException - {message}"),
+        ),
+        LiterLlmError::Authentication {
+            status: 403,
+            message,
+            ..
+        } => api("PermissionDeniedError", message),
         LiterLlmError::Authentication { message, .. } => {
-            // Mini appends this hint to `AuthenticationError.message` (D396/D409).
+            let prefix = if matches!(provider, "OpenAI" | "Openrouter") {
+                "AuthenticationError: "
+            } else {
+                ""
+            };
+            let message =
+                format!("litellm.AuthenticationError: {prefix}{provider}Exception - {message}");
             BashcrabError::api(
                 "AuthenticationError",
                 format!(
@@ -791,9 +854,13 @@ fn map_liter_error(err: LiterLlmError) -> BashcrabError {
         LiterLlmError::BadRequest {
             message, status, ..
         } => match status {
-            422 => BashcrabError::api("UnsupportedParamsError", message.clone()),
-            403 => BashcrabError::api("PermissionDeniedError", message.clone()),
-            _ => BashcrabError::api("BadRequestError", message.clone()),
+            422 if provider == "Openrouter" => BashcrabError::api(
+                "BadRequestError",
+                format!(
+                    "litellm.BadRequestError: BadRequestError: OpenrouterException - {message}"
+                ),
+            ),
+            _ => api("BadRequestError", message),
         },
         LiterLlmError::RateLimited { .. } => {
             BashcrabError::api("RateLimitError", "Rate limit exceeded")
@@ -833,6 +900,47 @@ fn to_fatal(err: BashcrabError) -> AgentFlowError {
         other => ("Exception", other.to_string()),
     };
     AgentFlowError::fatal(status, msg.clone(), msg)
+}
+
+/// LiteLLM's ModelResponse.model_dump() has different optional fields from
+/// liter-llm's wire DTO. Keep the same representation on success and FormatError.
+fn chat_response_dump(response: &ChatCompletionResponse, raw_response: Option<&Value>) -> Value {
+    let mut dump = json!(response);
+    if let Some(choices) = dump["choices"].as_array_mut() {
+        for (index, choice) in choices.iter_mut().enumerate() {
+            let Some(fields) = choice.as_object_mut() else {
+                continue;
+            };
+            if fields.get("logprobs") == Some(&Value::Null) {
+                fields.remove("logprobs");
+            }
+            fields
+                .entry("provider_specific_fields")
+                .or_insert_with(|| json!({}));
+            if let Some(message) = fields.get_mut("message").and_then(Value::as_object_mut) {
+                if let Some(details) = raw_response
+                    .and_then(|raw| raw.get("choices"))
+                    .and_then(|choices| choices.get(index))
+                    .and_then(|choice| choice.get("message"))
+                    .and_then(|message| message.get("reasoning_details"))
+                {
+                    message.insert("reasoning_details".into(), details.clone());
+                }
+                if message.get("refusal") == Some(&Value::Null) {
+                    message.remove("refusal");
+                }
+                for key in ["content", "tool_calls", "function_call"] {
+                    message.entry(key).or_insert(Value::Null);
+                }
+            }
+        }
+    }
+    if let Some(usage) = dump.get_mut("usage").and_then(Value::as_object_mut) {
+        for key in ["prompt_tokens_details", "completion_tokens_details"] {
+            usage.entry(key).or_insert(Value::Null);
+        }
+    }
+    dump
 }
 
 fn now_secs() -> f64 {
@@ -950,26 +1058,41 @@ impl Model for LitellmModel {
     }
 
     fn get_template_vars(&self) -> HashMap<String, Value> {
-        let mut map = HashMap::new();
-        map.insert(
-            "model_name".into(),
-            Value::String(self.config.model_name.clone()),
-        );
-        map.insert(
-            "action_regex".into(),
-            Value::String(self.config.action_regex.clone()),
-        );
+        let c = &self.config;
+        let mut map = HashMap::from([
+            ("model_name".into(), json!(c.model_name)),
+            ("model_kwargs".into(), json!(c.model_kwargs)),
+            (
+                "litellm_model_registry".into(),
+                json!(c.litellm_model_registry),
+            ),
+            ("set_cache_control".into(), json!(c.set_cache_control)),
+            ("cost_tracking".into(), json!(c.cost_tracking)),
+            (
+                "format_error_template".into(),
+                json!(c.format_error_template),
+            ),
+            ("observation_template".into(), json!(c.observation_template)),
+            ("multimodal_regex".into(), json!(c.multimodal_regex)),
+        ]);
+        if c.action_mode == ActionMode::TextBased {
+            map.insert("action_regex".into(), json!(c.action_regex));
+        }
         map
     }
 
     fn serialize_info(&self) -> Value {
         let model_type = match (self.config.api_style, self.config.action_mode) {
-            (ApiStyle::Responses, _) => "bashcrab::model::LitellmResponseModel",
-            (_, ActionMode::TextBased) => "bashcrab::model::LitellmTextbasedModel",
-            _ => "bashcrab::model::LitellmModel",
+            (ApiStyle::Responses, _) => {
+                "minisweagent.models.litellm_response_model.LitellmResponseModel"
+            }
+            (_, ActionMode::TextBased) => {
+                "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel"
+            }
+            _ => "minisweagent.models.litellm_model.LitellmModel",
         };
         json!({
-            "model": self.config,
+            "model": self.get_template_vars(),
             "model_type": model_type,
         })
     }
@@ -985,6 +1108,48 @@ mod tests {
     use crate::model::retry::is_retryable;
 
     #[test]
+    fn reasoning_bridge_is_scoped_to_openrouter_history_and_keeps_explicit_overrides() {
+        for name in ["openrouter/openai/gpt-4o", "openai/gpt-4o"] {
+            let mut config = LitellmConfig {
+                model_name: name.into(),
+                api_key: Some("synthetic-only".into()),
+                litellm_model_registry: None,
+                ..Default::default()
+            };
+            let model = LitellmModel::new(config.clone()).unwrap();
+            let plain = model
+                .chat_request(vec![json!({"role":"assistant", "content":"plain"})])
+                .unwrap();
+            assert!(
+                plain.extra_body.is_none(),
+                "plain history needs no override"
+            );
+            let history = vec![json!({"role":"assistant", "content":null, "reasoning_details":[]})];
+            let request = model.chat_request(history.clone()).unwrap();
+            if name.starts_with("openrouter/") {
+                assert_eq!(
+                    request.extra_body.unwrap()["messages"][0]["reasoning_details"],
+                    json!([])
+                );
+            } else {
+                assert!(
+                    request.extra_body.is_none(),
+                    "other providers keep their typed path"
+                );
+            }
+            config.model_kwargs.insert(
+                "messages".into(),
+                json!([{"role":"user", "content":"explicit"}]),
+            );
+            let model = LitellmModel::new(config).unwrap();
+            assert_eq!(
+                model.chat_request(history).unwrap().extra_body.unwrap()["messages"],
+                json!([{"role":"user", "content":"explicit"}])
+            );
+        }
+    }
+
+    #[test]
     fn d385_registered_price_table_overrides_catalog() {
         crate::model::cost_registry::register_model_registry_json(
             r#"{"d385-override/example":{"input_cost_per_token":3e-6,"output_cost_per_token":9e-6}}"#,
@@ -993,14 +1158,14 @@ mod tests {
         let cost = resolve_usage_usd(None, None, "d385-override/example", 1_000, 0, |_| {
             Some(999.0)
         });
-        assert!((cost - 1_000.0 * 3e-6).abs() < 1e-12);
+        assert!((cost.unwrap() - 1_000.0 * 3e-6).abs() < 1e-12);
         let explicit =
             resolve_usage_usd(Some(1.0), Some(1.0), "d385-override/example", 2, 0, |_| {
                 Some(999.0)
             });
-        assert!((explicit - 2.0).abs() < 1e-12);
+        assert!((explicit.unwrap() - 2.0).abs() < 1e-12);
         let unknown = resolve_usage_usd(None, None, "not-in-table-or-catalog", 10, 10, |_| None);
-        assert_eq!(unknown, 0.0);
+        assert_eq!(unknown, None);
     }
 
     /// D385: token-only usage for a known model must bill from the price
@@ -1030,7 +1195,10 @@ mod tests {
         })
         .unwrap();
         let cost = m.cost_from_usage(Some(&usage)).unwrap();
-        assert!(cost > 0.0, "deepseek-chat cost {cost}");
+        assert!(
+            (cost - 0.0000049).abs() < 1e-12,
+            "deepseek-chat cost {cost}"
+        );
     }
 
     /// A model absent from every price source keeps mini's `RuntimeError` class
@@ -1055,7 +1223,7 @@ mod tests {
                 assert_eq!(class, "RuntimeError");
                 assert!(
                     message.starts_with(
-                        "Error calculating cost for model bashcrab/definitely-not-a-model: Cost must be > 0.0, got 0.0, perhaps it's not registered?"
+                        "Error calculating cost for model bashcrab/definitely-not-a-model: litellm.BadRequestError: LLM Provider NOT provided."
                     ),
                     "message: {message}"
                 );
@@ -1136,19 +1304,25 @@ mod tests {
     /// and auth errors keep the installed-command hint (D396/D409).
     #[test]
     fn d379_bad_request_maps_to_mini_exception_class() {
-        let err = map_liter_error(LiterLlmError::BadRequest {
-            message: "bad".into(),
-            status: 400,
-            upstream: None,
-        });
+        let err = map_liter_error(
+            LiterLlmError::BadRequest {
+                message: "bad".into(),
+                status: 400,
+                upstream: None,
+            },
+            "openai/gpt-4o",
+        );
         assert!(matches!(&err, BashcrabError::Api { class, .. } if class == "BadRequestError"));
         assert!(is_retryable(&err), "HTTP 400 must be retried like mini");
 
-        let err = map_liter_error(LiterLlmError::Authentication {
-            message: "no key".into(),
-            status: 401,
-            upstream: None,
-        });
+        let err = map_liter_error(
+            LiterLlmError::Authentication {
+                message: "no key".into(),
+                status: 401,
+                upstream: None,
+            },
+            "openai/gpt-4o",
+        );
         match err {
             BashcrabError::Api { class, message } => {
                 assert_eq!(class, "AuthenticationError");

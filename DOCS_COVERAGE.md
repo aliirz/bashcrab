@@ -133,3 +133,17 @@ must be consulted before treating the remaining partials as closed.
 - D166: `Step {n:3d} (${cost:.2f})` is benchmark progress, not the interactive header.
 - D396/D398/D409 and the model-side D287/D376 strings are owned by the model PR.
   No `src/model` files are changed by the CLI follow-up.
+
+### Model review checklist (mini `04d809c`, liter-llm `3.0.4`)
+
+| Behavior | Evidence |
+|---|---|
+| OpenAI-prefixed 400/401/403/422: request model, attempt count, exception class, message, trajectory and process exit | Local comparison of both real CLIs against the same localhost provider; Rust regression in `tests/litellm_prefix_mock.rs`. `stop_after_attempt(2)` means two requests, not three. |
+| D398 cost failure and token charging | The same probe compares the complete unmapped-model RuntimeError and known-model cost; `d385_token_only_cost_matches_catalog_prices` also checks the legacy direct DeepSeek price. |
+| D287 native OpenRouter missing usage | `openrouter_missing_usage_cost_message_matches_mini` asserts the full error, including `Usage {}`. |
+| Model-side installed-command hints (D376/D396/D409) | `tests/model_review_regressions.rs` covers three LiteLLM classes, three OpenRouter classes, Requesty, and both Portkey constructors. The no-default-model hint is a separate CLI error. |
+| Null/empty content, no choices and submit | The model probe compares all saved messages, including the rejected provider reply and per-turn costs. Only timestamps, traceback bodies and the installed command name are normalized. |
+| Interrupt during provider request; model-raised interrupt | Model probe: SIGINT saves only system/user and exits 130 for DefaultAgent. `d037_repeated_interruptions_resume_and_preserve_prior_outputs` injects model exceptions for InteractiveAgent. |
+| Non-TTY warning and completion | `tests/completion_cli.rs` checks the non-TTY warning and Bash install. A local comparison against mini checked all five show variants and Bash/Zsh/Fish installs in temporary homes; PowerShell profile writes were not exercised. |
+
+These are fixture-scoped results, not blanket provider certification. `tests/litellm_prefix_mock.rs` exercises custom routes; those mocks do not certify every native provider endpoint. Live-provider smoke and the post-merge integration run are separate gates.

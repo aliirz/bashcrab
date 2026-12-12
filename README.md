@@ -47,7 +47,7 @@ bashcrab -m anthropic/claude-sonnet-4.5 -t "Add a README section about install"
 Non-interactive / CI:
 
 ```bash
-# `run` is unattended (no per-command confirm). Prefer -y to acknowledge; a warning is printed if omitted.
+# `run` uses plain output; -y skips per-command confirmation.
 bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4.5 -y -o out.traj.json
 ```
 
@@ -61,11 +61,16 @@ bashcrab --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
 
 | Flag / key | Behavior |
 |---|---|
-| (default) | **Ledger TUI** — confirm each command |
+| (default) | Plain output in terminal scrollback; confirm each command |
 | `-y` / `--yolo` | Run without confirmation |
-| `--no-tui` | Plain line output (also used by `run`) |
-| TUI `m` | Cycle CONFIRM → STEP → YOLO |
+| `--tui` | Opt into Ledger command approval cards when stdin and stdout are terminals |
+| `--no-tui` | Explicit plain output (retained for compatibility; also used by `run`) |
 | TUI `Shift-Y` | Run this command and switch to YOLO |
+
+Assistant replies appear as they arrive in ordinary scrollback, before command approval
+and the finish prompt, and remain visible after pressing Enter to finish. An empty
+final submission does not hide earlier replies. `--tui` falls back to plain output
+for piped input or output; `run` always uses plain output.
 
 ## Config
 
@@ -146,12 +151,13 @@ One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.exe
 
 ## Ledger TUI
 
-Interactive mode opens a scrolling **Ledger**:
+Use `bashcrab --tui -t "…"` to open a scrolling **Ledger** for command approval:
 
 - Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds after 3 lines (`o` toggles).
 - Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, `[Enter] run` / `[e] edit` / `[r] reject` / `[i] instruct`. Destructive commands get a red border and need typed `y`.
-- Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits pause the run (`r` raise / `q` stop) — never silent death.
+- Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits and finish use the shared line prompts after leaving the alternate screen.
 - Ledger is the only TUI (no visual/`-v` UI — mini v2 removed it).
+- If Ledger cannot initialize or read/draw an approval card, the run stops without executing the pending command. Terminal settings are restored when the card closes, including on initialization errors.
 
 ## Comparison with mini-swe-agent
 
@@ -161,13 +167,13 @@ bashcrab is a line-by-line behavioural **port** of mini (see `PORT_MAP.md`). The
 |---|---|---|
 | Language | Python | Rust |
 | Default action style (v2 `mini`) | Native tool calls | Native tool calls (default `litellm`); text fences via `litellm_textbased` / `openrouter_textbased` |
-| Model routing | litellm / OpenRouter / Portkey | **Default `litellm`** via liter-llm 3.0.4; native OpenRouter for `openrouter*` / `openrouter/<model>` |
-| Interactive UI | Rich REPL | ratatui Ledger TUI |
+| Model routing | litellm / OpenRouter / Portkey | **Default `litellm`** via liter-llm 3.0.4; `openrouter/<model>` uses its OpenRouter route; `--model-class openrouter` selects the native client |
+| Interactive UI | Rich REPL | Plain scrollback by default; ratatui Ledger via `--tui` |
 | Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
 | Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
 | Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |
 
-We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. Default action mode matches mini v2 (`litellm` tool-calling via liter-llm); `openrouter/<model>` selects native OpenRouter; keep `*_textbased` for fence-only workflows.
+We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. Default action mode matches mini v2 (`litellm` tool-calling via liter-llm); keep `*_textbased` for fence-only workflows. The default OpenRouter route and the explicit native client both replay the provider’s opaque `reasoning_details` on subsequent tool turns.
 
 ## License
 

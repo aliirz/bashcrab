@@ -4,7 +4,7 @@
 //! Override with `BASHCRAB_GLOBAL_CONFIG_DIR` / `MSWEA_GLOBAL_CONFIG_DIR`.
 
 use crate::error::{BashcrabError, Result};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 /// Resolve the global config directory.
@@ -28,7 +28,14 @@ pub fn global_config_file() -> PathBuf {
 /// Ensure the global config directory exists.
 pub fn ensure_global_config_dir() -> Result<PathBuf> {
     let dir = global_config_dir();
-    std::fs::create_dir_all(&dir)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir)?;
     Ok(dir)
 }
 
@@ -173,9 +180,19 @@ pub fn print_startup() {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("env.tmp");
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // NamedTempFile uses exclusive creation and mode 0600 on Unix. Keep it in
+    // the destination directory so persistence is an atomic rename, including
+    // when replacing an older, overly permissive config file.
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    std::fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
 
@@ -203,11 +220,8 @@ pub fn setup_interactive(_stdin_is_tty: bool) -> Result<()> {
     let key_name = prompt_line("Enter your API key name (e.g., ANTHROPIC_API_KEY): ")?;
     let mut key_value = None;
     if !key_name.is_empty() {
-        let existing = std::env::var(&key_name).unwrap_or_default();
-        let v = prompt_line_with_default(
-            "Enter your API key value (e.g., sk-1234567890): ",
-            &existing,
-        )?;
+        validate_env_key(&key_name)?;
+        let v = prompt_secret("Enter your API key value (e.g., sk-1234567890): ")?;
         if !v.is_empty() {
             set_key(&key_name, &v)?;
             key_value = Some(v);
@@ -254,6 +268,137 @@ fn prompt_line(prompt: &str) -> Result<String> {
         return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOFError").into());
     }
     Ok(line.trim().to_string())
+}
+
+/// Own the terminal change so every return path (including unwinding) restores it.
+struct SecretTerminal {
+    restore: bool,
+    #[cfg(unix)]
+    signals: Vec<(nix::sys::signal::Signal, nix::sys::signal::SigAction)>,
+}
+
+#[cfg(unix)]
+static SECRET_INTERRUPTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn interrupt_secret_input(_: nix::libc::c_int) {
+    // No I/O, allocation, or terminal manipulation in a signal handler.
+    SECRET_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+impl SecretTerminal {
+    fn enter() -> std::io::Result<Self> {
+        let mut guard = Self {
+            restore: false,
+            #[cfg(unix)]
+            signals: Vec::new(),
+        };
+        // Install handlers before changing terminal state. Polling below lets us
+        // restore in ordinary Rust code instead of inside a signal handler.
+        #[cfg(unix)]
+        {
+            use nix::sys::signal::{sigaction, SaFlags, SigAction, SigHandler, SigSet, Signal};
+            SECRET_INTERRUPTED.store(false, std::sync::atomic::Ordering::SeqCst);
+            let action = SigAction::new(
+                SigHandler::Handler(interrupt_secret_input),
+                SaFlags::empty(),
+                SigSet::empty(),
+            );
+            for signal in [
+                Signal::SIGINT,
+                Signal::SIGTERM,
+                Signal::SIGHUP,
+                Signal::SIGQUIT,
+            ] {
+                // SAFETY: the handler only stores an atomic flag. Retain the
+                // exact previous disposition and restore it when the guard drops.
+                let previous =
+                    unsafe { sigaction(signal, &action) }.map_err(std::io::Error::from)?;
+                guard.signals.push((signal, previous));
+            }
+        }
+        guard.restore = !crossterm::terminal::is_raw_mode_enabled()?;
+        crossterm::terminal::enable_raw_mode()?;
+        Ok(guard)
+    }
+
+    fn restore(&mut self) -> std::io::Result<()> {
+        if self.restore {
+            crossterm::terminal::disable_raw_mode()?;
+            self.restore = false;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SecretTerminal {
+    fn drop(&mut self) {
+        let _ = self.restore();
+        #[cfg(unix)]
+        for (signal, previous) in self.signals.drain(..).rev() {
+            // SAFETY: these are the unchanged dispositions returned by sigaction.
+            let _ = unsafe { nix::sys::signal::sigaction(signal, &previous) };
+        }
+    }
+}
+
+fn prompt_secret(prompt: &str) -> Result<String> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+
+    // Check the actual input, including first-run callers that pass `true`
+    // unconditionally. Never read /dev/tty when setup input is piped.
+    if !std::io::stdin().is_terminal() {
+        return prompt_line(prompt);
+    }
+    let mut terminal = SecretTerminal::enter()?;
+    // Echo is already disabled before the user can see the prompt.
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut value = String::new();
+    loop {
+        #[cfg(unix)]
+        if SECRET_INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "credential input interrupted",
+            )
+            .into());
+        }
+        if !event::poll(std::time::Duration::from_millis(50))? {
+            continue;
+        }
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Enter => break,
+            KeyCode::Char('c' | 'z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "credential input interrupted",
+                )
+                .into());
+            }
+            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Err(
+                    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOFError").into(),
+                );
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => value.clear(),
+            KeyCode::Backspace => {
+                value.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => value.push(c),
+            _ => {}
+        }
+    }
+    terminal.restore()?;
+    println!();
+    Ok(value.trim().to_string())
 }
 
 fn prompt_line_with_default(prompt: &str, default: &str) -> Result<String> {

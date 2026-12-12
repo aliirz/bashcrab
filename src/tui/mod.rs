@@ -1,7 +1,6 @@
 //! Ledger TUI — scrolling transcript + pinned confirm card.
 //!
-//! Cleanly separated from the agent core. Ledger is the only view
-//! (mini v2 removed visual/`-v` UI).
+//! Opt-in terminal frontend, separate from the agent core and default PlainUi.
 
 mod app;
 mod render;
@@ -15,6 +14,7 @@ use crate::agent::{
     RiskAssessment, UiSink,
 };
 use async_trait::async_trait;
+use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -29,16 +29,24 @@ use std::time::Duration;
 /// RAII terminal restore.
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+    _restore: TerminalRestore,
 }
+
+struct TerminalRestore;
 
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
+        // Install restoration before any subsequent fallible initialization.
+        let restore = TerminalRestore;
         let mut stdout = io::stdout();
         execute!(stdout, EnterAlternateScreen)?;
         let backend = CrosstermBackend::new(stdout);
         let terminal = Terminal::new(backend)?;
-        Ok(Self { terminal })
+        Ok(Self {
+            terminal,
+            _restore: restore,
+        })
     }
 
     fn draw(&mut self, state: &app::LedgerState) -> io::Result<()> {
@@ -48,11 +56,10 @@ impl TerminalGuard {
     }
 }
 
-impl Drop for TerminalGuard {
+impl Drop for TerminalRestore {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
-        let _ = self.terminal.show_cursor();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
     }
 }
 
@@ -154,16 +161,22 @@ impl LedgerUi {
     async fn event_loop_until_decision(&mut self) -> ConfirmDecision {
         let mut guard = match TerminalGuard::enter() {
             Ok(g) => g,
-            Err(_) => return ConfirmDecision::Run, // fallback
+            Err(error) => return self.approval_failed(error),
         };
 
         let deadline_tick = Duration::from_millis(100);
 
         loop {
             self.state.tick_elapsed();
-            let _ = guard.draw(&self.state);
+            if let Err(error) = guard.draw(&self.state) {
+                return self.approval_failed(error);
+            }
 
-            if event::poll(deadline_tick).unwrap_or(false) {
+            let ready = match event::poll(deadline_tick) {
+                Ok(ready) => ready,
+                Err(error) => return self.approval_failed(error),
+            };
+            if ready {
                 match event::read() {
                     Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                         // Ctrl-C: once interrupt, twice quit
@@ -180,6 +193,7 @@ impl LedgerUi {
                         }
                     }
                     Ok(Event::Resize(_, _)) => {}
+                    Err(error) => return self.approval_failed(error),
                     _ => {}
                 }
             }
@@ -189,6 +203,14 @@ impl LedgerUi {
                 return d;
             }
         }
+    }
+
+    fn approval_failed(&mut self, error: io::Error) -> ConfirmDecision {
+        let message = format!("Ledger approval failed: {error}");
+        eprintln!("{message}");
+        self.prompt_error = Some(message);
+        self.state.clear_prompt();
+        ConfirmDecision::Quit
     }
 
     /// Show the finished summary screen until the user dismisses it.

@@ -1,0 +1,24 @@
+{
+  "id": "synthetic-reasoning-replay",
+  "object": "chat.completion",
+  "created": 1,
+  "model": "openai/gpt-4o",
+  "choices": [{
+    "index": 0,
+    "finish_reason": "tool_calls",
+    "message": {
+      "role": "assistant",
+      "content": "Running the synthetic command.",
+      "reasoning_details": [
+        {"type": "reasoning.text", "text": "Synthetic reasoning only.", "signature": "synthetic-signature", "format": "unknown-future-format", "index": 0},
+        {"type": "reasoning.encrypted", "data": "synthetic-opaque-data", "id": "synthetic-reasoning-id", "format": "unknown-future-format", "index": 1, "future_field": {"preserve": true}}
+      ],
+      "tool_calls": [{
+        "id": "synthetic-call",
+        "type": "function",
+        "function": {"name": "bash", "arguments": "{\"command\":\"printf synthetic\"}"}
+      }]
+    }
+  }],
+  "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15, "cost": 0.001}
+}

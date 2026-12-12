@@ -211,7 +211,7 @@ async fn litellm_http_400_surfaces_bad_request_error_after_retries() {
         .respond_with(ResponseTemplate::new(400).set_body_json(json!({
             "error": {"message": "no/such-model-xyz is not a valid model"}
         })))
-        .expect(3) // 1 attempt + 2 retries
+        .expect(2) // mini stop_after_attempt(2) counts the initial request
         .mount(&server)
         .await;
 
@@ -240,10 +240,9 @@ async fn litellm_http_400_surfaces_bad_request_error_after_retries() {
         AgentFlowError::Fatal { messages } => {
             let exit = &messages[0];
             assert_eq!(exit.extra.exit_status.as_deref(), Some("BadRequestError"));
-            assert!(
-                exit.content_str().contains("is not a valid model"),
-                "provider message must be preserved: {}",
-                exit.content_str()
+            assert_eq!(
+                exit.content_str(),
+                "litellm.BadRequestError: OpenAIException - no/such-model-xyz is not a valid model"
             );
         }
         other => panic!("expected fatal BadRequestError, got {other:?}"),

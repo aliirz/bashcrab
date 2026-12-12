@@ -201,6 +201,29 @@ impl Message {
         }
     }
 
+    /// Human-readable message, including Chat Completions / Responses tool calls.
+    /// Keep this display projection separate from stored/API message content.
+    pub fn get_content_string(&self) -> String {
+        let mut parts = Vec::new();
+        let content = self.content_str();
+        if !content.is_empty() {
+            parts.push(content.into_owned());
+        }
+        if let Some(Value::Array(calls)) = self.rest.get("tool_calls") {
+            for call in calls {
+                if let Some(arguments) = call.pointer("/function/arguments") {
+                    parts.push(tool_arguments_display_text(arguments));
+                }
+            }
+        }
+        if self.rest.get("type").and_then(Value::as_str) == Some("function_call") {
+            if let Some(arguments) = self.rest.get("arguments") {
+                parts.push(tool_arguments_display_text(arguments));
+            }
+        }
+        parts.join("\n\n")
+    }
+
     /// Serialize for API (strip harness `extra`).
     pub fn to_api_value(&self) -> Value {
         let mut map = serde_json::Map::new();
@@ -219,6 +242,20 @@ impl Message {
         }
         Value::Object(map)
     }
+}
+
+fn tool_arguments_display_text(arguments: &Value) -> String {
+    let parsed = arguments
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let arguments = parsed.as_ref().unwrap_or(arguments);
+    let text = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .or_else(|| arguments.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| arguments.to_string());
+    format!("```\n{text}\n```")
 }
 
 fn extract_response_output_text(output: &[Value]) -> String {

@@ -116,7 +116,7 @@ async fn g02_auth_401_aborts_quickly() {
     );
     assert_eq!(
         Some(result.info.exit_status.as_str()),
-        Some("AuthenticationError")
+        Some("OpenRouterAuthenticationError")
     );
     let text = std::fs::read_to_string(&traj).unwrap();
     assert!(text.contains("AuthenticationError"));

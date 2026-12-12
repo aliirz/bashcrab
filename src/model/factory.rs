@@ -272,13 +272,10 @@ impl ModelBuildOpts {
     /// Build a liter-llm [`LitellmConfig`] for `litellm*` model classes.
     pub fn to_litellm_config(&self, class: ModelClass) -> LitellmConfig {
         let action_mode = class.action_mode();
-        let format_error_template =
-            self.format_error_template
-                .clone()
-                .unwrap_or_else(|| match action_mode {
-                    ActionMode::TextBased => default_format_error_template().to_string(),
-                    ActionMode::ToolCalling => default_toolcall_format_error_template().to_string(),
-                });
+        let format_error_template = self.format_error_template.clone().unwrap_or_else(|| match action_mode {
+            ActionMode::TextBased => "Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.".into(),
+            ActionMode::ToolCalling => "{{ error }}".into(),
+        });
         let mut cfg = LitellmConfig {
             action_mode,
             api_style: class.api_style(),

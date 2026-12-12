@@ -151,11 +151,11 @@ fn g33_deterministic_and_interleaving_classes() {
         ModelClass::Deterministic
     );
     assert_eq!(
-        ModelClass::parse(Some("roulette")).unwrap(),
+        ModelClass::parse(Some("minisweagent.models.extra.roulette.RouletteModel")).unwrap(),
         ModelClass::Roulette
     );
     assert_eq!(
-        ModelClass::parse(Some("interleaving")).unwrap(),
+        ModelClass::parse(Some("minisweagent.models.extra.roulette.InterleavingModel")).unwrap(),
         ModelClass::Interleaving
     );
 }

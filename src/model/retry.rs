@@ -17,6 +17,7 @@ pub fn is_retryable(err: &BashcrabError) -> bool {
                 | "ContextWindowExceededError"
                 | "AuthenticationError"
                 | "OpenRouterAuthenticationError"
+                | "RequestyAuthenticationError"
                 | "KeyboardInterrupt"
         ),
         BashcrabError::Other(s) if s == "interrupted" => false,
