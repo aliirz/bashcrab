@@ -98,7 +98,9 @@ async fn main() -> Result<()> {
     let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
     let cfg = AgentConfig {
         system_template: "You are a helpful coding agent. Use the bash tool.".into(),
-        instance_template: "Please solve: {{task}}\nWhen done, run: echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT".into(),
+        instance_template:
+            "Please solve: {{task}}\nWhen done, run: echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                .into(),
         step_limit: 20,
         cost_limit: 1.0,
         wall_time_limit_seconds: 0,
