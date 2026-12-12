@@ -114,10 +114,23 @@ impl DeterministicModel {
 }
 
 /// Map a mini `{"raise": ...}` test action to [`AgentFlowError`] (D413).
+///
+/// Mini does `raise action["raise"]`. JSON encodes that as:
+/// - `"FormatError"` / known class name → typed flow error
+/// - any other string → Fatal `TestRaise` with that message (parity fixture)
+/// - `{"type"|"exception_type", "message"?}` → typed or Fatal by class name
 fn raise_action_to_error(raise_val: &Value) -> AgentFlowError {
+    if let Some(s) = raise_val.as_str() {
+        return match s {
+            "FormatError" => AgentFlowError::Format { messages: vec![] },
+            "LimitsExceeded" => AgentFlowError::limits_exceeded(),
+            "TimeExceeded" => AgentFlowError::time_exceeded(),
+            other => AgentFlowError::fatal("TestRaise", other, other),
+        };
+    }
     let kind = raise_val
-        .as_str()
-        .or_else(|| raise_val.get("type").and_then(|t| t.as_str()))
+        .get("type")
+        .and_then(|t| t.as_str())
         .or_else(|| raise_val.get("exception_type").and_then(|t| t.as_str()))
         .unwrap_or("Exception");
     let message = raise_val
@@ -402,5 +415,25 @@ mod tests {
         })]);
         let err = model.query(&[]).await.expect_err("raise must fail");
         assert!(matches!(err, AgentFlowError::Format { .. }));
+    }
+
+    #[tokio::test]
+    async fn raise_action_plain_string_is_test_raise() {
+        let model = DeterministicModel::new(vec![json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"raise": "boom-from-test"}]}
+        })]);
+        let err = model.query(&[]).await.expect_err("raise must fail");
+        match err {
+            AgentFlowError::Fatal { messages, .. } => {
+                assert_eq!(messages[0].extra.exit_status.as_deref(), Some("TestRaise"));
+                assert_eq!(
+                    messages[0].extra.exception_str.as_deref(),
+                    Some("boom-from-test")
+                );
+            }
+            other => panic!("expected Fatal TestRaise, got {other:?}"),
+        }
     }
 }
