@@ -8,7 +8,7 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 
 **Status values:** `Done` | `Partial` | `Missing` | `Documented exception`. CI fails if any row uses another status.
 
-**Inventory source:** AST of `src/minisweagent/**/*.py` + config assets at tag v2.4.6. Symbol rows: **301**. Counts (all PORT_MAP status cells incl. deps/tests): Done=80, Partial=186, Missing=61, Documented exception=34.
+**Inventory source:** AST of `src/minisweagent/**/*.py` + config assets at tag v2.4.6. Symbol rows: **301**. Counts (all PORT_MAP status cells incl. deps/tests): Done=105, Partial=182, Missing=44, Documented exception=34.
 
 ## Dependencies (`pyproject.toml` → crates)
 

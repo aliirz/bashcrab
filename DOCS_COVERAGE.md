@@ -19,8 +19,8 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Status | Count |
 |--------|------:|
-| Done | **36** |
-| Partial | **2** (`test_litellm_*` — **blocked on #14**) |
+| Done | **38** |
+| Partial | **0** |
 | Missing | **0** |
 | Documented exception | **3** (DeterministicModel/raise, inspector UI, live fire) |
 
