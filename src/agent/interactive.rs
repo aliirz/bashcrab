@@ -1,4 +1,4 @@
-//! Interactive mode helpers (confirm / yolo / step).
+//! Interactive mode helpers (confirm / yolo / step / human).
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,8 @@ pub enum InteractiveMode {
     Step,
     /// Execute without confirmation.
     Yolo,
+    /// User types bash commands; model is not queried until mode switches.
+    Human,
 }
 
 impl InteractiveMode {
@@ -20,7 +22,8 @@ impl InteractiveMode {
         match self {
             Self::Confirm => Self::Step,
             Self::Step => Self::Yolo,
-            Self::Yolo => Self::Confirm,
+            Self::Yolo => Self::Human,
+            Self::Human => Self::Confirm,
         }
     }
 
@@ -29,6 +32,7 @@ impl InteractiveMode {
             Self::Confirm => "CONFIRM",
             Self::Step => "STEP",
             Self::Yolo => "YOLO",
+            Self::Human => "HUMAN",
         }
     }
 
@@ -36,7 +40,7 @@ impl InteractiveMode {
         match s.to_lowercase().as_str() {
             "yolo" | "y" => Self::Yolo,
             "step" | "s" => Self::Step,
-            "human" | "u" => Self::Step, // mini "human" ≈ step-through
+            "human" | "u" => Self::Human,
             _ => Self::Confirm,
         }
     }

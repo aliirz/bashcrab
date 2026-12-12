@@ -1,15 +1,20 @@
 //! bashcrab CLI — interactive Ledger TUI + non-interactive `run`.
 
 use anyhow::{bail, Context, Result};
-use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
-use bashcrab::config::AppConfig;
+use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi, LAST_RUN_TRAJ_NAME};
+use bashcrab::config::{resolve_model_name, validate_class_flags, AppConfig};
 use bashcrab::env::{
     DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
 };
-use bashcrab::model::{build_model as factory_build_model, ModelClass, OpenRouterConfig};
+use bashcrab::global_config::{
+    configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
+    load_global_dotenv, reload_global_dotenv, set_key, setup_interactive, unset_key,
+};
+use bashcrab::model::OpenRouterModel;
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{Parser, Subcommand};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -32,9 +37,23 @@ struct Cli {
     #[arg(short = 'm', long = "model", global = true)]
     model: Option<String>,
 
-    /// YAML config file(s), merged left-to-right. Default: builtin default.yaml
+    /// Model class hint (e.g. openrouter, openai-compat) — stored for future registry
+    #[arg(long = "model-class", global = true)]
+    model_class: Option<String>,
+
+    /// Agent class hint (e.g. interactive, default)
+    #[arg(long = "agent-class", global = true)]
+    agent_class: Option<String>,
+
+    /// Environment class (local | docker | …)
+    #[arg(long = "environment-class", global = true)]
+    environment_class: Option<String>,
+
+    /// YAML config path(s) and/or `key=value` overlays, merged left-to-right.
+    /// Default: builtin mini.yaml / `MSWEA_MINI_CONFIG_PATH` when omitted.
+    /// Explicit `-c` does **not** auto-load mini.yaml (include it yourself if wanted).
     #[arg(short = 'c', long = "config", global = true)]
-    config: Vec<PathBuf>,
+    config: Vec<String>,
 
     /// Output trajectory path (.traj.json)
     #[arg(short = 'o', long = "output", global = true)]
@@ -56,7 +75,7 @@ struct Cli {
     #[arg(long = "base-url", global = true)]
     base_url: Option<String>,
 
-    /// Environment: local | docker
+    /// Environment: local | docker (shorthand for --environment-class)
     #[arg(long = "env", global = true, default_value = "local")]
     env_kind: String,
 
@@ -80,6 +99,25 @@ enum Commands {
         #[arg(short = 't', long = "task")]
         task: String,
     },
+    /// Manage the global config file (alias of `bashcrab-extra config`)
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigCmd {
+    Setup,
+    Set {
+        key: Option<String>,
+        value: Option<String>,
+    },
+    Unset {
+        key: Option<String>,
+    },
+    Edit,
+    Path,
 }
 
 #[tokio::main]
@@ -91,17 +129,61 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let _ = load_global_dotenv();
+    // Touch global stats early so limit banner prints once (mini parity).
+    let _ = bashcrab::model::global_model_stats();
     let cli = Cli::parse();
 
+    if let Some(Commands::Config { action }) = &cli.command {
+        return run_config_cmd(action);
+    }
+
+    // First-run global config setup (interactive TTYs only).
+    if cli.command.is_none() && std::io::stdin().is_terminal() {
+        let _ = configure_if_first_time();
+    }
+
+    validate_class_flags(
+        cli.model_class.as_deref(),
+        cli.agent_class.as_deref(),
+        cli.environment_class.as_deref(),
+    )?;
+
+    // mini `__init__`: print global config path unless MSWEA_SILENT_STARTUP.
+    if std::env::var("MSWEA_SILENT_STARTUP").is_err()
+        && std::env::var("BASHCRAB_SILENT_STARTUP").is_err()
+    {
+        let _ = ensure_global_config_dir();
+        eprintln!(
+            "Loading global config from '{}'",
+            global_config_file().display()
+        );
+    }
+
+    // Explicit `-c` does NOT auto-load mini.yaml (mini parity). Empty → default_for_cli.
     let mut config = if cli.config.is_empty() {
-        AppConfig::builtin_default()
+        AppConfig::default_for_cli()?
     } else {
-        AppConfig::load_layered(&cli.config)?
+        AppConfig::load_from_specs(&cli.config)?
     };
 
-    if let Some(m) = &cli.model {
-        config.model.model_name = Some(m.clone());
+    if let Some(c) = &cli.model_class {
+        config.model.model_class = Some(c.clone());
     }
+    if let Some(c) = &cli.agent_class {
+        config.agent.agent_class = Some(c.clone());
+        if c.eq_ignore_ascii_case("default") {
+            // Non-interactive default agent: yolo + no exit confirm.
+            config.agent.mode = "yolo".into();
+            config.agent.confirm_exit = false;
+        }
+    }
+    if let Some(c) = &cli.environment_class {
+        config.environment.environment_class = Some(c.clone());
+    }
+    // Resolve model (CLI / config / env) — exact mini error when unset.
+    let model_name = resolve_model_name(cli.model.as_deref(), &config)?;
+    config.model.model_name = Some(model_name);
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
     }
@@ -130,64 +212,43 @@ async fn main() -> Result<()> {
 
     let task = match &cli.command {
         Some(Commands::Run { task }) => task.clone(),
+        Some(Commands::Config { .. }) => unreachable!("config handled earlier"),
         None => {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
             } else {
-                eprint!("What do you want to do?\n> ");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                let t = line.trim().to_string();
-                if t.is_empty() {
-                    bail!("no task provided");
-                }
-                t
+                read_multiline_task()?
             }
         }
     };
 
-    let noninteractive =
-        matches!(cli.command, Some(Commands::Run { .. })) || cli.yolo && cli.no_tui;
+    // `run` is PlainUi (no TUI) but still defaults to **confirm** unless `-y`.
     let use_tui = !cli.no_tui
         && !matches!(cli.command, Some(Commands::Run { .. }))
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
         && std::io::IsTerminal::is_terminal(&std::io::stdout());
 
-    // Default trajectory path
+    // Default trajectory: under global config dir (mini: last_mini_run.traj.json).
     if config.agent.output_path.is_none() {
-        let dir = dirs::data_local_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("bashcrab");
-        let _ = std::fs::create_dir_all(&dir);
-        config.agent.output_path = Some(dir.join("last_run.traj.json"));
+        let dir = ensure_global_config_dir().unwrap_or_else(|_| global_config_dir());
+        config.agent.output_path = Some(dir.join(LAST_RUN_TRAJ_NAME));
     }
 
-    // G01: validate environment before any model call.
-    let env = build_env(&config).await?;
     let model = build_model(&config)?;
+    let env = build_env(&config).await?;
 
     let mode = if cli.yolo {
         InteractiveMode::Yolo
     } else {
+        // Default mode is confirm for both TUI and plain `run` (mini).
         InteractiveMode::parse(&config.agent.mode)
     };
 
-    let agent_cfg = AgentConfig::from(&config.agent);
+    let mut agent_cfg = AgentConfig::from(&config.agent);
+    agent_cfg.mode = mode;
     let output_path = agent_cfg.output_path.clone();
 
-    let is_run_cmd = matches!(cli.command, Some(Commands::Run { .. }));
-    // G04: confirm mode + non-TTY must fail before work (never silent YOLO via pipes).
-    if !is_run_cmd
-        && !cli.yolo
-        && matches!(mode, InteractiveMode::Confirm)
-        && !std::io::IsTerminal::is_terminal(&std::io::stdin())
-    {
-        bail!("refusing to run unconfirmed commands without a TTY; pass --yolo (-y)");
-    }
-
-    let run_result: anyhow::Result<std::collections::HashMap<String, String>> = if use_tui
-        && !noninteractive
-    {
+    if use_tui {
         let result = run_with_tui(
             model,
             env,
@@ -196,27 +257,18 @@ async fn main() -> Result<()> {
             config.agent.confirm_exit,
             &task,
         )
-        .await;
-        if let Ok(ref r) = result {
-            println!(
-                "finished: {} (trajectory: {})",
-                r.get("exit_status").map(|s| s.as_str()).unwrap_or("?"),
-                output_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "(none)".into())
-            );
-        }
-        result
+        .await?;
+        println!(
+            "finished: {} (trajectory: {})",
+            result.get("exit_status").map(|s| s.as_str()).unwrap_or("?"),
+            output_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "(none)".into())
+        );
     } else {
-        // G04: `bashcrab run` is unattended (yolo) but must warn unless -y was explicit.
-        if is_run_cmd && !cli.yolo {
-            eprintln!(
-                    "warning: `bashcrab run` executes commands without confirmation (unattended/yolo). \
-                     Pass -y/--yolo to acknowledge, or use the interactive CLI for confirm mode."
-                );
-        }
-        let ui: Box<dyn bashcrab::agent::UiSink> = if cli.yolo || is_run_cmd {
+        // Confirm by default; yolo only with `-y` (or config mode=yolo).
+        let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
             Box::new(PlainUi::yolo())
         } else {
             let mut p = PlainUi::confirm();
@@ -224,56 +276,56 @@ async fn main() -> Result<()> {
             Box::new(p)
         };
         let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
-        let result = agent.run(&task).await;
-        match &result {
-            Ok(r) => {
-                if let Some(path) = &output_path {
-                    eprintln!("Saved trajectory to '{}'", path.display());
-                }
-                println!(
-                    "exit_status={}",
-                    r.get("exit_status").map(|s| s.as_str()).unwrap_or("")
-                );
-            }
-            Err(e) => {
-                if let Some(path) = &output_path {
-                    eprintln!("Saved trajectory to '{}'", path.display());
-                }
-                eprintln!("error: {e}");
-            }
+        let result = agent.run(&task).await?;
+        if let Some(path) = &output_path {
+            eprintln!("Saved trajectory to '{}'", path.display());
         }
-        result.map_err(Into::into)
-    };
-
-    // Exit codes: 0 = Submitted only; any other exit_status → non-zero (see README).
-    let status = match run_result {
-        Ok(r) => r.get("exit_status").cloned().unwrap_or_default(),
-        Err(e) => {
-            let msg = e.to_string();
-            msg.strip_prefix("agent aborted: ")
-                .unwrap_or("Error")
-                .to_string()
-        }
-    };
-    if status != "Submitted" {
-        let code = exit_code_for(&status);
-        eprintln!("bashcrab exiting with code {code} ({status})");
-        std::process::exit(code);
+        println!(
+            "exit_status={}",
+            result.get("exit_status").map(|s| s.as_str()).unwrap_or("")
+        );
     }
+
     Ok(())
 }
 
-/// Process exit codes for non-Submitted runs (documented in README).
-fn exit_code_for(exit_status: &str) -> i32 {
-    match exit_status {
-        "Submitted" => 0,
-        "LimitsExceeded" => 2,
-        "RepeatedFormatError" => 3,
-        "AuthenticationError" => 4,
-        "TimeExceeded" => 5,
-        "" => 1,
-        _ => 1,
+/// Multiline task prompt (mini parity). Blank line finishes; single-line Enter also works.
+fn read_multiline_task() -> Result<String> {
+    eprintln!("What do you want to do?");
+    eprintln!("(Enter a blank line to finish multiline input)");
+    eprint!("> ");
+    let _ = io::stderr().flush();
+
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        // EOF
+        if line.is_empty() && lines.is_empty() {
+            bail!("no task provided");
+        }
+        if line.is_empty() {
+            break;
+        }
+        let trimmed_end = line.trim_end_matches(['\r', '\n']);
+        if trimmed_end.is_empty() {
+            break;
+        }
+        lines.push(trimmed_end.to_string());
+        // If stdin is not a TTY, read until EOF rather than requiring a blank line.
+        if !io::stdin().is_terminal() {
+            continue;
+        }
+        // After the first line on a TTY, keep reading until blank line.
+        eprint!("> ");
+        let _ = io::stderr().flush();
     }
+    let task = lines.join("\n").trim().to_string();
+    if task.is_empty() {
+        bail!("no task provided");
+    }
+    eprintln!("Got that, thanks!");
+    Ok(task)
 }
 
 async fn run_with_tui(
@@ -297,13 +349,10 @@ async fn run_with_tui(
 
     let ledger = create_ledger_ui(model_name, cwd, step_limit, cost_limit, mode, confirm_exit);
 
-    // Safety: we need the LedgerUi after run for summary. Use a wrapper channel approach —
-    // for v0.1, run with ledger boxed and print summary from agent result + traj path.
     let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
     let result = agent.run(task).await?;
 
-    // Summary outside TUI (terminal restored after confirm loops).
     eprintln!(
         "\nbashcrab summary: status={} steps={} cost=${:.4}",
         result.get("exit_status").map(|s| s.as_str()).unwrap_or(""),
@@ -311,32 +360,100 @@ async fn run_with_tui(
         agent.cost
     );
     if let Some(path) = output_path {
-        eprintln!("trajectory: {}  (open with mini inspector)", path.display());
+        eprintln!(
+            "trajectory: {}  (open with bashcrab-extra inspect)",
+            path.display()
+        );
     }
     Ok(result)
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
-    // Fail fast on unknown model_class (G10 / G16 / G32–G33).
-    ModelClass::parse(config.model.model_class.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))?;
-
-    let mut opts = config.to_model_build_opts();
-    let default_name = OpenRouterConfig::default().model_name;
-    let needs_name = opts
-        .model_name
-        .as_ref()
-        .map(|n| n.is_empty() || n == &default_name)
-        .unwrap_or(true);
-    if needs_name {
-        if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
-            opts.model_name = Some(m);
-        } else if let Ok(m) =
-            std::env::var("MSWEA_MODEL_NAME").or_else(|_| std::env::var("MSWEA_MODEL"))
-        {
-            opts.model_name = Some(m);
+    let mut or = config.to_openrouter_config();
+    if or.model_name.is_empty() {
+        or.model_name = resolve_model_name(None, config)?;
+    }
+    if let Ok(ct) = std::env::var("MSWEA_COST_TRACKING") {
+        or.cost_tracking = match ct.as_str() {
+            "ignore_errors" => bashcrab::model::CostTracking::IgnoreErrors,
+            _ => bashcrab::model::CostTracking::Default,
+        };
+    }
+    if let Ok(n) = std::env::var("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT") {
+        if let Ok(n) = n.parse() {
+            or.max_retries = n;
         }
     }
-    factory_build_model(opts).map_err(Into::into)
+    let model = OpenRouterModel::new(or).context("create OpenRouter model")?;
+    Ok(Arc::new(model))
+}
+
+fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {
+    match action {
+        ConfigCmd::Setup => {
+            ensure_global_config_dir()?;
+            setup_interactive(std::io::stdin().is_terminal())?;
+        }
+        ConfigCmd::Set { key, value } => {
+            ensure_global_config_dir()?;
+            let key = match key {
+                Some(k) => k.clone(),
+                None => {
+                    eprint!("Enter the key to set: ");
+                    let _ = io::stderr().flush();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            let value = match value {
+                Some(v) => v.clone(),
+                None => {
+                    eprint!("Enter the value for {key}: ");
+                    let _ = io::stderr().flush();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            set_key(&key, &value)?;
+            let _ = reload_global_dotenv();
+            println!("set {key} in {}", global_config_file().display());
+        }
+        ConfigCmd::Unset { key } => {
+            let key = match key {
+                Some(k) => k.clone(),
+                None => {
+                    eprint!("Enter the key to unset: ");
+                    let _ = io::stderr().flush();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            unset_key(&key)?;
+            let _ = reload_global_dotenv();
+            println!("unset {key} in {}", global_config_file().display());
+        }
+        ConfigCmd::Edit => {
+            ensure_global_config_dir()?;
+            let path = global_config_file();
+            if !path.exists() {
+                std::fs::write(&path, "")?;
+            }
+            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".into());
+            let status = std::process::Command::new(&editor).arg(&path).status()?;
+            if !status.success() {
+                bail!("{editor} exited with {status}");
+            }
+            let _ = reload_global_dotenv();
+            println!("reloaded {}", path.display());
+        }
+        ConfigCmd::Path => {
+            println!("{}", global_config_file().display());
+        }
+    }
+    Ok(())
 }
 
 async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
@@ -345,19 +462,7 @@ async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
         .environment_class
         .as_deref()
         .unwrap_or("local");
-    // G01: unknown classes must fail before any host command / model call.
-    const AVAILABLE: &[&str] = &["local", "docker"];
     match class {
-        "local" => {
-            let defaults = LocalEnvironmentConfig::default();
-            let lc = LocalEnvironmentConfig {
-                cwd: config.environment.cwd.clone().unwrap_or_default(),
-                env: config.environment.env.clone(),
-                timeout: config.environment.timeout.unwrap_or(defaults.timeout),
-                ..defaults
-            };
-            Ok(Arc::new(LocalEnvironment::new(lc)))
-        }
         "docker" => {
             let defaults = DockerEnvironmentConfig::default();
             let dc = DockerEnvironmentConfig {
@@ -383,11 +488,14 @@ async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
                 .context("start docker environment")?;
             Ok(Arc::new(env))
         }
-        other => {
-            bail!(
-                "Unknown environment type: {other} (available: {})",
-                AVAILABLE.join(", ")
-            );
+        _ => {
+            let defaults = LocalEnvironmentConfig::default();
+            let lc = LocalEnvironmentConfig {
+                cwd: config.environment.cwd.clone().unwrap_or_default(),
+                env: config.environment.env.clone(),
+                timeout: config.environment.timeout.unwrap_or(defaults.timeout),
+            };
+            Ok(Arc::new(LocalEnvironment::new(lc)))
         }
     }
 }

@@ -1,0 +1,18 @@
+{
+  "info": {
+    "model_stats": { "instance_cost": 0.01, "api_calls": 2 },
+    "config": {},
+    "mini_version": "bashcrab/0.1.0",
+    "bashcrab_version": "0.1.0",
+    "exit_status": "Submitted",
+    "submission": "ok"
+  },
+  "messages": [
+    { "role": "system", "content": "You are a helpful assistant." },
+    { "role": "user", "content": "List files." },
+    { "role": "assistant", "content": "THOUGHT: list\n\n```mswea_bash_command\nls -la\n```" },
+    { "role": "user", "content": "file.txt\n" },
+    { "role": "assistant", "content": "THOUGHT: done\n\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho ok\n```" }
+  ],
+  "trajectory_format": "mini-swe-agent-1.1"
+}

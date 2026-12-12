@@ -5,7 +5,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 
 /// Border / accent color for a risk assessment.
-#[allow(dead_code)] // used by future Cockpit view and card theming helpers
+#[allow(dead_code)] // card theming helpers
 pub fn risk_style(risk: &RiskAssessment) -> Style {
     if risk.requires_typed_confirm {
         Style::default().fg(Color::Rgb(239, 68, 68))

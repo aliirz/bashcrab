@@ -2,18 +2,27 @@
 
 mod hooks;
 mod interactive;
+mod interrupt;
 mod risk;
+pub mod slash;
 
-pub use hooks::{AgentEvent, ConfirmDecision, LimitDecision, PlainUi, UiHandle, UiSink};
+pub use hooks::{
+    AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
+};
 pub use interactive::{InteractiveAgent, InteractiveMode};
+pub use interrupt::{ctrl_c_count, install_ctrl_c_handler, take_ctrl_c_delta};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
+pub use slash::{
+    help_text, human_command_content, interrupted_by_user, rejection_message, LAST_RUN_TRAJ_NAME,
+    SWITCH_HUMAN_MESSAGE, TEMPORARY_INTERRUPTION,
+};
 
 use crate::config::AgentSection;
 use crate::env::Environment;
 use crate::error::{AgentFlowError, Result};
-use crate::model::{Message, Model};
-use crate::template::strict_env;
+use crate::model::{Action, Message, MessageExtra, Model};
 use crate::trajectory::Trajectory;
+use crate::template::strict_env;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -33,11 +42,10 @@ pub struct AgentConfig {
     pub wall_time_limit_seconds: u64,
     pub max_consecutive_format_errors: u32,
     pub output_path: Option<PathBuf>,
-    /// Interactive mode string (`confirm` / `yolo` / `step` / `human`) — G36.
-    pub mode: String,
-    /// Regex patterns; matching actions skip confirmation (G36).
+    /// Interaction mode (confirm / step / yolo / human).
+    pub mode: InteractiveMode,
+    /// Regex patterns; matching commands skip confirmation in confirm mode.
     pub whitelist_actions: Vec<String>,
-    /// Prompt before accepting completion sentinel (G36).
     pub confirm_exit: bool,
 }
 
@@ -51,7 +59,7 @@ impl From<&AgentSection> for AgentConfig {
             wall_time_limit_seconds: s.wall_time_limit_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
             output_path: s.output_path.clone(),
-            mode: s.mode.clone(),
+            mode: InteractiveMode::parse(&s.mode),
             whitelist_actions: s.whitelist_actions.clone(),
             confirm_exit: s.confirm_exit,
         }
@@ -70,6 +78,7 @@ pub struct DefaultAgent {
     start: Instant,
     extra_template_vars: Map<String, Value>,
     ui: Box<dyn UiSink>,
+    ctrl_c_seen: u32,
 }
 
 impl DefaultAgent {
@@ -90,6 +99,7 @@ impl DefaultAgent {
             start: Instant::now(),
             extra_template_vars: Map::new(),
             ui,
+            ctrl_c_seen: 0,
         }
     }
 
@@ -97,8 +107,7 @@ impl DefaultAgent {
         self.start.elapsed().as_secs()
     }
 
-    /// Template context for agent / model observation templates (G36).
-    pub fn get_template_vars(&self) -> HashMap<String, Value> {
+    fn get_template_vars(&self) -> HashMap<String, Value> {
         let mut map: HashMap<String, Value> = HashMap::new();
         if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
             for (k, v) in obj {
@@ -129,37 +138,11 @@ impl DefaultAgent {
         Ok(tmpl.render(ctx)?)
     }
 
-    /// Extra template variables for this run (G36).
-    pub fn set_extra_template_vars(&mut self, vars: Map<String, Value>) {
-        self.extra_template_vars = vars;
-    }
-
-    /// Run with additional template variables merged into the agent context (G36).
-    ///
-    /// Mirrors mini `DefaultAgent.run(task, **kwargs)`.
-    pub async fn run_with_vars(
-        &mut self,
-        task: &str,
-        extra: Map<String, Value>,
-    ) -> Result<HashMap<String, String>> {
-        self.extra_template_vars.extend(extra);
-        self.run(task).await
-    }
-
-    fn action_whitelisted(&self, command: &str) -> bool {
-        self.config.whitelist_actions.iter().any(|pat| {
-            Regex::new(pat)
-                .ok()
-                .map(|re| re.is_match(command))
-                .unwrap_or(false)
-        })
-    }
-
     fn add_messages(&mut self, msgs: Vec<Message>) {
         for m in &msgs {
             self.ui.on_event(AgentEvent::MessageAdded {
                 role: m.role.clone(),
-                content: m.content_str().into_owned(),
+                content: m.content_str().to_string(),
             });
         }
         self.messages.extend(msgs);
@@ -167,27 +150,15 @@ impl DefaultAgent {
 
     /// Run until an exit message appears. Returns exit_status / submission extras.
     pub async fn run(&mut self, task: &str) -> Result<HashMap<String, String>> {
+        install_ctrl_c_handler();
+        self.ctrl_c_seen = ctrl_c_count();
         self.extra_template_vars
             .insert("task".into(), Value::String(task.into()));
         self.messages.clear();
         self.start = Instant::now();
 
-        let system = match self.render_template(&self.config.system_template) {
-            Ok(s) => s,
-            Err(e) => {
-                self.handle_uncaught(&e, "TemplateError");
-                let _ = self.save_trajectory();
-                return Err(e);
-            }
-        };
-        let instance = match self.render_template(&self.config.instance_template) {
-            Ok(s) => s,
-            Err(e) => {
-                self.handle_uncaught(&e, "TemplateError");
-                let _ = self.save_trajectory();
-                return Err(e);
-            }
-        };
+        let system = self.render_template(&self.config.system_template)?;
+        let instance = self.render_template(&self.config.instance_template)?;
         self.add_messages(vec![
             self.model.format_message("system", &system),
             self.model.format_message("user", &instance),
@@ -226,15 +197,12 @@ impl DefaultAgent {
                         self.add_messages(messages);
                     }
                 }
-                Err(AgentFlowError::Fatal { messages }) => {
-                    self.add_messages(messages);
-                }
                 Err(e) => {
                     self.add_messages(e.into_messages());
                 }
             }
 
-            let _ = self.save_trajectory();
+            self.save_trajectory()?;
 
             if self
                 .messages
@@ -264,44 +232,72 @@ impl DefaultAgent {
             cost: self.cost,
         });
 
-        // Fatal model/infra aborts surface as Err (CLI maps to non-zero). Soft terminals
-        // like LimitsExceeded / RepeatedFormatError return Ok with exit_status set; CLI
-        // still exits non-zero for any non-Submitted status.
-        let status = result.get("exit_status").map(String::as_str).unwrap_or("");
-        if matches!(
-            status,
-            "AuthenticationError"
-                | "ModelError"
-                | "NotFound"
-                | "ContextWindowExceeded"
-                | "ClientError"
-                | "KeyboardInterrupt"
-                | "TemplateError"
-                | "SaveError"
-                | "EnvironmentError"
-        ) {
-            return Err(crate::error::BashcrabError::Other(format!(
-                "agent aborted: {status}"
-            )));
-        }
-
         Ok(result)
     }
 
-    fn handle_uncaught(&mut self, e: &dyn std::error::Error, exit_status: &str) {
-        let msg = e.to_string();
-        let mut exit = Message::exit(msg.clone(), "", exit_status);
-        exit.extra.exception_str = Some(msg.clone());
-        exit.extra.traceback = Some(format!("{e:?}"));
-        self.add_messages(vec![exit]);
-    }
-
     async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
+        // First Ctrl-C → prompt for comment and continue (UserInterruption).
+        // Second Ctrl-C → quit and save trajectory (UserQuit).
+        if take_ctrl_c_delta(&mut self.ctrl_c_seen) > 0 {
+            if ctrl_c_count() >= 2 || self.ctrl_c_seen >= 2 {
+                let _ = self.save_trajectory();
+                return Err(AgentFlowError::submitted(Message::exit(
+                    "UserQuit", "", "UserQuit",
+                )));
+            }
+            let note = self.ui.prompt_interrupt_comment().await;
+            // UI already applies finalize_interrupt_note (empty/mode → Temporary…).
+            let note = if note.trim().is_empty() {
+                TEMPORARY_INTERRUPTION.to_string()
+            } else {
+                note
+            };
+            return Err(AgentFlowError::user_interruption(
+                interrupted_by_user(&note),
+                "UserInterruption",
+            ));
+        }
         let message = self.query().await?;
         self.execute_actions(message).await
     }
 
     async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
+        // Human mode: user types bash; model is skipped until mode switches.
+        if self.config.mode == InteractiveMode::Human || self.ui.mode() == InteractiveMode::Human {
+            match self.ui.prompt_human_command().await {
+                HumanCommandResult::Command(command) => {
+                    self.n_calls += 1;
+                    self.ui.on_event(AgentEvent::QueryStarted {
+                        step: self.n_calls,
+                        cost: self.cost,
+                    });
+                    // Exact mini interactive human-mode format (space after colon).
+                    let content = human_command_content(&command);
+                    let message = Message {
+                        role: "user".into(),
+                        content: Some(content),
+                        extra: MessageExtra {
+                            actions: Some(vec![Action { command }]),
+                            ..MessageExtra::default()
+                        },
+                        rest: HashMap::new(),
+                    };
+                    self.add_messages(vec![message.clone()]);
+                    return Ok(message);
+                }
+                HumanCommandResult::SwitchMode(mode) => {
+                    self.config.mode = mode;
+                    self.ui.set_mode(mode);
+                    // Fall through to model query after leaving human mode.
+                }
+                HumanCommandResult::Quit => {
+                    return Err(AgentFlowError::submitted(Message::exit(
+                        "UserQuit", "", "UserQuit",
+                    )));
+                }
+            }
+        }
+
         // Limits
         loop {
             let steps_hit =
@@ -352,6 +348,73 @@ impl DefaultAgent {
         Ok(message)
     }
 
+    /// Exact mini `_should_ask_confirmation`: confirm mode and not whitelisted.
+    fn should_ask_confirmation(&self, command: &str) -> bool {
+        let mode = self.ui.mode();
+        match mode {
+            InteractiveMode::Confirm => !self
+                .config
+                .whitelist_actions
+                .iter()
+                .any(|pat| whitelist_matches(pat, command)),
+            // bashcrab Ledger "STEP" always confirms (beyond mini's three modes).
+            InteractiveMode::Step => true,
+            // mini yolo/human: never confirm. Typed-`y` for destructive is a
+            // bashcrab UI extra applied separately in [`Self::needs_typed_y_gate`].
+            InteractiveMode::Yolo | InteractiveMode::Human => false,
+        }
+    }
+
+    /// bashcrab extra ON TOP of mini: typed-`y` for destructive commands.
+    fn needs_typed_y_gate(&self, command: &str) -> bool {
+        if self.ui.mode() == InteractiveMode::Human {
+            return false;
+        }
+        assess_risk(command).requires_typed_confirm
+    }
+
+    async fn apply_confirm_decision(
+        &mut self,
+        decision: ConfirmDecision,
+        original_command: &str,
+        command: &mut String,
+    ) -> std::result::Result<(), AgentFlowError> {
+        match decision {
+            ConfirmDecision::Run => Ok(()),
+            ConfirmDecision::RunAndYolo => {
+                self.config.mode = InteractiveMode::Yolo;
+                self.ui.set_mode(InteractiveMode::Yolo);
+                Ok(())
+            }
+            ConfirmDecision::Edit(edited) => {
+                self.add_messages(vec![Message::user(format!(
+                    "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{original_command}\n```\nExecuted:\n```\n{edited}\n```"
+                ))]);
+                *command = edited;
+                Ok(())
+            }
+            ConfirmDecision::SwitchToHuman => {
+                self.config.mode = InteractiveMode::Human;
+                self.ui.set_mode(InteractiveMode::Human);
+                Err(AgentFlowError::user_interruption(
+                    SWITCH_HUMAN_MESSAGE.to_string(),
+                    "UserRejection",
+                ))
+            }
+            ConfirmDecision::Reject(note) => Err(AgentFlowError::user_interruption(
+                rejection_message(&note),
+                "UserRejection",
+            )),
+            ConfirmDecision::Instruct(note) => Err(AgentFlowError::user_interruption(
+                format!("The user added a new task: {note}"),
+                "UserNewTask",
+            )),
+            ConfirmDecision::Quit => Err(AgentFlowError::submitted(Message::exit(
+                "UserQuit", "", "UserQuit",
+            ))),
+        }
+    }
+
     async fn execute_actions(
         &mut self,
         message: Message,
@@ -361,53 +424,83 @@ impl DefaultAgent {
             return Ok(());
         }
 
-        let thought = extract_thought(message.content_str().as_ref());
+        let thought = extract_thought(message.content_str());
+
+        // mini `_ask_confirmation_or_interrupt`: one prompt for the whole batch
+        // when any command needs confirm-mode confirmation.
+        let mini_confirm = actions
+            .iter()
+            .any(|a| self.should_ask_confirmation(&a.command));
+        if mini_confirm {
+            // Prefer a non-whitelisted command for the prompt; fall back to first.
+            let (prompt_cmd, risk) = actions
+                .iter()
+                .find(|a| self.should_ask_confirmation(&a.command))
+                .map(|a| {
+                    let mut r = assess_risk(&a.command);
+                    // If any sibling is destructive, surface typed-y on the batch prompt.
+                    if actions
+                        .iter()
+                        .any(|x| assess_risk(&x.command).requires_typed_confirm)
+                    {
+                        r.requires_typed_confirm = true;
+                        if r.summary.is_empty() {
+                            r.summary = "destructive command in batch".into();
+                        }
+                    }
+                    (a.command.clone(), r)
+                })
+                .unwrap_or_else(|| {
+                    let c = actions[0].command.clone();
+                    (c.clone(), assess_risk(&c))
+                });
+            let display = if actions.len() == 1 {
+                prompt_cmd
+            } else {
+                format!(
+                    "{} action(s): {}",
+                    actions.len(),
+                    actions
+                        .iter()
+                        .map(|a| a.command.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ; ")
+                )
+            };
+            let decision = self.ui.confirm_command(&thought, &display, &risk).await;
+            // Batch confirm never edits a single command string; ignore Edit body.
+            let mut scratch = display.clone();
+            self.apply_confirm_decision(decision, &display, &mut scratch)
+                .await?;
+        }
+
         let mut outputs = Vec::new();
 
         for action in &actions {
             let mut command = action.command.clone();
             let risk = assess_risk(&command);
 
-            // G36: whitelist regexes skip confirmation (mini InteractiveAgent).
-            let decision = if self.action_whitelisted(&command) {
-                ConfirmDecision::Run
-            } else {
+            // Typed-`y` gate ON TOP of mini (yolo + confirm already approved).
+            // Skip if we already went through the batch confirm above for confirm mode
+            // and that prompt included typed-y — still re-check per command when the
+            // batch prompt was non-destructive but this command is destructive, or
+            // when mode is yolo (mini never confirms; we still gate destructive).
+            let need_typed =
+                self.needs_typed_y_gate(&command) && (!mini_confirm || risk.requires_typed_confirm);
+            // If mini_confirm already ran with typed-y on the batch, PlainUi/Ledger
+            // already required `y`. Re-prompting every sibling is noisy; only gate
+            // when we did not already mini-confirm, or when this is a yolo path.
+            let decision = if need_typed && !mini_confirm {
                 self.ui.confirm_command(&thought, &command, &risk).await
+            } else if need_typed && mini_confirm && self.ui.mode() == InteractiveMode::Yolo {
+                // Switched to yolo mid-batch via /y on confirm — still gate destructive.
+                self.ui.confirm_command(&thought, &command, &risk).await
+            } else {
+                ConfirmDecision::Run
             };
 
-            match decision {
-                ConfirmDecision::Run => {}
-                ConfirmDecision::RunAndYolo => {
-                    self.ui.set_mode(InteractiveMode::Yolo);
-                }
-                ConfirmDecision::Edit(edited) => {
-                    // History the model sees is marked as user-edited.
-                    self.add_messages(vec![Message::user(format!(
-                        "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{}\n```\nExecuted:\n```\n{edited}\n```",
-                        action.command
-                    ))]);
-                    command = edited;
-                }
-                ConfirmDecision::Reject(note) => {
-                    return Err(AgentFlowError::user_interruption(
-                        format!(
-                            "Commands not executed. The user rejected your commands with the following message: {note}"
-                        ),
-                        "UserRejection",
-                    ));
-                }
-                ConfirmDecision::Instruct(note) => {
-                    return Err(AgentFlowError::user_interruption(
-                        format!("The user added a new task: {note}"),
-                        "UserNewTask",
-                    ));
-                }
-                ConfirmDecision::Quit => {
-                    return Err(AgentFlowError::submitted(Message::exit(
-                        "UserQuit", "", "UserQuit",
-                    )));
-                }
-            }
+            self.apply_confirm_decision(decision, &action.command, &mut command)
+                .await?;
 
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
@@ -415,7 +508,7 @@ impl DefaultAgent {
             });
 
             let started = Instant::now();
-            let result = self.env.execute(&command, None, None).await;
+            let result = self.env.execute(&command).await;
             let duration_ms = started.elapsed().as_millis() as u64;
 
             match result {
@@ -443,6 +536,14 @@ impl DefaultAgent {
                                 "UserNewTask",
                             ));
                         }
+                        ConfirmDecision::SwitchToHuman => {
+                            self.config.mode = InteractiveMode::Human;
+                            self.ui.set_mode(InteractiveMode::Human);
+                            return Err(AgentFlowError::user_interruption(
+                                "Switched to human mode.",
+                                "UserInterruption",
+                            ));
+                        }
                         ConfirmDecision::Quit
                         | ConfirmDecision::Run
                         | ConfirmDecision::RunAndYolo => {
@@ -457,8 +558,8 @@ impl DefaultAgent {
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(&actions, &outputs, &vars)
-            .map_err(|e| AgentFlowError::fatal("TemplateError", e.to_string(), format!("{e:?}")))?;
+            .format_observation_messages(&outputs, &vars)
+            .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         self.add_messages(obs);
         Ok(())
     }
@@ -489,6 +590,17 @@ impl DefaultAgent {
             self.model.serialize_info(),
             self.env.serialize_info(),
         )
+    }
+}
+
+/// Emulate Python `re.match(pat, command)` — match only at the start of the string.
+pub fn whitelist_matches(pat: &str, command: &str) -> bool {
+    let Ok(re) = Regex::new(pat) else {
+        return false;
+    };
+    match re.find(command) {
+        Some(m) => m.start() == 0,
+        None => false,
     }
 }
 
@@ -524,5 +636,35 @@ mod tests {
         let t = extract_thought(&long);
         assert!(t.chars().count() <= 100);
         assert!(t.ends_with("..."));
+    }
+
+    #[test]
+    fn whitelist_skips_confirm_for_matching_commands() {
+        // Build a minimal agent-shaped check via a stub config.
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Confirm,
+            // Mini-style patterns without explicit ^ — re.match is start-anchored.
+            whitelist_actions: vec![r"ls\b.*".into(), r"pwd$".into(), r"echo.*".into()],
+            confirm_exit: true,
+        };
+        let ask = |cmd: &str| {
+            !cfg.whitelist_actions
+                .iter()
+                .any(|pat| whitelist_matches(pat, cmd))
+        };
+        assert!(!ask("ls -la"));
+        assert!(!ask("pwd"));
+        assert!(!ask("echo hi"));
+        assert!(ask("rm -rf /"));
+        assert!(ask("prefix ls -la")); // not at start → still ask
+        assert!(whitelist_matches(r"echo.*", "echo hi"));
+        assert!(!whitelist_matches(r"echo.*", "xecho hi"));
     }
 }

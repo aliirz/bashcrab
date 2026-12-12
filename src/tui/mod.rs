@@ -1,7 +1,7 @@
 //! Ledger TUI — scrolling transcript + pinned confirm card.
 //!
-//! Cleanly separated from the agent core. The step-list + detail "Cockpit"
-//! view (`v`) is a planned seam; only Ledger is implemented now.
+//! Cleanly separated from the agent core. Ledger is the only view
+//! (mini v2 removed visual/`-v` UI).
 
 mod app;
 mod render;
@@ -11,7 +11,8 @@ pub use app::{LedgerUi, ViewMode};
 pub use render::draw_ledger;
 
 use crate::agent::{
-    AgentEvent, ConfirmDecision, InteractiveMode, LimitDecision, RiskAssessment, UiSink,
+    AgentEvent, ConfirmDecision, HumanCommandResult, InteractiveMode, LimitDecision,
+    RiskAssessment, UiSink,
 };
 use async_trait::async_trait;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -138,6 +139,37 @@ impl UiSink for LedgerUi {
 
     fn mode(&self) -> InteractiveMode {
         self.state.mode
+    }
+
+    async fn prompt_human_command(&mut self) -> HumanCommandResult {
+        self.state.begin_human_prompt();
+        match self.event_loop_until_decision().await {
+            ConfirmDecision::Quit => HumanCommandResult::Quit,
+            _ => match self.state.take_human_line() {
+                Some(line) if line == "__switch_yolo__" => {
+                    HumanCommandResult::SwitchMode(InteractiveMode::Yolo)
+                }
+                Some(line) if line == "__switch_confirm__" => {
+                    HumanCommandResult::SwitchMode(InteractiveMode::Confirm)
+                }
+                Some(cmd) => HumanCommandResult::Command(cmd),
+                None => HumanCommandResult::Quit,
+            },
+        }
+    }
+
+    async fn prompt_interrupt_comment(&mut self) -> String {
+        self.state.phase = app::Phase::InputNote {
+            kind: app::NoteKind::Instruct,
+        };
+        self.state.input_buf.clear();
+        self.state.status_flash = Some("Interrupted — type comment, Enter".into());
+        match self.event_loop_until_decision().await {
+            ConfirmDecision::Instruct(s)
+            | ConfirmDecision::Reject(s)
+            | ConfirmDecision::Edit(s) => s,
+            _ => String::new(),
+        }
     }
 }
 

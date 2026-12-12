@@ -123,6 +123,14 @@ impl AgentFlowError {
         }
     }
 
+    /// Global cost/call limit with the exact mini-compatible message string.
+    pub fn limits_exceeded_msg(message: impl Into<String>) -> Self {
+        let message = message.into();
+        Self::LimitsExceeded {
+            messages: vec![Message::exit(message, "", "LimitsExceeded")],
+        }
+    }
+
     pub fn time_exceeded() -> Self {
         Self::TimeExceeded {
             messages: vec![Message::exit("TimeExceeded", "", "TimeExceeded")],
