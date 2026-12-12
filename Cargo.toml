@@ -19,8 +19,15 @@ path = "src/main.rs"
 name = "bashcrab-extra"
 path = "src/bin/bashcrab_extra.rs"
 
+# mini-e short alias (docs D074)
+[[bin]]
+name = "bashcrab-e"
+path = "src/bin/bashcrab_extra.rs"
+
 [dependencies]
 anyhow = "1"
+arrow-array = { version = "53.4", default-features = false }
+arrow-schema = { version = "53.4", default-features = false }
 async-trait = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.28"
@@ -29,6 +36,7 @@ dirs = "5"
 dotenvy = "0.15"
 minijinja = { version = "2", features = ["json", "loader"] }
 nix = { version = "0.29", features = ["process", "signal"] }
+parquet = { version = "53.4", default-features = false, features = ["arrow", "snap", "zstd"] }
 ratatui = "0.29"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

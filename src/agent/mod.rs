@@ -107,6 +107,11 @@ impl DefaultAgent {
         self.start.elapsed().as_secs()
     }
 
+    /// Merge extra Jinja template variables (e.g. ProgramBench `instance`).
+    pub fn set_extra_template_vars(&mut self, vars: Map<String, Value>) {
+        self.extra_template_vars.extend(vars);
+    }
+
     fn get_template_vars(&self) -> HashMap<String, Value> {
         let mut map: HashMap<String, Value> = HashMap::new();
         if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
@@ -508,7 +513,16 @@ impl DefaultAgent {
             });
 
             let started = Instant::now();
-            let result = self.env.execute(&command).await;
+            let result = self
+                .env
+                .execute(
+                    &crate::model::Action {
+                        command: command.clone(),
+                    },
+                    None,
+                    None,
+                )
+                .await;
             let duration_ms = started.elapsed().as_millis() as u64;
 
             match result {

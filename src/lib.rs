@@ -1,7 +1,7 @@
-//! bashcrab — a minimal bash-only coding agent harness.
+//! bashcrab — 100% Rust port of [mini-swe-agent](https://mini-swe-agent.com/) v2.4.6.
 //!
-//! Faithful Rust reimplementation of the [mini-swe-agent](https://mini-swe-agent.com/)
-//! design: one tool (bash), linear message history, independent subprocesses per step.
+//! UI exception: Ledger TUI / risk line / typed-`y` gate. Interactive behaviour still
+//! matches mini (modes, slash commands, messages, Ctrl+C). See `PORT_MAP.md`.
 
 pub mod agent;
 pub mod batch;
@@ -11,6 +11,8 @@ pub mod error;
 pub mod global_config;
 pub mod inspector;
 pub mod model;
+pub mod programbench;
+pub mod swebench;
 pub mod trajectory;
 pub mod tui;
 

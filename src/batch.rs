@@ -1,31 +1,19 @@
-//! Batch / SWE-bench extension point.
+//! Batch evaluation entry points (SWE-bench, future ProgramBench).
 //!
-//! Bashcrab's core loop is intentionally single-task. Batch evaluation
-//! (SWE-bench, ProgramBench, custom suites) should sit *outside* the agent:
+//! The agent core stays single-task. Batch orchestration lives in
+//! [`crate::swebench`] and the `bashcrab-extra` binary:
 //!
-//! 1. Load instances (HF dataset, JSONL, …).
-//! 2. For each instance, build an [`crate::env::Environment`] (usually Docker
-//!    with the instance image) and an [`crate::agent::DefaultAgent`] with
-//!    [`crate::agent::PlainUi::yolo`].
-//! 3. Call `agent.run(&instance.problem_statement)`.
-//! 4. Collect `submission` from the exit extras into a `preds.json`-style map.
+//! 1. Load instances (JSON/JSONL or cached alias export).
+//! 2. Filter / slice / shuffle.
+//! 3. For each instance, build an environment + yolo agent.
+//! 4. Write mini-format `preds.json` and per-instance `.traj.json`.
 //!
-//! Mini-swe-agent implements this in `mini-extra swebench`. A future
-//! `bashcrab bench` subcommand can follow the same pattern without changing
-//! the agent core.
-//!
-//! ```ignore
-//! // Sketch — not wired to a CLI yet:
-//! for instance in instances {
-//!     let env = DockerEnvironment::new(DockerEnvironmentConfig {
-//!         image: instance.image.clone(),
-//!         ..Default::default()
-//!     }).await?;
-//!     let mut agent = DefaultAgent::new(model.clone(), Arc::new(env), cfg.clone(), Box::new(PlainUi::yolo()));
-//!     let result = agent.run(&instance.problem_statement).await?;
-//!     preds.insert(instance.instance_id, result.get("submission").cloned().unwrap_or_default());
-//! }
-//! ```
+//! See `bashcrab-extra swebench --help`.
+
+pub use crate::swebench::{
+    filter_instances, get_swebench_docker_image_name, load_instances, run_swebench_batch,
+    run_swebench_single, SwebenchBatchArgs, SwebenchInstance, SwebenchSingleArgs, DATASET_MAPPING,
+};
 
 /// Marker trait for future batch runners.
 pub trait BatchRunner: Send {

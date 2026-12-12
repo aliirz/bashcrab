@@ -1,33 +1,39 @@
-//! `bashcrab-extra` — utilities mirroring mini-extra (config, inspect, programbench).
+//! `bashcrab-extra` — mini-extra analogue.
+//!
+//! Subcommands: config, inspect (i/inspector), swebench, swebench-single, programbench.
+//! Also installable as `bashcrab-e` (docs D074).
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use bashcrab::global_config::{
     ensure_global_config_dir, global_config_file, load_global_dotenv, reload_global_dotenv,
     set_key, setup_interactive, unset_key,
 };
 use bashcrab::inspector::run_inspector;
+use bashcrab::programbench::{run_programbench, ProgramBenchArgs};
+use bashcrab::swebench::{
+    run_swebench_batch, run_swebench_single, SwebenchBatchArgs, SwebenchSingleArgs,
+};
 use clap::{Parser, Subcommand};
-use serde::Deserialize;
-use serde_json::Value;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::Command;
+use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
 #[command(
     name = "bashcrab-extra",
-    about = "Extra utilities for bashcrab (config, inspector, benchmarks)",
+    about = "Extra utilities for bashcrab (config, inspector, SWE-bench, ProgramBench)",
     version,
     subcommand_required = false
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Option<ExtraCommand>,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand, Debug)]
-enum ExtraCommand {
-    /// Manage the global config file (~/.config/bashcrab/.env)
+enum Commands {
+    /// Manage the global config file
     Config {
         #[command(subcommand)]
         action: ConfigAction,
@@ -35,76 +41,113 @@ enum ExtraCommand {
     /// Browse trajectory files (aliases: i, inspector)
     #[command(visible_alias = "i", visible_alias = "inspector")]
     Inspect {
-        /// Directory to search or a specific `.traj.json` file
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// Show reasoning content when present
         #[arg(long = "reasoning", default_value_t = true)]
         reasoning: bool,
         #[arg(long = "no-reasoning", overrides_with = "reasoning")]
         no_reasoning: bool,
     },
-    /// ProgramBench batch runner (simplified stub: load JSONL + print plan)
-    Programbench {
-        /// JSONL file of instances (`instance_id` + `problem_statement` required)
-        #[arg(short = 'i', long = "instances")]
-        instances: PathBuf,
-        /// Output directory for per-instance trajectories
-        #[arg(short = 'o', long = "output", default_value = "pb_out")]
+    /// Evaluate on SWE-bench (batch mode)
+    Swebench {
+        #[arg(long = "subset", default_value = "lite")]
+        subset: String,
+        #[arg(long = "split", default_value = "dev")]
+        split: String,
+        #[arg(long = "slice", default_value = "")]
+        slice_spec: String,
+        #[arg(long = "filter", default_value = "")]
+        filter_spec: String,
+        #[arg(long = "shuffle", default_value_t = false)]
+        shuffle: bool,
+        #[arg(short = 'o', long = "output", default_value = ".")]
         output: PathBuf,
-        /// Actually invoke bashcrab per instance (requires API key); default is dry-run
-        #[arg(long)]
-        execute: bool,
+        #[arg(short = 'w', long = "workers", default_value_t = 1)]
+        workers: usize,
         #[arg(short = 'm', long = "model")]
         model: Option<String>,
-        /// Max instances to process (0 = all)
-        #[arg(long, default_value_t = 0)]
-        limit: usize,
+        #[arg(long = "model-class")]
+        model_class: Option<String>,
+        #[arg(long = "base-url")]
+        base_url: Option<String>,
+        #[arg(long = "redo-existing", default_value_t = false)]
+        redo_existing: bool,
+        #[arg(short = 'c', long = "config")]
+        config: Vec<PathBuf>,
+        #[arg(long = "environment-class")]
+        environment_class: Option<String>,
+    },
+    /// Evaluate on a single SWE-bench instance
+    #[command(name = "swebench-single")]
+    SwebenchSingle {
+        #[arg(long = "subset", default_value = "lite")]
+        subset: String,
+        #[arg(long = "split", default_value = "dev")]
+        split: String,
+        #[arg(short = 'i', long = "instance")]
+        instance: String,
+        #[arg(short = 'm', long = "model")]
+        model: Option<String>,
+        #[arg(long = "model-class")]
+        model_class: Option<String>,
+        #[arg(long = "agent-class")]
+        agent_class: Option<String>,
+        #[arg(long = "base-url")]
+        base_url: Option<String>,
+        #[arg(short = 'y', long = "yolo", default_value_t = false)]
+        yolo: bool,
+        #[arg(short = 'l', long = "cost-limit")]
+        cost_limit: Option<f64>,
+        #[arg(short = 'c', long = "config")]
+        config: Vec<PathBuf>,
+        #[arg(long = "environment-class")]
+        environment_class: Option<String>,
+        #[arg(long = "exit-immediately", default_value_t = false)]
+        exit_immediately: bool,
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+    },
+    /// Evaluate on ProgramBench (batch mode)
+    Programbench {
+        #[arg(long = "instances")]
+        instances: Option<PathBuf>,
+        #[arg(long = "slice", default_value = "")]
+        slice_spec: String,
+        #[arg(long = "filter", default_value = "")]
+        filter_spec: String,
+        #[arg(long = "shuffle", default_value_t = false)]
+        shuffle: bool,
+        #[arg(short = 'o', long = "output", default_value = "")]
+        output: PathBuf,
+        #[arg(short = 'w', long = "workers", default_value_t = 1)]
+        workers: usize,
+        #[arg(short = 'm', long = "model")]
+        model: Option<String>,
+        #[arg(long = "model-class")]
+        model_class: Option<String>,
+        #[arg(long = "base-url")]
+        base_url: Option<String>,
+        #[arg(long = "redo-existing", default_value_t = false)]
+        redo_existing: bool,
+        #[arg(short = 'c', long = "config")]
+        config: Vec<PathBuf>,
+        #[arg(long = "environment-class")]
+        environment_class: Option<String>,
     },
 }
 
 #[derive(Subcommand, Debug)]
 enum ConfigAction {
-    /// Interactive first-run setup
     Setup,
-    /// Set KEY VALUE in the global `.env`
     Set {
         key: Option<String>,
         value: Option<String>,
     },
-    /// Unset KEY from the global `.env`
-    Unset { key: Option<String> },
-    /// Open the global `.env` in `$EDITOR`
+    Unset {
+        key: Option<String>,
+    },
     Edit,
-    /// Print the global config path
     Path,
-}
-
-fn main() -> Result<()> {
-    let _ = load_global_dotenv();
-    let cli = Cli::parse();
-    match cli.command {
-        None => {
-            print_help();
-            Ok(())
-        }
-        Some(ExtraCommand::Config { action }) => run_config(action),
-        Some(ExtraCommand::Inspect {
-            path,
-            reasoning,
-            no_reasoning,
-        }) => {
-            let show = reasoning && !no_reasoning;
-            run_inspector(&path, show).map_err(Into::into)
-        }
-        Some(ExtraCommand::Programbench {
-            instances,
-            output,
-            execute,
-            model,
-            limit,
-        }) => run_programbench(instances, output, execute, model, limit),
-    }
 }
 
 fn print_help() {
@@ -112,8 +155,151 @@ fn print_help() {
     eprintln!("Available sub-commands:\n");
     eprintln!("  config                  Manage the global config file");
     eprintln!("  inspect / i / inspector Browse trajectories");
-    eprintln!("  programbench            Batch ProgramBench (JSONL stub)");
+    eprintln!("  swebench                SWE-bench batch");
+    eprintln!("  swebench-single         SWE-bench single instance");
+    eprintln!("  programbench            ProgramBench batch");
     eprintln!("\nRun `bashcrab-extra <cmd> --help` for details.");
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let _ = load_global_dotenv();
+
+    let cli = Cli::parse();
+    match cli.command {
+        None => {
+            print_help();
+            Ok(())
+        }
+        Some(Commands::Config { action }) => run_config(action),
+        Some(Commands::Inspect {
+            path,
+            reasoning,
+            no_reasoning,
+        }) => {
+            let show = reasoning && !no_reasoning;
+            run_inspector(&path, show).map_err(Into::into)
+        }
+        Some(Commands::Swebench {
+            subset,
+            split,
+            slice_spec,
+            filter_spec,
+            shuffle,
+            output,
+            workers,
+            model,
+            model_class,
+            base_url,
+            redo_existing,
+            config,
+            environment_class,
+        }) => {
+            if workers == 0 {
+                bail!("--workers must be >= 1");
+            }
+            let args = SwebenchBatchArgs {
+                subset,
+                split,
+                slice_spec,
+                filter_spec,
+                shuffle,
+                output,
+                workers,
+                model,
+                model_class,
+                base_url,
+                redo_existing,
+                config_paths: config,
+                environment_class,
+            };
+            run_swebench_batch(args)
+                .await
+                .context("swebench batch failed")?;
+            Ok(())
+        }
+        Some(Commands::SwebenchSingle {
+            subset,
+            split,
+            instance,
+            model,
+            model_class,
+            agent_class,
+            base_url,
+            yolo,
+            cost_limit,
+            config,
+            environment_class,
+            exit_immediately,
+            output,
+        }) => {
+            let args = SwebenchSingleArgs {
+                subset,
+                split,
+                instance,
+                model,
+                model_class,
+                agent_class,
+                base_url,
+                yolo,
+                cost_limit,
+                config_paths: config,
+                environment_class,
+                exit_immediately,
+                output,
+            };
+            let result = run_swebench_single(args)
+                .await
+                .context("swebench-single failed")?;
+            println!(
+                "exit_status={}",
+                result.get("exit_status").map(|s| s.as_str()).unwrap_or("")
+            );
+            Ok(())
+        }
+        Some(Commands::Programbench {
+            instances,
+            slice_spec,
+            filter_spec,
+            shuffle,
+            output,
+            workers,
+            model,
+            model_class,
+            base_url,
+            redo_existing,
+            config,
+            environment_class,
+        }) => {
+            if workers == 0 {
+                bail!("--workers must be >= 1");
+            }
+            let args = ProgramBenchArgs {
+                instances,
+                slice_spec,
+                filter_spec,
+                shuffle,
+                output,
+                workers,
+                model,
+                model_class,
+                base_url,
+                redo_existing,
+                config_paths: config,
+                environment_class,
+            };
+            run_programbench(args)
+                .await
+                .context("programbench batch failed")?;
+            Ok(())
+        }
+    }
 }
 
 fn run_config(action: ConfigAction) -> Result<()> {
@@ -160,7 +346,7 @@ fn run_config(action: ConfigAction) -> Result<()> {
                 .status()
                 .with_context(|| format!("failed to spawn EDITOR={editor}"))?;
             if !status.success() {
-                anyhow::bail!("{editor} exited with {status}");
+                bail!("{editor} exited with {status}");
             }
             let _ = reload_global_dotenv();
             println!("reloaded {}", path.display());
@@ -179,81 +365,4 @@ fn prompt(msg: &str) -> Result<String> {
     let mut line = String::new();
     std::io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_string())
-}
-
-#[derive(Debug, Deserialize)]
-struct PbInstance {
-    instance_id: String,
-    #[serde(default)]
-    problem_statement: Option<String>,
-    #[serde(default)]
-    statement: Option<String>,
-    #[serde(flatten)]
-    _rest: Value,
-}
-
-fn run_programbench(
-    instances_path: PathBuf,
-    output: PathBuf,
-    execute: bool,
-    model: Option<String>,
-    limit: usize,
-) -> Result<()> {
-    let text = std::fs::read_to_string(&instances_path)
-        .with_context(|| format!("read {}", instances_path.display()))?;
-    let mut instances = Vec::new();
-    for (i, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let inst: PbInstance =
-            serde_json::from_str(line).with_context(|| format!("parse JSONL line {}", i + 1))?;
-        instances.push(inst);
-    }
-    if limit > 0 && instances.len() > limit {
-        instances.truncate(limit);
-    }
-    std::fs::create_dir_all(&output)?;
-    println!(
-        "programbench: {} instance(s) from {} → {}",
-        instances.len(),
-        instances_path.display(),
-        output.display()
-    );
-    for inst in &instances {
-        let task = inst
-            .problem_statement
-            .clone()
-            .or_else(|| inst.statement.clone())
-            .unwrap_or_default();
-        let traj = output.join(format!("{}.traj.json", inst.instance_id));
-        println!(
-            "  - {} (task chars={}, traj={})",
-            inst.instance_id,
-            task.chars().count(),
-            traj.display()
-        );
-        if !execute {
-            continue;
-        }
-        if task.is_empty() {
-            eprintln!("    skip: empty problem statement");
-            continue;
-        }
-        let mut cmd = Command::new("bashcrab");
-        cmd.arg("run").arg("-t").arg(&task).arg("-o").arg(&traj);
-        if let Some(m) = &model {
-            cmd.arg("-m").arg(m);
-        }
-        cmd.arg("-y");
-        let status = cmd.status().context("spawn bashcrab")?;
-        if !status.success() {
-            eprintln!("    bashcrab failed: {status}");
-        }
-    }
-    if !execute {
-        println!("dry-run only (pass --execute to invoke bashcrab per instance)");
-    }
-    Ok(())
 }

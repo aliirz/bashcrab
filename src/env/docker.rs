@@ -7,7 +7,6 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,8 +98,14 @@ impl DockerEnvironment {
         &self.config
     }
 
+    /// Running container id (for `docker cp` / ProgramBench submission export).
+    pub async fn container_id(&self) -> Option<String> {
+        self.container_id.lock().await.clone()
+    }
+
     async fn start_container(&self) -> Result<()> {
-        let name = format!("bashcrab-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        // mini: minisweagent-<8hex> (docs D348) — keep exact prefix for tooling parity.
+        let name = format!("minisweagent-{}", &Uuid::new_v4().simple().to_string()[..8]);
         let mut cmd = Command::new(&self.config.executable);
         cmd.arg("run")
             .arg("-d")
@@ -143,20 +148,21 @@ impl DockerEnvironment {
 impl Environment for DockerEnvironment {
     async fn execute(
         &self,
-        command: &str,
-        cwd: Option<&Path>,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
         timeout: Option<u64>,
     ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
         let id = self.container_id.lock().await.clone().ok_or_else(|| {
             AgentFlowError::user_interruption("Container not started", "EnvironmentError")
         })?;
-        let workdir = cwd
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.config.cwd.clone());
-        let timeout_secs = timeout.unwrap_or(self.config.timeout);
 
         let mut cmd = Command::new(&self.config.executable);
-        cmd.arg("exec").arg("-w").arg(&workdir);
+        let workdir = cwd
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.cwd.as_str());
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        cmd.arg("exec").arg("-w").arg(workdir);
 
         for key in &self.config.forward_env {
             if let Ok(val) = std::env::var(key) {
@@ -171,11 +177,9 @@ impl Environment for DockerEnvironment {
         for part in &self.config.interpreter {
             cmd.arg(part);
         }
-        // G09: merge stderr into stdout for interleaved order.
-        let wrapped = format!("{{ {command}\n}} 2>&1");
-        cmd.arg(wrapped)
+        cmd.arg(command)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
 
         debug!(%command, %id, "docker exec");
@@ -236,9 +240,11 @@ impl Environment for DockerEnvironment {
     }
 
     fn serialize_info(&self) -> Value {
+        let container_id = self.container_id.try_lock().ok().and_then(|g| g.clone());
         json!({
             "environment": self.config,
             "environment_type": "bashcrab::env::DockerEnvironment",
+            "container_id": container_id,
         })
     }
 
