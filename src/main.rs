@@ -3,9 +3,7 @@
 use anyhow::{bail, Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
 use bashcrab::config::AppConfig;
-use bashcrab::env::{
-    DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
-};
+use bashcrab::env::get_environment;
 use bashcrab::model::{OpenRouterConfig, OpenRouterModel};
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
@@ -268,45 +266,7 @@ fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
 }
 
 async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
-    let class = config
-        .environment
-        .environment_class
-        .as_deref()
-        .unwrap_or("local");
-    match class {
-        "docker" => {
-            let defaults = DockerEnvironmentConfig::default();
-            let dc = DockerEnvironmentConfig {
-                image: config.environment.image.clone().unwrap_or(defaults.image),
-                cwd: config.environment.cwd.clone().unwrap_or(defaults.cwd),
-                env: config.environment.env.clone(),
-                forward_env: config.environment.forward_env.clone(),
-                timeout: config.environment.timeout.unwrap_or(defaults.timeout),
-                executable: config
-                    .environment
-                    .executable
-                    .clone()
-                    .unwrap_or(defaults.executable),
-                run_args: config
-                    .environment
-                    .run_args
-                    .clone()
-                    .unwrap_or(defaults.run_args),
-                ..defaults
-            };
-            let env = DockerEnvironment::new(dc)
-                .await
-                .context("start docker environment")?;
-            Ok(Arc::new(env))
-        }
-        _ => {
-            let defaults = LocalEnvironmentConfig::default();
-            let lc = LocalEnvironmentConfig {
-                cwd: config.environment.cwd.clone().unwrap_or_default(),
-                env: config.environment.env.clone(),
-                timeout: config.environment.timeout.unwrap_or(defaults.timeout),
-            };
-            Ok(Arc::new(LocalEnvironment::new(lc)))
-        }
-    }
+    get_environment(&config.environment)
+        .await
+        .context("start environment")
 }

@@ -12,6 +12,9 @@ pub struct Trajectory {
     pub info: TrajectoryInfo,
     pub messages: Vec<Message>,
     pub trajectory_format: String,
+    /// Present on SWE-bench per-instance trajectories (mini compatibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +83,7 @@ impl Trajectory {
             },
             messages,
             trajectory_format: TRAJECTORY_FORMAT.to_string(),
+            instance_id: None,
         }
     }
 

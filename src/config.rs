@@ -127,6 +127,9 @@ pub struct EnvironmentSection {
 pub struct RunSection {
     #[serde(default)]
     pub task: Option<String>,
+    /// Optional Jinja startup command rendered with the SWE-bench instance dict.
+    #[serde(default)]
+    pub env_startup_command: Option<String>,
 }
 
 impl AppConfig {
@@ -229,6 +232,9 @@ impl AppConfig {
         }
         if let Some(t) = other.run.task {
             self.run.task = Some(t);
+        }
+        if let Some(c) = other.run.env_startup_command {
+            self.run.env_startup_command = Some(c);
         }
     }
 

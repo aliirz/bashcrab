@@ -1,0 +1,176 @@
+//! CI proof: tiny SWE-bench fixture + wiremock model + local environment.
+
+mod common;
+
+use bashcrab::swebench::{
+    filter_instances, get_swebench_docker_image_name, load_instances_file, run_swebench_batch,
+    SwebenchBatchArgs, SwebenchInstance,
+};
+use common::*;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use tempfile::tempdir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+struct ScriptedModel {
+    calls: AtomicUsize,
+    responses: Vec<String>,
+}
+
+impl Respond for ScriptedModel {
+    fn respond(&self, _req: &Request) -> ResponseTemplate {
+        let i = self.calls.fetch_add(1, Ordering::SeqCst);
+        let content = self
+            .responses
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| submit_fence("fallback"));
+        assistant_response(&content, 0.001)
+    }
+}
+
+#[tokio::test]
+async fn swebench_batch_writes_preds_and_traj() {
+    let server = MockServer::start().await;
+
+    // Two instances × ~2 model calls each (action + submit). Script enough replies.
+    let responder = ScriptedModel {
+        calls: AtomicUsize::new(0),
+        responses: vec![
+            // instance 1
+            fence("echo ok > solved.txt"),
+            submit_fence("demo-1-done"),
+            // instance 2
+            fence("echo hi > greeting.txt"),
+            submit_fence("demo-2-done"),
+        ],
+    };
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(responder)
+        .mount(&server)
+        .await;
+
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/swebench_tiny.json");
+    let out = tempdir().unwrap();
+
+    let args = SwebenchBatchArgs {
+        subset: fixture.to_string_lossy().into(),
+        split: "test".into(),
+        slice_spec: String::new(),
+        filter_spec: String::new(),
+        shuffle: false,
+        output: out.path().to_path_buf(),
+        workers: 2,
+        model: Some("test/mock".into()),
+        base_url: Some(server.uri()),
+        redo_existing: false,
+        config_paths: Vec::new(),
+        environment_class: Some("local".into()),
+    };
+
+    run_swebench_batch(args).await.expect("batch");
+
+    let preds: HashMap<String, Value> = serde_json::from_str(
+        &std::fs::read_to_string(out.path().join("preds.json")).expect("preds.json"),
+    )
+    .unwrap();
+    assert_eq!(preds.len(), 2);
+    for id in ["bashcrab__demo-1", "bashcrab__demo-2"] {
+        let entry = preds.get(id).unwrap_or_else(|| panic!("missing {id}"));
+        assert_eq!(entry["instance_id"], id);
+        assert_eq!(entry["model_name_or_path"], "test/mock");
+        assert!(
+            entry["model_patch"].as_str().unwrap().contains("done"),
+            "patch={}",
+            entry["model_patch"]
+        );
+
+        let traj_path = out.path().join(id).join(format!("{id}.traj.json"));
+        let traj: Value =
+            serde_json::from_str(&std::fs::read_to_string(&traj_path).unwrap()).unwrap();
+        assert_mini_trajectory(&traj);
+        assert_eq!(traj["instance_id"], id);
+        assert_eq!(traj["info"]["exit_status"], "Submitted");
+    }
+}
+
+#[tokio::test]
+async fn swebench_resume_skips_existing() {
+    let server = MockServer::start().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls2 = calls.clone();
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(move |_req: &Request| {
+            calls2.fetch_add(1, Ordering::SeqCst);
+            assistant_response(&submit_fence("only-second"), 0.0)
+        })
+        .mount(&server)
+        .await;
+
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/swebench_tiny.json");
+    let out = tempdir().unwrap();
+    std::fs::write(
+        out.path().join("preds.json"),
+        r#"{
+  "bashcrab__demo-1": {
+    "model_name_or_path": "prior",
+    "instance_id": "bashcrab__demo-1",
+    "model_patch": "already"
+  }
+}"#,
+    )
+    .unwrap();
+
+    let args = SwebenchBatchArgs {
+        subset: fixture.to_string_lossy().into(),
+        split: "test".into(),
+        output: out.path().to_path_buf(),
+        workers: 1,
+        model: Some("test/mock".into()),
+        base_url: Some(server.uri()),
+        redo_existing: false,
+        environment_class: Some("local".into()),
+        ..Default::default()
+    };
+    run_swebench_batch(args).await.unwrap();
+
+    let preds: HashMap<String, Value> =
+        serde_json::from_str(&std::fs::read_to_string(out.path().join("preds.json")).unwrap())
+            .unwrap();
+    assert_eq!(preds["bashcrab__demo-1"]["model_patch"], "already");
+    assert!(preds["bashcrab__demo-2"]["model_patch"]
+        .as_str()
+        .unwrap()
+        .contains("only-second"));
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+}
+
+#[test]
+fn fixture_image_naming_and_filter() {
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/swebench_tiny.json");
+    let instances = load_instances_file(&fixture).unwrap();
+    assert_eq!(instances.len(), 2);
+    let filtered = filter_instances(&instances, r"bashcrab__demo-2", "", false).unwrap();
+    assert_eq!(filtered.len(), 1);
+
+    let no_image = SwebenchInstance {
+        instance_id: "org__repo__1".into(),
+        problem_statement: "x".into(),
+        image_name: None,
+        docker_image: None,
+        extra: HashMap::new(),
+    };
+    assert_eq!(
+        get_swebench_docker_image_name(&no_image),
+        "docker.io/swebench/sweb.eval.x86_64.org_1776_repo_1776_1:latest"
+    );
+}

@@ -14,8 +14,8 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | Textbased fences | yes (`mini_textbased`) | **done** | done |
 | Tool-calling (default v2) | yes | **missing** | done |
 | Models / providers | litellm + openrouter + portkey + requesty + test | OpenRouter/OpenAI-compat only | full |
-| Environments | local, docker, singularity, bwrap, swerex_*, contree | local, docker | local/docker/singularity/bwrap + remote HTTP |
-| SWE-bench batch / single | `mini-extra swebench{,-single}` | stub `batch.rs` | done |
+| Environments | local, docker, singularity, bwrap, swerex_*, contree | local, docker, singularity, bwrap, remote HTTP | local/docker/singularity/bwrap + remote HTTP |
+| SWE-bench batch / single | `mini-extra swebench{,-single}` | **done** (`bashcrab-extra`) | done |
 | ProgramBench | `mini-extra programbench` | **missing** | done |
 | Inspector | Textual TUI | **missing** | Ledger-based TUI |
 | Config global `.env` | `mini-extra config` | **missing** | done |
@@ -30,11 +30,11 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |------|----------|--------|-------|
 | `mini` / `mini-swe-agent` | `bashcrab` | **partial** | Interactive + flags; missing `--model-class`, `--agent-class`, `--environment-class`; config specs are paths only (no `key=value` overlays) |
 | `mini run` (implicit) | `bashcrab run -t` | **done** | Non-interactive |
-| `mini-extra` / `mini-e` | `bashcrab-extra` | **missing** | Subcommand dispatcher |
+| `mini-extra` / `mini-e` | `bashcrab-extra` | **partial** | `swebench` / `swebench-single` shipped; config/inspect/programbench pending |
 | `mini-extra config {setup,set,unset}` | `bashcrab-extra config …` | **missing** | Global `~/.config/bashcrab/.env` (or `BASHCRAB_GLOBAL_CONFIG_DIR`) |
 | `mini-extra inspect` / `i` / `inspector` | `bashcrab-extra inspect` | **missing** | Trajectory browser |
-| `mini-extra swebench` | `bashcrab-extra swebench` | **missing** | Batch |
-| `mini-extra swebench-single` | `bashcrab-extra swebench-single` | **missing** | Single instance |
+| `mini-extra swebench` | `bashcrab-extra swebench` | **done** | Batch |
+| `mini-extra swebench-single` | `bashcrab-extra swebench-single` | **done** | Single instance |
 | `mini-extra programbench` | `bashcrab-extra programbench` | **missing** | Batch ProgramBench |
 | GitHub issue URL → task | `bashcrab-extra github` | **missing** | Fetch issue body into a checkout task (mini usage pattern; not a first-class mini-extra subcommand) |
 | `hello_world.py` | n/a | **n/a** | Doc/example only in mini |
@@ -112,11 +112,11 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |------|----------|--------|---------|
 | `LocalEnvironment` | yes | **done** | unit + e2e |
 | `DockerEnvironment` | yes | **done** | e2e docker job |
-| `SingularityEnvironment` | **missing** | | mock + skip-if-missing binary |
-| `BubblewrapEnvironment` | **missing** | | Linux CI if `bwrap` present, else mock |
-| `SwerexDockerEnvironment` | **missing** | → `RemoteEnvironment` HTTP API (SWE-ReX-shaped) | mock server in CI |
-| `SwerexModalEnvironment` | **missing** | → same remote client + docs | mock |
-| `ContreeEnvironment` | **missing** | deferred (niche); note in leftovers | — |
+| `SingularityEnvironment` | yes | **done** | skip-if-missing binary |
+| `BubblewrapEnvironment` | yes | **done** | skip-if-missing `bwrap` |
+| `SwerexDockerEnvironment` | → `RemoteEnvironment` | **done** | SWE-ReX-shaped HTTP; wiremock CI |
+| `SwerexModalEnvironment` | → same remote client | **done** | alias to remote |
+| `ContreeEnvironment` | deferred | **missing** | niche; see leftovers |
 
 ---
 
@@ -126,17 +126,17 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 
 | Feature | Status |
 |---------|--------|
-| Datasets: lite / verified / full / multimodal / multilingual / smith / rebench / `_test` / path | **missing** |
-| Custom JSON/JSONL instances | **missing** |
-| `--slice` / `--filter` / `--shuffle` | **missing** |
-| `-w` workers (tokio) | **missing** |
-| Per-instance Docker image `swebench/sweb.eval…` naming | **missing** |
-| `preds.json` mini format | **missing** |
-| Per-instance `.traj.json` | **missing** |
-| Resume / skip-existing (`--redo-existing`) | **missing** |
-| Live progress display | **missing** |
-| `swebench-single` (`-i` instance) | **missing** |
-| CI proof with mock model + tiny fixture set | **missing** |
+| Datasets: lite / verified / full / multimodal / multilingual / smith / rebench / `_test` / path | **done** (JSON/JSONL + cache; no HF python) |
+| Custom JSON/JSONL instances | **done** |
+| `--slice` / `--filter` / `--shuffle` | **done** |
+| `-w` workers (tokio) | **done** |
+| Per-instance Docker image `swebench/sweb.eval…` naming | **done** |
+| `preds.json` mini format | **done** |
+| Per-instance `.traj.json` | **done** |
+| Resume / skip-existing (`--redo-existing`) | **done** |
+| Live progress display | **done** (stderr) |
+| `swebench-single` (`-i` instance) | **done** |
+| CI proof with mock model + tiny fixture set | **done** |
 
 ### ProgramBench
 

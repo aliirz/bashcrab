@@ -9,12 +9,16 @@ pub mod config;
 pub mod env;
 pub mod error;
 pub mod model;
+pub mod swebench;
 pub mod trajectory;
 pub mod tui;
 
 pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
 pub use config::AppConfig;
-pub use env::{DockerEnvironment, Environment, LocalEnvironment};
+pub use env::{
+    get_environment, BubblewrapEnvironment, DockerEnvironment, Environment, LocalEnvironment,
+    RemoteEnvironment, SingularityEnvironment,
+};
 pub use error::{AgentFlowError, BashcrabError};
 pub use model::{Message, Model, OpenRouterModel};
 pub use trajectory::Trajectory;

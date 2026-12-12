@@ -15,6 +15,10 @@ exclude = ["tmp/", "docs/superpowers/"]
 name = "bashcrab"
 path = "src/main.rs"
 
+[[bin]]
+name = "bashcrab-extra"
+path = "src/bin/bashcrab_extra.rs"
+
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
