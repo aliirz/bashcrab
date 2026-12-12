@@ -32,7 +32,8 @@ pub struct OpenRouterConfig {
     pub model_name: String,
     #[serde(default = "default_base_url")]
     pub base_url: String,
-    #[serde(default)]
+    /// Never serialised into trajectories (G06).
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub model_kwargs: HashMap<String, Value>,
@@ -42,7 +43,7 @@ pub struct OpenRouterConfig {
     pub format_error_template: String,
     #[serde(default = "default_observation")]
     pub observation_template: String,
-    #[serde(default)]
+    #[serde(default = "default_cost_tracking")]
     pub cost_tracking: CostTracking,
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
@@ -51,6 +52,21 @@ pub struct OpenRouterConfig {
     /// Base backoff between retries in milliseconds (doubles each attempt, capped).
     #[serde(default = "default_initial_backoff_ms")]
     pub initial_backoff_ms: u64,
+    /// Optional $/token pricing when the provider omits usage.cost (G07).
+    #[serde(default)]
+    pub input_cost_per_token: Option<f64>,
+    #[serde(default)]
+    pub output_cost_per_token: Option<f64>,
+}
+
+fn default_cost_tracking() -> CostTracking {
+    match std::env::var("MSWEA_COST_TRACKING")
+        .or_else(|_| std::env::var("BASHCRAB_COST_TRACKING"))
+        .as_deref()
+    {
+        Ok("ignore_errors") => CostTracking::IgnoreErrors,
+        _ => CostTracking::Default,
+    }
 }
 
 fn default_base_url() -> String {
@@ -112,10 +128,12 @@ impl Default for OpenRouterConfig {
             action_regex: default_action_regex(),
             format_error_template: default_format_error(),
             observation_template: default_observation(),
-            cost_tracking: CostTracking::Default,
+            cost_tracking: default_cost_tracking(),
             max_retries: default_max_retries(),
             timeout_secs: default_timeout_secs(),
             initial_backoff_ms: default_initial_backoff_ms(),
+            input_cost_per_token: None,
+            output_cost_per_token: None,
         }
     }
 }
@@ -211,17 +229,33 @@ impl OpenRouterModel {
         let status = resp.status();
         let text = resp.text().await?;
 
-        if status.as_u16() == 401 {
+        let code = status.as_u16();
+        // G02: 401/403/404 and context-window errors abort immediately (no retry).
+        if code == 401 || code == 403 {
             return Err(BashcrabError::Auth(format!(
                 "Authentication failed ({status}): {text}"
             )));
         }
-        if status.as_u16() == 429 || status.is_server_error() {
+        if code == 404 {
+            return Err(BashcrabError::Model(format!("NotFound ({status}): {text}")));
+        }
+        let lower = text.to_lowercase();
+        if lower.contains("context length")
+            || lower.contains("context_length")
+            || lower.contains("maximum context")
+            || lower.contains("context window")
+        {
+            return Err(BashcrabError::Model(format!(
+                "ContextWindowExceeded ({status}): {text}"
+            )));
+        }
+        if code == 429 || status.is_server_error() {
             return Err(BashcrabError::Model(format!(
                 "retryable HTTP {status}: {text}"
             )));
         }
         if !status.is_success() {
+            // Other 4xx: abort (do not retry), matching mini's non-retryable client errors.
             return Err(BashcrabError::Model(format!("HTTP {status}: {text}")));
         }
 
@@ -229,7 +263,29 @@ impl OpenRouterModel {
             .map_err(|e| BashcrabError::Model(format!("invalid JSON response: {e}; body={text}")))
     }
 
+    fn is_retryable(err: &BashcrabError) -> bool {
+        match err {
+            BashcrabError::Auth(_) => false,
+            BashcrabError::Other(s) if s == "interrupted" => false,
+            BashcrabError::Model(s) => {
+                let l = s.to_lowercase();
+                l.contains("retryable")
+                    || l.contains("429")
+                    || l.contains("500")
+                    || l.contains("502")
+                    || l.contains("503")
+                    || l.contains("504")
+            }
+            BashcrabError::Http(_) => true,
+            _ => false,
+        }
+    }
+
     async fn request_with_retries(&self, messages: &[Value]) -> Result<Value> {
+        let max_retries = std::env::var("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(self.config.max_retries);
         let mut attempt = 0u32;
         loop {
             // Allow Ctrl-C to abort between retries.
@@ -241,15 +297,22 @@ impl OpenRouterModel {
                 result = self.request_once(messages) => {
                     match result {
                         Ok(v) => return Ok(v),
-                        Err(BashcrabError::Auth(e)) => return Err(BashcrabError::Auth(e)),
-                        Err(e) if attempt + 1 >= self.config.max_retries => return Err(e),
+                        Err(e) if !Self::is_retryable(&e) => return Err(e),
+                        Err(e) if attempt + 1 >= max_retries => return Err(e),
                         Err(e) => {
                             attempt += 1;
+                            // G34: mini floors ~4s when using default backoff; tests may set a lower initial_backoff_ms.
+                            let floor = if self.config.initial_backoff_ms >= 500 {
+                                4_000
+                            } else {
+                                self.config.initial_backoff_ms
+                            };
                             let backoff_ms = self
                                 .config
                                 .initial_backoff_ms
                                 .saturating_mul(1u64 << (attempt - 1).min(5))
-                                .min(60_000);
+                                .min(60_000)
+                                .max(floor);
                             warn!(attempt, backoff_ms, error = %e, "model request failed; retrying");
                             tokio::select! {
                                 _ = tokio::signal::ctrl_c() => {
@@ -265,29 +328,49 @@ impl OpenRouterModel {
     }
 
     fn extract_cost(&self, response: &Value) -> Result<f64> {
-        let cost = response
+        let mut cost = response
             .pointer("/usage/cost")
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
-        if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
-            // Also accept prompt+completion tokens without dollar cost for non-OpenRouter.
-            let has_tokens = response
-                .pointer("/usage/total_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                > 0;
-            if has_tokens {
-                // OpenAI-compatible servers often omit cost; treat as zero when tokens present.
-                return Ok(0.0);
+        if cost <= 0.0 {
+            if let (Some(in_p), Some(out_p)) = (
+                self.config.input_cost_per_token,
+                self.config.output_cost_per_token,
+            ) {
+                let prompt = response
+                    .pointer("/usage/prompt_tokens")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let completion = response
+                    .pointer("/usage/completion_tokens")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                cost = prompt * in_p + completion * out_p;
             }
+        }
+        if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
             return Err(BashcrabError::Model(format!(
-                "No valid cost information from API for model {}: usage={:?}. \
-                 Set cost_tracking: ignore_errors in config for free/local models.",
+                "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={:?}. \
+                 Set cost_tracking: ignore_errors in config or MSWEA_COST_TRACKING=ignore_errors \
+                 for free/local models.",
                 self.config.model_name,
                 response.get("usage")
             )));
         }
         Ok(cost.max(0.0))
+    }
+
+    fn to_fatal(err: BashcrabError) -> AgentFlowError {
+        let (status, msg) = match &err {
+            BashcrabError::Auth(s) => ("AuthenticationError", s.clone()),
+            BashcrabError::Other(s) if s == "interrupted" => ("KeyboardInterrupt", s.clone()),
+            BashcrabError::Model(s) if s.contains("ContextWindowExceeded") => {
+                ("ContextWindowExceeded", s.clone())
+            }
+            BashcrabError::Model(s) if s.contains("NotFound") => ("NotFound", s.clone()),
+            other => ("ModelError", other.to_string()),
+        };
+        AgentFlowError::fatal(status, msg.clone(), msg)
     }
 }
 
@@ -298,12 +381,16 @@ impl Model for OpenRouterModel {
         let response = self
             .request_with_retries(&prepared)
             .await
-            .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "ModelError"))?;
+            .map_err(Self::to_fatal)?;
 
-        let cost = self.extract_cost(&response).unwrap_or_else(|e| {
-            warn!(error = %e, "cost extraction failed; using 0");
-            0.0
-        });
+        let cost = match self.extract_cost(&response) {
+            Ok(c) => c,
+            Err(e) if self.config.cost_tracking == CostTracking::IgnoreErrors => {
+                warn!(error = %e, "cost extraction failed; using 0 (ignore_errors)");
+                0.0
+            }
+            Err(e) => return Err(Self::to_fatal(e)),
+        };
         {
             let mut c = self.cost.lock().await;
             *c += cost;

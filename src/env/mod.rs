@@ -11,12 +11,20 @@ use crate::model::CommandOutput;
 use async_trait::async_trait;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
+use std::path::Path;
 
 /// Abstraction over where bash commands run.
 #[async_trait]
 pub trait Environment: Send + Sync {
     /// Execute one action; each call is an independent subprocess / docker exec.
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError>;
+    ///
+    /// Optional per-call `cwd` / `timeout` overrides (G09).
+    async fn execute(
+        &self,
+        command: &str,
+        cwd: Option<&Path>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError>;
 
     /// Template variables (cwd, uname fields, env, …).
     fn get_template_vars(&self) -> HashMap<String, Value>;

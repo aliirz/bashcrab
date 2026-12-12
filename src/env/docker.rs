@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -140,13 +141,22 @@ impl DockerEnvironment {
 
 #[async_trait]
 impl Environment for DockerEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
+    async fn execute(
+        &self,
+        command: &str,
+        cwd: Option<&Path>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
         let id = self.container_id.lock().await.clone().ok_or_else(|| {
             AgentFlowError::user_interruption("Container not started", "EnvironmentError")
         })?;
+        let workdir = cwd
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.config.cwd.clone());
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
 
         let mut cmd = Command::new(&self.config.executable);
-        cmd.arg("exec").arg("-w").arg(&self.config.cwd);
+        cmd.arg("exec").arg("-w").arg(&workdir);
 
         for key in &self.config.forward_env {
             if let Ok(val) = std::env::var(key) {
@@ -161,15 +171,16 @@ impl Environment for DockerEnvironment {
         for part in &self.config.interpreter {
             cmd.arg(part);
         }
-        cmd.arg(command)
+        // G09: merge stderr into stdout for interleaved order.
+        let wrapped = format!("{{ {command}\n}} 2>&1");
+        cmd.arg(wrapped)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .kill_on_drop(true);
 
         debug!(%command, %id, "docker exec");
 
-        let result =
-            tokio::time::timeout(Duration::from_secs(self.config.timeout), cmd.output()).await;
+        let result = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
 
         let output = match result {
             Ok(Ok(out)) => {
@@ -200,8 +211,7 @@ impl Environment for DockerEnvironment {
                     output: String::new(),
                     returncode: -1,
                     exception_info: format!(
-                        "An error occurred while executing the command: TimeoutExpired after {}s",
-                        self.config.timeout
+                        "An error occurred while executing the command: TimeoutExpired after {timeout_secs}s"
                     ),
                     extra: HashMap::from([(
                         "exception_type".into(),

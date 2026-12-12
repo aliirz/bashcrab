@@ -37,6 +37,7 @@ bashcrab -m anthropic/claude-sonnet-4 -t "Add a README section about install"
 Non-interactive / CI:
 
 ```bash
+# `run` is unattended (no per-command confirm). Prefer -y to acknowledge; a warning is printed if omitted.
 bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4 -y -o out.traj.json
 ```
 
@@ -78,7 +79,7 @@ agent:
 model:
   model_name: anthropic/claude-sonnet-4
   base_url: https://openrouter.ai/api/v1
-  cost_tracking: ignore_errors   # or default
+  cost_tracking: default         # or ignore_errors / MSWEA_COST_TRACKING=ignore_errors for free/local
   action_regex: "```mswea_bash_command\\s*\\n(.*?)\\n```"
 environment:
   timeout: 30

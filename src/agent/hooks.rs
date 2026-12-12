@@ -194,8 +194,12 @@ impl UiSink for PlainUi {
         if self.yolo || self.mode == InteractiveMode::Yolo {
             return ConfirmDecision::Run;
         }
+        // G04: never silently YOLO in confirm mode without a TTY.
         if !self.stdout_is_tty {
-            return ConfirmDecision::Run;
+            eprintln!(
+                "error: refusing to run unconfirmed commands without a TTY; pass --yolo (-y)"
+            );
+            return ConfirmDecision::Quit;
         }
 
         print!("Execute `{command}`");

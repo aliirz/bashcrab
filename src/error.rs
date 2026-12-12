@@ -64,6 +64,10 @@ pub enum AgentFlowError {
     /// User interrupted / rejected / added a new task.
     #[error("user interruption")]
     UserInterruption { messages: Vec<Message> },
+
+    /// Fatal error (auth, exhausted retries, template, …): append exit message and stop.
+    #[error("fatal agent error")]
+    Fatal { messages: Vec<Message> },
 }
 
 impl AgentFlowError {
@@ -74,7 +78,8 @@ impl AgentFlowError {
             | Self::Submitted { messages }
             | Self::LimitsExceeded { messages }
             | Self::TimeExceeded { messages }
-            | Self::UserInterruption { messages } => messages,
+            | Self::UserInterruption { messages }
+            | Self::Fatal { messages } => messages,
         }
     }
 
@@ -84,8 +89,20 @@ impl AgentFlowError {
             | Self::Submitted { messages }
             | Self::LimitsExceeded { messages }
             | Self::TimeExceeded { messages }
-            | Self::UserInterruption { messages } => messages,
+            | Self::UserInterruption { messages }
+            | Self::Fatal { messages } => messages,
         }
+    }
+
+    /// Whether this error should end the agent loop (after appending messages).
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Submitted { .. }
+                | Self::LimitsExceeded { .. }
+                | Self::TimeExceeded { .. }
+                | Self::Fatal { .. }
+        )
     }
 
     pub fn format(message: Message) -> Self {
@@ -119,6 +136,23 @@ impl AgentFlowError {
         let mut msg = Message::user(content);
         msg.extra.interrupt_type = Some(interrupt_type.into());
         Self::UserInterruption {
+            messages: vec![msg],
+        }
+    }
+
+    /// Fatal abort with an exit-role message (G02/G03).
+    pub fn fatal(
+        exit_status: impl Into<String>,
+        exception_str: impl Into<String>,
+        traceback: impl Into<String>,
+    ) -> Self {
+        let exit_status = exit_status.into();
+        let exception_str = exception_str.into();
+        let traceback = traceback.into();
+        let mut msg = Message::exit(exception_str.clone(), "", exit_status);
+        msg.extra.exception_str = Some(exception_str);
+        msg.extra.traceback = Some(traceback);
+        Self::Fatal {
             messages: vec![msg],
         }
     }

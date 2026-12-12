@@ -135,8 +135,22 @@ impl DefaultAgent {
         self.messages.clear();
         self.start = Instant::now();
 
-        let system = self.render_template(&self.config.system_template)?;
-        let instance = self.render_template(&self.config.instance_template)?;
+        let system = match self.render_template(&self.config.system_template) {
+            Ok(s) => s,
+            Err(e) => {
+                self.handle_uncaught(&e, "TemplateError");
+                let _ = self.save_trajectory();
+                return Err(e);
+            }
+        };
+        let instance = match self.render_template(&self.config.instance_template) {
+            Ok(s) => s,
+            Err(e) => {
+                self.handle_uncaught(&e, "TemplateError");
+                let _ = self.save_trajectory();
+                return Err(e);
+            }
+        };
         self.add_messages(vec![
             self.model.format_message("system", &system),
             self.model.format_message("user", &instance),
@@ -175,12 +189,15 @@ impl DefaultAgent {
                         self.add_messages(messages);
                     }
                 }
+                Err(AgentFlowError::Fatal { messages }) => {
+                    self.add_messages(messages);
+                }
                 Err(e) => {
                     self.add_messages(e.into_messages());
                 }
             }
 
-            self.save_trajectory()?;
+            let _ = self.save_trajectory();
 
             if self
                 .messages
@@ -210,7 +227,33 @@ impl DefaultAgent {
             cost: self.cost,
         });
 
+        // G02/G03: fatal exits surface as Err so the process exits non-zero.
+        let status = result.get("exit_status").map(String::as_str).unwrap_or("");
+        if matches!(
+            status,
+            "AuthenticationError"
+                | "ModelError"
+                | "NotFound"
+                | "ContextWindowExceeded"
+                | "KeyboardInterrupt"
+                | "TemplateError"
+                | "SaveError"
+                | "EnvironmentError"
+        ) {
+            return Err(crate::error::BashcrabError::Other(format!(
+                "agent aborted: {status}"
+            )));
+        }
+
         Ok(result)
+    }
+
+    fn handle_uncaught(&mut self, e: &dyn std::error::Error, exit_status: &str) {
+        let msg = e.to_string();
+        let mut exit = Message::exit(msg.clone(), "", exit_status);
+        exit.extra.exception_str = Some(msg.clone());
+        exit.extra.traceback = Some(format!("{e:?}"));
+        self.add_messages(vec![exit]);
     }
 
     async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
@@ -327,7 +370,7 @@ impl DefaultAgent {
             });
 
             let started = Instant::now();
-            let result = self.env.execute(&command).await;
+            let result = self.env.execute(&command, None, None).await;
             let duration_ms = started.elapsed().as_millis() as u64;
 
             match result {
@@ -370,7 +413,7 @@ impl DefaultAgent {
         let obs = self
             .model
             .format_observation_messages(&outputs, &vars)
-            .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
+            .map_err(|e| AgentFlowError::fatal("TemplateError", e.to_string(), format!("{e:?}")))?;
         self.add_messages(obs);
         Ok(())
     }

@@ -146,90 +146,51 @@ impl AppConfig {
             .expect("builtin default.yaml must parse")
     }
 
-    /// Deep-merge another config on top (CLI overrides, extra -c files).
+    /// Deep-merge another config on top via YAML Value recursion (G08).
     pub fn merge_with(&mut self, other: AppConfig) {
-        // Prefer non-default / Some values from `other`.
-        if !other.agent.system_template.is_empty()
-            && other.agent.system_template != default_system_template()
-        {
-            self.agent.system_template = other.agent.system_template;
+        let mut base = serde_yaml::to_value(&*self).unwrap_or(serde_yaml::Value::Null);
+        let overlay = serde_yaml::to_value(other).unwrap_or(serde_yaml::Value::Null);
+        recursive_merge_yaml(&mut base, overlay);
+        if let Ok(cfg) = serde_yaml::from_value::<AppConfig>(base) {
+            *self = cfg;
         }
-        if !other.agent.instance_template.is_empty()
-            && other.agent.instance_template != default_instance_template()
-        {
-            self.agent.instance_template = other.agent.instance_template;
-        }
-        // Always take numeric overrides when explicitly set via layered configs —
-        // callers should pass only the fields they mean to override via from_overrides.
-        if other.agent.step_limit != 0 {
-            self.agent.step_limit = other.agent.step_limit;
-        }
-        if other.agent.cost_limit != default_cost_limit() {
-            self.agent.cost_limit = other.agent.cost_limit;
-        }
-        if other.agent.wall_time_limit_seconds != 0 {
-            self.agent.wall_time_limit_seconds = other.agent.wall_time_limit_seconds;
-        }
-        if other.agent.mode != default_mode() {
-            self.agent.mode = other.agent.mode;
-        }
-        if let Some(p) = other.agent.output_path {
-            self.agent.output_path = Some(p);
-        }
-        self.agent.confirm_exit = other.agent.confirm_exit;
-        if !other.agent.whitelist_actions.is_empty() {
-            self.agent.whitelist_actions = other.agent.whitelist_actions;
-        }
+    }
 
-        if let Some(m) = other.model.model_name {
-            self.model.model_name = Some(m);
+    /// Parse a `key.path=value` overlay (G08 / G15).
+    pub fn from_key_value_spec(spec: &str) -> Result<Self> {
+        let (key, raw) = spec.split_once('=').ok_or_else(|| {
+            BashcrabError::Config(format!("expected key=value config spec, got: {spec}"))
+        })?;
+        if key.is_empty() || key.split('.').any(|s| s.is_empty()) {
+            return Err(BashcrabError::Config(format!(
+                "empty key segment in config spec: {spec}"
+            )));
         }
-        if let Some(u) = other.model.base_url {
-            self.model.base_url = Some(u);
+        let leaf: serde_yaml::Value = serde_json::from_str::<serde_json::Value>(raw)
+            .ok()
+            .and_then(|v| serde_yaml::to_value(v).ok())
+            .unwrap_or_else(|| serde_yaml::Value::String(raw.to_string()));
+        let mut root = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+        let parts: Vec<&str> = key.split('.').collect();
+        let mut cursor = &mut root;
+        for (i, part) in parts.iter().enumerate() {
+            let k = serde_yaml::Value::String((*part).into());
+            if i + 1 == parts.len() {
+                if let serde_yaml::Value::Mapping(map) = cursor {
+                    map.insert(k, leaf);
+                }
+                break;
+            } else if let serde_yaml::Value::Mapping(map) = cursor {
+                if !map.contains_key(&k) {
+                    map.insert(
+                        k.clone(),
+                        serde_yaml::Value::Mapping(serde_yaml::Mapping::new()),
+                    );
+                }
+                cursor = map.get_mut(&k).unwrap();
+            }
         }
-        if let Some(k) = other.model.api_key {
-            self.model.api_key = Some(k);
-        }
-        if !other.model.model_kwargs.is_empty() {
-            self.model.model_kwargs.extend(other.model.model_kwargs);
-        }
-        if let Some(r) = other.model.action_regex {
-            self.model.action_regex = Some(r);
-        }
-        if let Some(t) = other.model.format_error_template {
-            self.model.format_error_template = Some(t);
-        }
-        if let Some(t) = other.model.observation_template {
-            self.model.observation_template = Some(t);
-        }
-        if let Some(c) = other.model.cost_tracking {
-            self.model.cost_tracking = Some(c);
-        }
-        if let Some(n) = other.model.max_retries {
-            self.model.max_retries = Some(n);
-        }
-        if let Some(t) = other.model.timeout_secs {
-            self.model.timeout_secs = Some(t);
-        }
-
-        if let Some(c) = other.environment.environment_class {
-            self.environment.environment_class = Some(c);
-        }
-        if let Some(c) = other.environment.cwd {
-            self.environment.cwd = Some(c);
-        }
-        if !other.environment.env.is_empty() {
-            self.environment.env.extend(other.environment.env);
-        }
-        if let Some(t) = other.environment.timeout {
-            self.environment.timeout = Some(t);
-        }
-        if let Some(i) = other.environment.image {
-            self.environment.image = Some(i);
-        }
-        if let Some(t) = other.run.task {
-            self.run.task = Some(t);
-        }
+        serde_yaml::from_value(root).map_err(Into::into)
     }
 
     pub fn to_openrouter_config(&self) -> OpenRouterConfig {
@@ -267,25 +228,27 @@ impl AppConfig {
     }
 
     /// Resolve config path: explicit, else bundled default.
+    /// Specs may be file paths, builtin names, or `key=value` overlays (G08/G15).
     pub fn load_layered(paths: &[PathBuf]) -> Result<Self> {
         if paths.is_empty() {
             return Ok(Self::builtin_default());
         }
-        let mut base = Self::default();
+        let mut base_val = serde_yaml::Value::Null;
         let mut first = true;
         for path in paths {
-            let cfg = if path.as_os_str() == "default.yaml"
-                || path.as_os_str() == "default"
-                || path.to_string_lossy() == "builtin"
-            {
-                Self::builtin_default()
+            let spec = path.to_string_lossy();
+            let overlay = if spec.contains('=') {
+                serde_yaml::to_value(Self::from_key_value_spec(&spec)?)?
+            } else if spec == "default.yaml" || spec == "default" || spec == "builtin" {
+                serde_yaml::to_value(Self::builtin_default())?
             } else if path.exists() {
-                Self::from_yaml_file(path)?
+                let text = std::fs::read_to_string(path)?;
+                serde_yaml::from_str(&text)?
             } else {
-                // Try relative to config/ next to the binary / cwd
                 let alt = PathBuf::from("config").join(path);
                 if alt.exists() {
-                    Self::from_yaml_file(&alt)?
+                    let text = std::fs::read_to_string(&alt)?;
+                    serde_yaml::from_str(&text)?
                 } else {
                     return Err(BashcrabError::Config(format!(
                         "config not found: {}",
@@ -294,13 +257,32 @@ impl AppConfig {
                 }
             };
             if first {
-                base = cfg;
+                base_val = overlay;
                 first = false;
             } else {
-                base.merge_with(cfg);
+                recursive_merge_yaml(&mut base_val, overlay);
             }
         }
-        Ok(base)
+        serde_yaml::from_value(base_val).map_err(Into::into)
+    }
+}
+
+/// Recursively merge YAML values; `overlay` wins on scalars, maps merge (G08).
+pub fn recursive_merge_yaml(base: &mut serde_yaml::Value, overlay: serde_yaml::Value) {
+    match (base, overlay) {
+        (serde_yaml::Value::Mapping(base_map), serde_yaml::Value::Mapping(over_map)) => {
+            for (k, v) in over_map {
+                match base_map.get_mut(&k) {
+                    Some(existing) => recursive_merge_yaml(existing, v),
+                    None => {
+                        base_map.insert(k, v);
+                    }
+                }
+            }
+        }
+        (base_slot, over) => {
+            *base_slot = over;
+        }
     }
 }
 
@@ -438,5 +420,22 @@ mod tests {
         };
         base.merge_with(overlay);
         assert_eq!(base.model.model_name.as_deref(), Some("openai/gpt-4o"));
+    }
+
+    #[test]
+    fn g08_step_limit_zero_overrides() {
+        let a = AppConfig::from_yaml_str("agent:\n  step_limit: 5\n").unwrap();
+        let b = AppConfig::from_yaml_str("agent:\n  step_limit: 0\n").unwrap();
+        let mut merged = a;
+        merged.merge_with(b);
+        assert_eq!(merged.agent.step_limit, 0);
+    }
+
+    #[test]
+    fn g08_key_value_spec() {
+        let cfg = AppConfig::from_key_value_spec("agent.step_limit=7").unwrap();
+        assert_eq!(cfg.agent.step_limit, 7);
+        let err = AppConfig::from_key_value_spec("agent..=1").unwrap_err();
+        assert!(err.to_string().contains("empty key"));
     }
 }

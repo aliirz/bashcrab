@@ -162,8 +162,9 @@ async fn main() -> Result<()> {
         config.agent.output_path = Some(dir.join("last_run.traj.json"));
     }
 
-    let model = build_model(&config)?;
+    // G01: validate environment before any model call.
     let env = build_env(&config).await?;
+    let model = build_model(&config)?;
 
     let mode = if cli.yolo {
         InteractiveMode::Yolo
@@ -193,7 +194,15 @@ async fn main() -> Result<()> {
                 .unwrap_or_else(|| "(none)".into())
         );
     } else {
-        let ui: Box<dyn bashcrab::agent::UiSink> = if cli.yolo || noninteractive {
+        // G04: `bashcrab run` is unattended (yolo) but must warn unless -y was explicit.
+        let is_run_cmd = matches!(cli.command, Some(Commands::Run { .. }));
+        if is_run_cmd && !cli.yolo {
+            eprintln!(
+                "warning: `bashcrab run` executes commands without confirmation (unattended/yolo). \
+                 Pass -y/--yolo to acknowledge, or use the interactive CLI for confirm mode."
+            );
+        }
+        let ui: Box<dyn bashcrab::agent::UiSink> = if cli.yolo || is_run_cmd {
             Box::new(PlainUi::yolo())
         } else {
             let mut p = PlainUi::confirm();
@@ -273,7 +282,19 @@ async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
         .environment_class
         .as_deref()
         .unwrap_or("local");
+    // G01: unknown classes must fail before any host command / model call.
+    const AVAILABLE: &[&str] = &["local", "docker"];
     match class {
+        "local" => {
+            let defaults = LocalEnvironmentConfig::default();
+            let lc = LocalEnvironmentConfig {
+                cwd: config.environment.cwd.clone().unwrap_or_default(),
+                env: config.environment.env.clone(),
+                timeout: config.environment.timeout.unwrap_or(defaults.timeout),
+                ..defaults
+            };
+            Ok(Arc::new(LocalEnvironment::new(lc)))
+        }
         "docker" => {
             let defaults = DockerEnvironmentConfig::default();
             let dc = DockerEnvironmentConfig {
@@ -299,14 +320,11 @@ async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
                 .context("start docker environment")?;
             Ok(Arc::new(env))
         }
-        _ => {
-            let defaults = LocalEnvironmentConfig::default();
-            let lc = LocalEnvironmentConfig {
-                cwd: config.environment.cwd.clone().unwrap_or_default(),
-                env: config.environment.env.clone(),
-                timeout: config.environment.timeout.unwrap_or(defaults.timeout),
-            };
-            Ok(Arc::new(LocalEnvironment::new(lc)))
+        other => {
+            bail!(
+                "Unknown environment type: {other} (available: {})",
+                AVAILABLE.join(", ")
+            );
         }
     }
 }
