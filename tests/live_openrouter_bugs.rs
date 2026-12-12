@@ -61,7 +61,7 @@ fn g02_missing_api_key_exits_nonzero_quickly() {
 }
 
 #[tokio::test]
-async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
+async fn g02_g34_http_400_invalid_model_retries_then_propagates() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -70,7 +70,7 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
                 r#"{"error":{"message":"no/such-model-xyz is not a valid model"}}"#,
             ),
         )
-        .expect(1) // must not retry
+        .expect(2) // stop_after_attempt(2)
         .mount(&server)
         .await;
 
@@ -81,8 +81,8 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         base_url: server.uri(),
         api_key: Some("test-key".into()),
         cost_tracking: CostTracking::IgnoreErrors,
-        max_retries: 10,
-        initial_backoff_ms: 50,
+        max_retries: 2,
+        initial_backoff_ms: 20,
         timeout_secs: 5,
         ..Default::default()
     })
@@ -119,15 +119,7 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         "400 must fail fast; took {:?}",
         started.elapsed()
     );
-    let status = result.info.exit_status.as_str();
-    let sub = result.info.submission.clone();
-    assert!(
-        status == "ModelError"
-            || sub.contains("ClientError")
-            || sub.contains("400")
-            || status.contains("400"),
-        "got status={status} submission={sub}"
-    );
+    assert_eq!(result.info.exit_status, "OpenRouterAPIError");
 }
 
 #[tokio::test]

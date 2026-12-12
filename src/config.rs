@@ -348,10 +348,8 @@ impl AppConfig {
 
     pub fn to_openrouter_config(&self) -> OpenRouterConfig {
         // Apply model_class (D269/D374) so action_mode / provider / api_style match mini.
-        // openrouter/<model> under default litellm → native OpenRouter.
-        let class = ModelClass::parse(self.model.model_class.as_deref())
-            .unwrap_or(ModelClass::Litellm)
-            .resolve_for_model_name(self.model.model_name.as_deref());
+        let class =
+            ModelClass::parse(self.model.model_class.as_deref()).unwrap_or(ModelClass::Litellm);
         self.to_model_build_opts().to_openrouter_config(class)
     }
 
@@ -597,27 +595,9 @@ pub fn validate_class_flags(
     environment_class: Option<&str>,
 ) -> Result<()> {
     if let Some(c) = model_class {
-        const OK: &[&str] = &[
-            "openrouter",
-            "openai",
-            "openai-compat",
-            "litellm",
-            "litellm_textbased",
-            "deterministic",
-        ];
-        if !OK
-            .iter()
-            .any(|k| c.eq_ignore_ascii_case(k) || c.contains(*k))
-        {
-            // Allow fully-qualified / unknown-but-documented passthrough names that
-            // look like module paths; reject empty / nonsense tokens.
-            if c.is_empty() || c.contains(' ') {
-                return Err(BashcrabError::Config(format!(
-                    "unknown --model-class `{c}` (try: {})",
-                    OK.join(", ")
-                )));
-            }
-        }
+        // Mini `get_model_class`: shortcut, full import path, or the exact
+        // `Unknown model class: …` ValueError for anything else.
+        ModelClass::parse(Some(c)).map_err(BashcrabError::Config)?;
     }
     if let Some(c) = agent_class {
         // D210: accept short names and mini import paths.

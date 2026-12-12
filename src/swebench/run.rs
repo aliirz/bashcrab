@@ -4,7 +4,7 @@ use crate::agent::{AgentConfig, DefaultAgent, PlainUi};
 use crate::config::AppConfig;
 use crate::env::{get_environment, Environment};
 use crate::error::{BashcrabError, Result};
-use crate::model::{Model, OpenRouterModel};
+use crate::model::Model;
 use crate::swebench::dataset::{filter_instances, load_instances, SwebenchInstance};
 use crate::swebench::progress::BatchProgress;
 use minijinja::Environment as JinjaEnv;
@@ -288,15 +288,20 @@ fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppC
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
-    let mut or = config.to_openrouter_config();
-    if or.model_name.is_empty() {
+    let mut opts = config.to_model_build_opts();
+    if opts
+        .model_name
+        .as_deref()
+        .map(str::is_empty)
+        .unwrap_or(true)
+    {
         if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
-            or.model_name = m;
+            opts.model_name = Some(m);
         } else if let Ok(m) = std::env::var("MSWEA_MODEL") {
-            or.model_name = m;
+            opts.model_name = Some(m);
         }
     }
-    Ok(Arc::new(OpenRouterModel::new(or)?))
+    Ok(crate::model::build_model(opts)?)
 }
 
 fn model_name_of(model: &dyn Model) -> String {
