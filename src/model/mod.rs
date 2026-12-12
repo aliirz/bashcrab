@@ -34,7 +34,8 @@ pub use retry::{backoff_duration, retry_stop_after_attempt, wait_exponential_sec
 pub use roulette::{InterleavingModel, RouletteModel};
 pub use test_models::DeterministicModel;
 pub use toolcall::{
-    bash_tool, default_toolcall_format_error_template, parse_toolcall_actions, ToolCallRef,
+    bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
+    parse_toolcall_actions, ToolCallRef,
 };
 
 use crate::error::{AgentFlowError, Result};

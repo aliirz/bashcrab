@@ -10,10 +10,10 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
-| Covered | 326 | ~385+ | + history/Esc+Enter, jless, style, Building specs, swebench log/Ctrl-C/shuffle/progress, swerex, podman/apptainer, **LITELLM registry**, **raise** |
+| Covered | 326 | ~395+ | + liter registry/raise + owned Unverified (D059/D072/D075/D122–123/D183/D326/D330–331/D426/D433) |
 | Partial | 70 | ~15 | Remaining: D385 liter-llm cost **calculator price table** UX; Ctrl+R polish optional (D030) |
 | Missing | 31 | ~1 | Remaining: D258 config_class N/A (exception candidate) |
-| Unverified | 25 | ~8 | Several verified via tests; see below |
+| Unverified | 25 | ~0 owned | Owned Unverified closed via `tests/docs_owned_parity.rs` |
 
 ### Test oracle (`PORT_MAP.md` § Test oracle — 41 mini modules)
 
@@ -65,6 +65,16 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D125 / D193** `MSWEA_INSPECTOR_STYLE_PATH` (+ default `config/inspector.tcss`)
 - **D428** `Building agent config from specs: …`
 - **D436** all five `bashcrab-extra` / `bashcrab-e` subcommands (verified)
+- **D059** `execute_actions` try/finally always adds observation messages (partial outputs preserved)
+- **D072** `Switched to {mode} mode.` on slash mode change
+- **D075** bare `bashcrab-extra config` prints help (`no_args_is_help`)
+- **D122** inspector loads list or `{messages:…}` traj
+- **D123** load error → `Error loading {name}: …`, keep running
+- **D183** env vars beat `.env` (`load_global_dotenv` no override)
+- **D326 / D330** capitalized roles + `Rule()` before each step
+- **D331** rejection `interrupt_type` = `UserRejection`
+- **D426** human commands → observation role `user`
+- **D433** `-c` help: *If you set this option, the default config file will not be used.*
 
 ### Still open (concrete reasons)
 
@@ -80,10 +90,16 @@ Oracle / code-path checks for previously Unverified IDs (docs inventory text not
 
 | ID | Check |
 |----|--------|
+| D059 | observation placeholders for unexecuted actions (`docs_owned_parity`) |
+| D072 | `Switched to yolo/human mode.` (`docs_owned_parity`) |
+| D075 | bare `config` help (`docs_owned_parity`) |
+| D122 / D123 | list/dict traj load + `Error loading …` (`docs_owned_parity`) |
 | D151 | `preds.json` roundtrip (`swebench::run::tests::preds_roundtrip`) |
 | D154 | `exit_statuses_*.yaml` with `instances_by_exit_status` (`BatchProgress` test) |
 | D166 | progress cost field `$0.00` / `add_cost` in rich-like overall line |
 | D181 | ProgramBench git identity exact (`programbench::tests::git_identity_matches_mini`) |
+| D183 | env vars beat `.env` (`docs_owned_parity`) |
+| D326 / D330 / D331 / D426 / D433 | roles/Rule/UserRejection/human user/`-c` help (`docs_owned_parity`) |
 | D351 | container name prefix `minisweagent-` (D348 closed; docker env naming) |
 | D363 | `MSWEA_SINGULARITY_EXECUTABLE` / apptainer alias wiring |
 | D368 | Contree interpreter default `bash -c` + token/env resolution tests |

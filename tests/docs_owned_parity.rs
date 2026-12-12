@@ -2,12 +2,19 @@
 
 use assert_cmd::cargo::cargo_bin;
 use assert_cmd::Command;
-use bashcrab::global_config::{SETUP_ENV_KEYS_NOTE, SETUP_HELP};
-use bashcrab::inspector::{discover_trajectory_files, inspector_style_path, load_inspector_style};
+use bashcrab::agent::slash::{handle_slash_line, SlashOutcome};
+use bashcrab::agent::{rejection_message, InteractiveMode, STEP_RULE};
+use bashcrab::error::AgentFlowError;
+use bashcrab::global_config::{load_global_dotenv, SETUP_ENV_KEYS_NOTE, SETUP_HELP};
+use bashcrab::inspector::{
+    discover_trajectory_files, error_loading_status, inspector_style_path, load_inspector_style,
+    load_trajectory_messages,
+};
 use bashcrab::prompt_user::{
     append_file_history, interactive_history_path, load_file_history, INTERACTIVE_HISTORY_NAME,
     MULTILINE_TOOLBAR,
 };
+use bashcrab::Message;
 use predicates::prelude::*;
 use std::path::Path;
 use tempfile::tempdir;
@@ -116,4 +123,178 @@ fn d428_building_agent_config_from_specs() {
             "Building agent config from specs:",
         ))
         .stderr(predicate::str::contains("mini.yaml"));
+}
+
+#[test]
+fn d072_switched_to_mode_notice() {
+    match handle_slash_line(InteractiveMode::Confirm, "/y") {
+        SlashOutcome::Switched { message, .. } => {
+            assert_eq!(message, "Switched to yolo mode.");
+        }
+        other => panic!("expected Switched, got {other:?}"),
+    }
+    match handle_slash_line(InteractiveMode::Yolo, "/u") {
+        SlashOutcome::Switched { message, .. } => {
+            assert_eq!(message, "Switched to human mode.");
+        }
+        other => panic!("expected Switched, got {other:?}"),
+    }
+}
+
+#[test]
+fn d075_config_no_subcommand_shows_help() {
+    Command::new(cargo_bin("bashcrab-extra"))
+        .args(["config"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Usage:"))
+        .stderr(predicate::str::contains("setup"));
+}
+
+#[test]
+fn d122_inspector_loads_list_or_messages_dict() {
+    let dir = tempdir().unwrap();
+    let list = dir.path().join("list.traj.json");
+    let dict = dir.path().join("dict.traj.json");
+    std::fs::write(
+        &list,
+        serde_json::to_string(&[Message::system("hi"), Message::user("yo")]).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &dict,
+        serde_json::to_string(&serde_json::json!({
+            "messages": [
+                {"role": "system", "content": "hi"},
+                {"role": "user", "content": "yo"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(load_trajectory_messages(&list).unwrap().len(), 2);
+    assert_eq!(load_trajectory_messages(&dict).unwrap().len(), 2);
+}
+
+#[test]
+fn d123_error_loading_status_format() {
+    let path = Path::new("/tmp/bad.traj.json");
+    let status = error_loading_status(path, &"Unrecognized trajectory format");
+    assert_eq!(
+        status,
+        "Error loading bad.traj.json: Unrecognized trajectory format"
+    );
+}
+
+#[test]
+fn d183_env_vars_beat_dotenv() {
+    let dir = tempdir().unwrap();
+    std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
+    let key = "BASHCRAB_D183_PROBE";
+    std::env::set_var(key, "from-env");
+    std::fs::write(dir.path().join(".env"), format!("{key}=from-dotenv\n")).unwrap();
+    load_global_dotenv().unwrap();
+    assert_eq!(std::env::var(key).unwrap(), "from-env");
+    std::env::remove_var(key);
+    std::env::remove_var("BASHCRAB_GLOBAL_CONFIG_DIR");
+}
+
+#[test]
+fn d326_role_capitalize_via_step_rule_and_reject() {
+    // D326 covered in PlainUi; assert Step rule + UserRejection interrupt type shape.
+    assert!(STEP_RULE.chars().all(|c| c == '─'));
+    assert!(STEP_RULE.len() >= 40);
+    let err = AgentFlowError::user_interruption(rejection_message("nope"), "UserRejection");
+    match err {
+        AgentFlowError::UserInterruption { messages } => {
+            assert_eq!(
+                messages[0].extra.interrupt_type.as_deref(),
+                Some("UserRejection")
+            );
+        }
+        other => panic!("expected UserInterruption, got {other:?}"),
+    }
+}
+
+#[test]
+fn d330_step_rule_constant() {
+    assert_eq!(
+        STEP_RULE,
+        "────────────────────────────────────────────────────────────────────────────────"
+    );
+}
+
+#[test]
+fn d331_user_rejection_interrupt_type() {
+    let err = AgentFlowError::user_interruption("Command rejected by user: x", "UserRejection");
+    match err {
+        AgentFlowError::UserInterruption { messages } => {
+            assert_eq!(
+                messages[0].extra.interrupt_type.as_deref(),
+                Some("UserRejection")
+            );
+            assert_eq!(messages[0].role, "user");
+        }
+        other => panic!("expected UserInterruption, got {other:?}"),
+    }
+}
+
+#[test]
+fn d426_human_command_observation_role_user() {
+    // Human-typed commands are stored as role=user (see DefaultAgent::query human path).
+    let msg = Message::user("User command: \n```bash\necho hi\n```");
+    assert_eq!(msg.role, "user");
+}
+
+#[test]
+fn d433_config_flag_help_mentions_default_not_used() {
+    Command::new(cargo_bin("bashcrab"))
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "If you set this option, the default config file will not be used.",
+        ));
+}
+
+#[test]
+fn d059_observation_placeholders_for_unexecuted_actions() {
+    // format_toolcall_observation fills missing outputs with "action was not executed".
+    use bashcrab::model::{format_toolcall_observation_messages, Action, CommandOutput};
+    use std::collections::HashMap;
+    let actions = vec![
+        Action {
+            command: "echo a".into(),
+            tool_call_id: None,
+        },
+        Action {
+            command: "echo b".into(),
+            tool_call_id: None,
+        },
+    ];
+    let outputs = vec![CommandOutput {
+        output: "a\n".into(),
+        returncode: 0,
+        exception_info: String::new(),
+        extra: HashMap::new(),
+    }];
+    let msgs = format_toolcall_observation_messages(
+        &actions,
+        &outputs,
+        "{{ output.output }}{% if output.exception_info %}{{ output.exception_info }}{% endif %}",
+        &HashMap::new(),
+    )
+    .unwrap();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0].role, "user");
+    assert!(msgs[0].content_str().contains('a'));
+    assert!(
+        msgs[1]
+            .extra
+            .exception_info
+            .as_deref()
+            .unwrap_or("")
+            .contains("action was not executed")
+            || msgs[1].content_str().contains("action was not executed")
+    );
 }

@@ -6,7 +6,7 @@ use bashcrab::swebench::{
     filter_instances, get_swebench_docker_image_name, load_instances_file, run_swebench_batch,
     SwebenchBatchArgs, SwebenchInstance,
 };
-use common::*;
+use common::{assert_mini_trajectory, toolcall_response};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -18,18 +18,21 @@ use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 struct ScriptedModel {
     calls: AtomicUsize,
-    responses: Vec<String>,
+    /// Commands for tool-calling responses (swebench.yaml defaults to litellm/toolcalls).
+    commands: Vec<String>,
 }
 
 impl Respond for ScriptedModel {
     fn respond(&self, _req: &Request) -> ResponseTemplate {
         let i = self.calls.fetch_add(1, Ordering::SeqCst);
-        let content = self
-            .responses
+        let cmd = self
+            .commands
             .get(i)
             .cloned()
-            .unwrap_or_else(|| submit_fence("fallback"));
-        assistant_response(&content, 0.001)
+            .unwrap_or_else(|| {
+                "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho fallback".into()
+            });
+        toolcall_response(&cmd, &format!("call-{i}"), 0.001)
     }
 }
 
@@ -40,13 +43,13 @@ async fn swebench_batch_writes_preds_and_traj() {
     // Two instances × ~2 model calls each (action + submit). Script enough replies.
     let responder = ScriptedModel {
         calls: AtomicUsize::new(0),
-        responses: vec![
+        commands: vec![
             // instance 1
-            fence("echo ok > solved.txt"),
-            submit_fence("demo-1-done"),
+            "echo ok > solved.txt".into(),
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho demo-1-done".into(),
             // instance 2
-            fence("echo hi > greeting.txt"),
-            submit_fence("demo-2-done"),
+            "echo hi > greeting.txt".into(),
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho demo-2-done".into(),
         ],
     };
     Mock::given(method("POST"))
@@ -120,8 +123,12 @@ async fn swebench_resume_skips_existing() {
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(move |_req: &Request| {
-            calls2.fetch_add(1, Ordering::SeqCst);
-            assistant_response(&submit_fence("only-second"), 0.0)
+            let i = calls2.fetch_add(1, Ordering::SeqCst);
+            toolcall_response(
+                "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho only-second",
+                &format!("call-{i}"),
+                0.0,
+            )
         })
         .mount(&server)
         .await;

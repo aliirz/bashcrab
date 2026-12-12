@@ -9,6 +9,10 @@ use crate::agent::InteractiveMode;
 use async_trait::async_trait;
 use std::io::{self, Write};
 
+/// Horizontal rule printed before each step (mini `console.print(Rule())`, D330).
+pub const STEP_RULE: &str =
+    "────────────────────────────────────────────────────────────────────────────────";
+
 /// Decision from the UI when a command is pending confirmation.
 #[derive(Debug, Clone)]
 pub enum ConfirmDecision {
@@ -171,6 +175,8 @@ impl UiSink for PlainUi {
             AgentEvent::QueryStarted { step, cost } => {
                 self.n_calls = step;
                 self.cost = cost;
+                // D330 — mini `console.print(Rule())` before each step.
+                eprintln!("{STEP_RULE}");
                 // Spinner-equivalent status line (D051).
                 eprintln!("Waiting for the LM to respond...");
             }

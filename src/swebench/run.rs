@@ -264,6 +264,12 @@ fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppC
     }
     if let Some(c) = &args.environment_class {
         config.environment.environment_class = Some(c.clone());
+        if c.eq_ignore_ascii_case("local") {
+            // Builtin swebench.yaml targets docker `/testbed`; host-local mocks
+            // need the process cwd and a host shell.
+            config.environment.cwd = Some(String::new());
+            config.environment.interpreter = None;
+        }
     }
     // Batch runs are non-interactive.
     config.agent.mode = "yolo".into();

@@ -35,8 +35,9 @@ struct Cli {
 enum Commands {
     /// Manage the global config file
     Config {
+        /// Subcommand (omit to print help — mini `no_args_is_help`, D075).
         #[command(subcommand)]
-        action: ConfigAction,
+        action: Option<ConfigAction>,
     },
     /// Browse trajectory files (aliases: i, inspector)
     #[command(visible_alias = "i", visible_alias = "inspector")]
@@ -163,6 +164,17 @@ fn print_help() {
     eprintln!("\nRun `bashcrab-extra <cmd> --help` for details.");
 }
 
+fn print_config_help() {
+    eprintln!("Manage the global config file\n");
+    eprintln!("Usage: bashcrab-extra config <COMMAND>\n");
+    eprintln!("Commands:");
+    eprintln!("  setup  Interactive first-run / revisit setup");
+    eprintln!("  set    Set a key in the global config");
+    eprintln!("  unset  Unset a key in the global config");
+    eprintln!("  edit   Open the global config file in $EDITOR");
+    eprintln!("  path   Print the path to the global config file");
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -179,7 +191,14 @@ async fn main() -> Result<()> {
             print_help();
             Ok(())
         }
-        Some(Commands::Config { action }) => run_config(action),
+        Some(Commands::Config { action: None }) => {
+            // D075 — bare `config` prints help (typer no_args_is_help).
+            print_config_help();
+            Ok(())
+        }
+        Some(Commands::Config {
+            action: Some(action),
+        }) => run_config(action),
         Some(Commands::Inspect {
             path,
             reasoning,

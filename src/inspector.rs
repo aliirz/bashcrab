@@ -50,6 +50,15 @@ pub fn messages_to_steps(messages: &[Message]) -> Vec<Vec<Message>> {
     steps
 }
 
+/// Soft-load status string matching mini inspector notify (D123).
+pub fn error_loading_status(path: &Path, err: &impl std::fmt::Display) -> String {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("trajectory");
+    format!("Error loading {name}: {err}")
+}
+
 /// Load messages from a trajectory file (list or `{ "messages": [...] }`).
 pub fn load_trajectory_messages(path: &Path) -> Result<Vec<Message>> {
     let text = std::fs::read_to_string(path)?;
@@ -61,7 +70,7 @@ pub fn load_trajectory_messages(path: &Path) -> Result<Vec<Message>> {
             .ok_or_else(|| BashcrabError::Config("trajectory missing `messages`".into()))?,
         _ => {
             return Err(BashcrabError::Config(
-                "unrecognized trajectory format".into(),
+                "Unrecognized trajectory format".into(),
             ))
         }
     };
@@ -229,12 +238,22 @@ impl InspectorState {
             self.steps.clear();
             return Ok(());
         }
-        let path = &self.files[self.i_file];
-        let messages = load_trajectory_messages(path)?;
-        self.steps = messages_to_steps(&messages);
-        self.i_step = self.i_step.min(self.steps.len().saturating_sub(1));
-        self.scroll = 0;
-        self.status = format!("loaded {}", path.display());
+        let path = self.files[self.i_file].clone();
+        match load_trajectory_messages(&path) {
+            Ok(messages) => {
+                self.steps = messages_to_steps(&messages);
+                self.i_step = self.i_step.min(self.steps.len().saturating_sub(1));
+                self.scroll = 0;
+                self.status = format!("loaded {}", path.display());
+            }
+            Err(e) => {
+                // D123 — mini notify("Error loading {name}: {e}"), keep running.
+                self.steps.clear();
+                self.i_step = 0;
+                self.scroll = 0;
+                self.status = error_loading_status(&path, &e);
+            }
+        }
         Ok(())
     }
 

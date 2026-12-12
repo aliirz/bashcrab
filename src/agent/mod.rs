@@ -8,12 +8,14 @@ pub mod slash;
 
 pub use hooks::{
     AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
+    STEP_RULE,
 };
 pub use interactive::{InteractiveAgent, InteractiveMode};
 pub use interrupt::{ctrl_c_count, install_ctrl_c_handler, take_ctrl_c_delta};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
 pub use slash::{
-    help_text, human_command_content, interrupted_by_user, rejection_message, LAST_RUN_TRAJ_NAME,
+    handle_slash_line, help_text, human_command_content, interpret_confirm_line,
+    interrupted_by_user, rejection_message, ConfirmLineDecision, SlashOutcome, LAST_RUN_TRAJ_NAME,
     SWITCH_HUMAN_MESSAGE, TEMPORARY_INTERRUPTION,
 };
 
@@ -484,11 +486,20 @@ impl DefaultAgent {
             let decision = self.ui.confirm_command(&thought, &display, &risk).await;
             // Batch confirm never edits a single command string; ignore Edit body.
             let mut scratch = display.clone();
-            self.apply_confirm_decision(decision, &display, &mut scratch)
-                .await?;
+            if let Err(e) = self
+                .apply_confirm_decision(decision, &display, &mut scratch)
+                .await
+            {
+                // D059: still emit observation placeholders (mini try/finally).
+                self.add_observation_messages(&actions, &[])?;
+                return Err(e);
+            }
         }
 
         let mut outputs = Vec::new();
+        // D059 — mini `execute_actions` try/finally: always add observations for
+        // whatever ran before Submitted / interruption / other error.
+        let mut pending_err: Option<AgentFlowError> = None;
 
         for action in &actions {
             let mut command = action.command.clone();
@@ -513,8 +524,13 @@ impl DefaultAgent {
                 ConfirmDecision::Run
             };
 
-            self.apply_confirm_decision(decision, &action.command, &mut command)
-                .await?;
+            if let Err(e) = self
+                .apply_confirm_decision(decision, &action.command, &mut command)
+                .await
+            {
+                pending_err = Some(e);
+                break;
+            }
 
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
@@ -551,38 +567,57 @@ impl DefaultAgent {
                         .first()
                         .and_then(|m| m.extra.submission.clone())
                         .unwrap_or_default();
-                    match self.ui.on_agent_wants_to_finish(&submission).await {
-                        ConfirmDecision::Instruct(task)
-                        | ConfirmDecision::Reject(task)
-                        | ConfirmDecision::Edit(task) => {
-                            return Err(AgentFlowError::user_interruption(
-                                format!("The user added a new task: {task}"),
-                                "UserNewTask",
-                            ));
-                        }
-                        ConfirmDecision::SwitchToHuman => {
-                            self.config.mode = InteractiveMode::Human;
-                            self.ui.set_mode(InteractiveMode::Human);
-                            return Err(AgentFlowError::user_interruption(
-                                "Switched to human mode.",
-                                "UserInterruption",
-                            ));
-                        }
-                        ConfirmDecision::Quit
-                        | ConfirmDecision::Run
-                        | ConfirmDecision::RunAndYolo => {
-                            return Err(AgentFlowError::Submitted { messages });
-                        }
-                    }
+                    pending_err = Some(
+                        match self.ui.on_agent_wants_to_finish(&submission).await {
+                            ConfirmDecision::Instruct(task)
+                            | ConfirmDecision::Reject(task)
+                            | ConfirmDecision::Edit(task) => {
+                                AgentFlowError::user_interruption(
+                                    format!("The user added a new task: {task}"),
+                                    "UserNewTask",
+                                )
+                            }
+                            ConfirmDecision::SwitchToHuman => {
+                                self.config.mode = InteractiveMode::Human;
+                                self.ui.set_mode(InteractiveMode::Human);
+                                AgentFlowError::user_interruption(
+                                    "Switched to human mode.",
+                                    "UserInterruption",
+                                )
+                            }
+                            ConfirmDecision::Quit
+                            | ConfirmDecision::Run
+                            | ConfirmDecision::RunAndYolo => {
+                                AgentFlowError::Submitted { messages }
+                            }
+                        },
+                    );
+                    break;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    pending_err = Some(e);
+                    break;
+                }
             }
         }
 
+        self.add_observation_messages(&actions, &outputs)?;
+        if let Some(e) = pending_err {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Format + append observation messages (D059 finally path).
+    fn add_observation_messages(
+        &mut self,
+        actions: &[crate::model::Action],
+        outputs: &[crate::model::CommandOutput],
+    ) -> std::result::Result<(), AgentFlowError> {
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(&actions, &outputs, &vars)
+            .format_observation_messages(actions, outputs, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         self.add_messages(obs);
         Ok(())

@@ -27,7 +27,9 @@ pub use global_config::{
     global_config_dir, global_config_file, load_global_dotenv, reload_global_dotenv,
     KNOWN_GLOBAL_ENV_KEYS,
 };
-pub use inspector::{discover_trajectory_files, load_trajectory_messages, messages_to_steps};
+pub use inspector::{
+    discover_trajectory_files, error_loading_status, load_trajectory_messages, messages_to_steps,
+};
 pub use model::{
     build_model, global_model_stats, ActionMode, ApiStyle, CostTracking, LitellmConfig,
     LitellmModel, LitellmResponseModel, LitellmTextbasedModel, Message, MessageContent,

@@ -47,9 +47,11 @@ struct Cli {
     #[arg(long = "environment-class", global = true)]
     environment_class: Option<String>,
 
-    /// YAML config path(s) and/or `key=value` overlays, merged left-to-right.
-    /// Default: builtin mini.yaml / `MSWEA_MINI_CONFIG_PATH` when omitted.
-    /// Explicit `-c` does **not** auto-load mini.yaml (include it yourself if wanted).
+    /// Path to config files, filenames, or key-value pairs.
+    ///
+    /// IMPORTANT: If you set this option, the default config file will not be used.
+    /// So you need to explicitly set it e.g. with `-c mini.yaml <other options>`.
+    /// Multiple configs will be recursively merged.
     #[arg(short = 'c', long = "config", global = true)]
     config: Vec<String>,
 
