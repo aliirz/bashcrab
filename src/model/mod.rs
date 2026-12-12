@@ -2,10 +2,14 @@
 
 mod openrouter;
 mod parse;
+mod toolcall;
 
-pub use openrouter::{CostTracking, OpenRouterConfig, OpenRouterModel};
+pub use openrouter::{ActionMode, CostTracking, OpenRouterConfig, OpenRouterModel};
 // Re-export for callers / tests.
-pub use parse::{parse_actions, DEFAULT_ACTION_REGEX};
+pub use parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REGEX};
+pub use toolcall::{
+    bash_tool, default_toolcall_format_error_template, parse_toolcall_actions, ToolCallRef,
+};
 
 use crate::error::{AgentFlowError, Result};
 use async_trait::async_trait;
@@ -138,6 +142,9 @@ impl MessageExtra {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Action {
     pub command: String,
+    /// Present for native tool-calling (G10); omitted for text fences / human cmds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 /// Result of executing a command in an environment.
@@ -161,8 +168,12 @@ pub trait Model: Send + Sync {
     async fn query(&self, messages: &[Message]) -> std::result::Result<Message, AgentFlowError>;
 
     /// Render observation messages from execution outputs.
+    ///
+    /// `actions` come from the assistant message (`extra.actions`) so tool-calling
+    /// models can emit `role=tool` observations with `tool_call_id` (G10).
     fn format_observation_messages(
         &self,
+        actions: &[Action],
         outputs: &[CommandOutput],
         template_vars: &HashMap<String, Value>,
     ) -> Result<Vec<Message>>;

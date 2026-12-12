@@ -412,7 +412,7 @@ impl DefaultAgent {
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(&outputs, &vars)
+            .format_observation_messages(&actions, &outputs, &vars)
             .map_err(|e| AgentFlowError::fatal("TemplateError", e.to_string(), format!("{e:?}")))?;
         self.add_messages(obs);
         Ok(())

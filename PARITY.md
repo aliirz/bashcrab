@@ -19,8 +19,10 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 | Status | Count |
 |--------|------:|
-| Done (P0 G01–G09) | 9 |
-| Missing / Partial (G10–G38) | remainder — see table |
+| Done | 10 (G01–G09, G10) |
+| Partial | G12, G15–G17, G19, G25, G31 |
+| Missing | G11, G13–G14, G18, G20–G24, G26–G29, G32–G38 |
+| Intentionally different | GitHub issue, `-v`, G30 (likely N/A) |
 
 ## P0 — correctness in claimed behaviour
 
@@ -40,9 +42,9 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 | ID | Item | Status |
 |----|------|--------|
-| G10 | Native tool-calling (v2 **DEFAULT**) | **Missing** |
+| G10 | Native tool-calling (v2 **DEFAULT**) | **Done** (`openrouter` / `ActionMode::ToolCalling`; `openrouter_textbased` kept) |
 | G11 | Responses API model classes | **Missing** |
-| G12 | Full provider message round-trip | **Partial** |
+| G12 | Full provider message round-trip | **Partial** (assistant `rest` keeps tool_calls/reasoning; content still string) |
 | G13 | Prompt-cache control | **Missing** |
 | G14 | Multimodal content | **Missing** |
 | G15 | Config resolution & builtins | **Partial** (key=value + layered) |
@@ -71,12 +73,12 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 ## PR merge order
 
-1. **parity-p0** (this PR) — G01–G09 → `main` first
-2. **parity-audit** — living PARITY.md (may fold into later PRs)
-3. **parity-toolcall / models** — G10–G14, G32–G33 (tool-calling **default**)
-4. **parity-envs** — G27–G31
-5. **parity-swebench** — G20–G22, G26
-6. **parity-extras** — G15–G19, G23–G24 (no GitHub issue)
+1. **parity-p0** (#6) — G01–G09 → `main` first — CI green: https://github.com/aliirz/bashcrab/actions/runs/48951099655
+2. **parity-toolcall** — G10 (+ G12 partial) — stacks on p0 / main after #6
+3. **parity-envs / swebench** (#5) — G20–G22, G27–G31 — rebase after #6
+4. **parity-extras** (#3) — G15–G19, G23–G24 (no GitHub issue) — rebase after #6
+5. **parity-audit** (#2) — living PARITY.md (superseded content folded into later PRs)
+6. **parity-models / responses** — G11–G14, G32–G34
 7. **parity-benchmarks** — BENCHMARKS.md + G25 remainder
 
 ## Benchmarks

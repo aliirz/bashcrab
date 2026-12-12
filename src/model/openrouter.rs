@@ -1,8 +1,12 @@
 //! OpenAI-compatible chat completions client (OpenRouter-first).
 
 use crate::error::{AgentFlowError, BashcrabError, Result};
-use crate::model::parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REGEX};
-use crate::model::{CommandOutput, Message, MessageExtra, Model};
+use crate::model::parse::{parse_actions, DEFAULT_ACTION_REGEX};
+use crate::model::toolcall::{
+    bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
+    parse_toolcall_actions, ToolCallRef,
+};
+use crate::model::{Action, CommandOutput, Message, MessageExtra, Model};
 use async_trait::async_trait;
 use minijinja::Environment as JinjaEnv;
 use serde::{Deserialize, Serialize};
@@ -24,6 +28,34 @@ pub enum CostTracking {
     #[default]
     Default,
     IgnoreErrors,
+}
+
+/// How actions are extracted from model responses (G10).
+///
+/// Mini v2 default is native tool-calling (`openrouter`). Text fences are
+/// `openrouter_textbased`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionMode {
+    /// Send `tools=[BASH_TOOL]` and parse `message.tool_calls` (mini default).
+    #[default]
+    ToolCalling,
+    /// Parse fenced bash blocks via `action_regex`.
+    TextBased,
+}
+
+impl ActionMode {
+    pub fn from_model_class(class: Option<&str>) -> std::result::Result<Self, String> {
+        match class.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("openrouter") | Some("OpenRouterModel") => Ok(Self::ToolCalling),
+            Some("openrouter_textbased")
+            | Some("OpenRouterTextbasedModel")
+            | Some("litellm_textbased") => Ok(Self::TextBased),
+            Some(other) => Err(format!(
+                "unknown model_class '{other}' (available: openrouter, openrouter_textbased)"
+            )),
+        }
+    }
 }
 
 /// Configuration for [`OpenRouterModel`].
@@ -57,6 +89,9 @@ pub struct OpenRouterConfig {
     pub input_cost_per_token: Option<f64>,
     #[serde(default)]
     pub output_cost_per_token: Option<f64>,
+    /// G10: tool-calling (default) vs text fences.
+    #[serde(default)]
+    pub action_mode: ActionMode,
 }
 
 fn default_cost_tracking() -> CostTracking {
@@ -76,7 +111,8 @@ fn default_action_regex() -> String {
     DEFAULT_ACTION_REGEX.to_string()
 }
 fn default_format_error() -> String {
-    default_format_error_template().to_string()
+    // Serde default when field omitted; OpenRouterConfig::default uses tool-call template.
+    default_toolcall_format_error_template().to_string()
 }
 fn default_max_retries() -> u32 {
     DEFAULT_MAX_RETRIES
@@ -126,7 +162,7 @@ impl Default for OpenRouterConfig {
             api_key: None,
             model_kwargs: HashMap::new(),
             action_regex: default_action_regex(),
-            format_error_template: default_format_error(),
+            format_error_template: default_toolcall_format_error_template().to_string(),
             observation_template: default_observation(),
             cost_tracking: default_cost_tracking(),
             max_retries: default_max_retries(),
@@ -134,11 +170,13 @@ impl Default for OpenRouterConfig {
             initial_backoff_ms: default_initial_backoff_ms(),
             input_cost_per_token: None,
             output_cost_per_token: None,
+            // G10: mini v2 default is native tool-calling.
+            action_mode: ActionMode::ToolCalling,
         }
     }
 }
 
-/// OpenRouter / OpenAI-compatible chat completions model (text-based actions).
+/// OpenRouter / OpenAI-compatible chat completions model.
 pub struct OpenRouterModel {
     config: OpenRouterConfig,
     client: reqwest::Client,
@@ -206,6 +244,9 @@ impl OpenRouterModel {
             "usage": { "include": true },
         });
         if let Value::Object(map) = &mut body {
+            if self.config.action_mode == ActionMode::ToolCalling {
+                map.insert("tools".into(), json!([bash_tool()]));
+            }
             for (k, v) in &self.config.model_kwargs {
                 // drop_params is a litellm concept; skip it for raw HTTP
                 if k == "drop_params" {
@@ -401,23 +442,43 @@ impl Model for OpenRouterModel {
             .pointer("/choices/0")
             .cloned()
             .unwrap_or(Value::Null);
-        let content = choice
-            .pointer("/message/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let provider_message = choice.get("message").cloned().unwrap_or(Value::Null);
+        let content = provider_message
+            .get("content")
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                Value::Null | Value::Array(_) => String::new(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default();
         let finish_reason = choice
             .get("finish_reason")
             .and_then(|v| v.as_str())
             .map(str::to_string);
 
-        let actions = match parse_actions(
-            &content,
-            &self.config.action_regex,
-            &self.config.format_error_template,
-            finish_reason.as_deref(),
-            cost,
-        ) {
+        let actions = match self.config.action_mode {
+            ActionMode::ToolCalling => {
+                let tool_calls: Vec<ToolCallRef> = provider_message
+                    .get("tool_calls")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(ToolCallRef::from_value).collect())
+                    .unwrap_or_default();
+                parse_toolcall_actions(
+                    &tool_calls,
+                    &self.config.format_error_template,
+                    finish_reason.as_deref(),
+                    cost,
+                )
+            }
+            ActionMode::TextBased => parse_actions(
+                &content,
+                &self.config.action_regex,
+                &self.config.format_error_template,
+                finish_reason.as_deref(),
+                cost,
+            ),
+        };
+        let actions = match actions {
             Ok(a) => a,
             Err(mut err) => {
                 if let AgentFlowError::Format { messages } = &mut err {
@@ -432,6 +493,17 @@ impl Model for OpenRouterModel {
 
         debug!(n_actions = actions.len(), cost, "model query ok");
 
+        // G12: keep full provider message fields (tool_calls, reasoning, …) in `rest`.
+        let mut rest = HashMap::new();
+        if let Value::Object(map) = &provider_message {
+            for (k, v) in map {
+                if k == "role" || k == "content" {
+                    continue;
+                }
+                rest.insert(k.clone(), v.clone());
+            }
+        }
+
         Ok(Message {
             role: "assistant".into(),
             content: Some(content),
@@ -442,23 +514,34 @@ impl Model for OpenRouterModel {
                 response: Some(response),
                 ..MessageExtra::default()
             },
-            rest: HashMap::new(),
+            rest,
         })
     }
 
     fn format_observation_messages(
         &self,
+        actions: &[Action],
         outputs: &[CommandOutput],
         template_vars: &HashMap<String, Value>,
     ) -> Result<Vec<Message>> {
+        if self.config.action_mode == ActionMode::ToolCalling
+            || actions.iter().any(|a| a.tool_call_id.is_some())
+        {
+            return format_toolcall_observation_messages(
+                actions,
+                outputs,
+                &self.config.observation_template,
+                template_vars,
+            )
+            .map_err(Into::into);
+        }
+
         let mut env = JinjaEnv::new();
-        // mini uses output.output[:5000] slicing — enable via custom? minijinja supports slicing on strings
         env.add_template("observation", &self.config.observation_template)?;
         let tmpl = env.get_template("observation")?;
 
         let mut results = Vec::with_capacity(outputs.len());
         for output in outputs {
-            // Observation templates primarily use `output.*`; merge extra vars too.
             let mut obj = serde_json::Map::new();
             for (k, v) in template_vars {
                 obj.insert(k.clone(), v.clone());
@@ -501,9 +584,13 @@ impl Model for OpenRouterModel {
     }
 
     fn serialize_info(&self) -> Value {
+        let model_type = match self.config.action_mode {
+            ActionMode::ToolCalling => "bashcrab::model::OpenRouterModel",
+            ActionMode::TextBased => "bashcrab::model::OpenRouterTextbasedModel",
+        };
         json!({
             "model": self.config,
-            "model_type": "bashcrab::model::OpenRouterModel",
+            "model_type": model_type,
         })
     }
 

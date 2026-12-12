@@ -4,7 +4,7 @@
 
 use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
-use bashcrab::model::{CostTracking, OpenRouterConfig, OpenRouterModel};
+use bashcrab::model::{ActionMode, CostTracking, OpenRouterConfig, OpenRouterModel};
 use bashcrab::{Environment, Model};
 use serde_json::json;
 use std::path::Path;
@@ -47,9 +47,55 @@ pub fn test_model(base_url: &str) -> OpenRouterModel {
         max_retries: 5,
         timeout_secs: 15,
         initial_backoff_ms: 20,
+        // Existing e2e fixtures use fenced bash (openrouter_textbased).
+        action_mode: ActionMode::TextBased,
         ..Default::default()
     })
     .expect("model")
+}
+
+pub fn test_model_toolcalling(base_url: &str) -> OpenRouterModel {
+    OpenRouterModel::new(OpenRouterConfig {
+        model_name: "test/mock".into(),
+        base_url: base_url.into(),
+        api_key: Some("test-key".into()),
+        cost_tracking: CostTracking::IgnoreErrors,
+        max_retries: 5,
+        timeout_secs: 15,
+        initial_backoff_ms: 20,
+        action_mode: ActionMode::ToolCalling,
+        ..Default::default()
+    })
+    .expect("model")
+}
+
+pub fn toolcall_response(command: &str, call_id: &str, cost: f64) -> ResponseTemplate {
+    let arguments = serde_json::json!({ "command": command }).to_string();
+    ResponseTemplate::new(200).set_body_json(json!({
+        "id": "chatcmpl-test",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": "running command",
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": "bash",
+                        "arguments": arguments
+                    }
+                }]
+            }
+        }],
+        "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 20,
+            "total_tokens": 30,
+            "cost": cost
+        }
+    }))
 }
 
 pub fn local_env(cwd: &Path) -> LocalEnvironment {

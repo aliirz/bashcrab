@@ -264,11 +264,19 @@ async fn run_with_tui(
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
+    // Fail fast on unknown model_class (G10 / G16).
+    if let Err(e) =
+        bashcrab::model::ActionMode::from_model_class(config.model.model_class.as_deref())
+    {
+        anyhow::bail!("{e}");
+    }
     let mut or = config.to_openrouter_config();
     if or.model_name.is_empty() || or.model_name == OpenRouterConfig::default().model_name {
         if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
             or.model_name = m;
-        } else if let Ok(m) = std::env::var("MSWEA_MODEL") {
+        } else if let Ok(m) =
+            std::env::var("MSWEA_MODEL_NAME").or_else(|_| std::env::var("MSWEA_MODEL"))
+        {
             or.model_name = m;
         }
     }

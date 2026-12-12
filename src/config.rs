@@ -1,7 +1,10 @@
 //! YAML configuration loading (mini-swe-agent compatible layout).
 
 use crate::error::{BashcrabError, Result};
-use crate::model::{CostTracking, OpenRouterConfig};
+use crate::model::{
+    default_format_error_template, default_toolcall_format_error_template, ActionMode,
+    CostTracking, OpenRouterConfig,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -194,7 +197,22 @@ impl AppConfig {
     }
 
     pub fn to_openrouter_config(&self) -> OpenRouterConfig {
-        let mut cfg = OpenRouterConfig::default();
+        // G10: model_class selects tool-calling (default) vs text fences.
+        let action_mode = ActionMode::from_model_class(self.model.model_class.as_deref())
+            .unwrap_or(ActionMode::ToolCalling);
+        let format_error_template =
+            self.model
+                .format_error_template
+                .clone()
+                .unwrap_or_else(|| match action_mode {
+                    ActionMode::TextBased => default_format_error_template().to_string(),
+                    ActionMode::ToolCalling => default_toolcall_format_error_template().to_string(),
+                });
+        let mut cfg = OpenRouterConfig {
+            action_mode,
+            format_error_template,
+            ..OpenRouterConfig::default()
+        };
         if let Some(name) = &self.model.model_name {
             cfg.model_name = name.clone();
         }
@@ -205,9 +223,6 @@ impl AppConfig {
         cfg.model_kwargs = self.model.model_kwargs.clone();
         if let Some(r) = &self.model.action_regex {
             cfg.action_regex = r.clone();
-        }
-        if let Some(t) = &self.model.format_error_template {
-            cfg.format_error_template = t.clone();
         }
         if let Some(t) = &self.model.observation_template {
             cfg.observation_template = t.clone();
@@ -241,6 +256,15 @@ impl AppConfig {
                 serde_yaml::to_value(Self::from_key_value_spec(&spec)?)?
             } else if spec == "default.yaml" || spec == "default" || spec == "builtin" {
                 serde_yaml::to_value(Self::builtin_default())?
+            } else if matches!(
+                spec.as_ref(),
+                "mini" | "mini.yaml" | "mini_textbased" | "mini_textbased.yaml"
+            ) {
+                let text = match spec.as_ref() {
+                    "mini" | "mini.yaml" => include_str!("../config/mini.yaml"),
+                    _ => include_str!("../config/mini_textbased.yaml"),
+                };
+                serde_yaml::from_str::<serde_yaml::Value>(text)?
             } else if path.exists() {
                 let text = std::fs::read_to_string(path)?;
                 serde_yaml::from_str(&text)?

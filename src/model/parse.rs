@@ -59,6 +59,7 @@ pub fn parse_actions(
 
     Ok(vec![Action {
         command: actions.into_iter().next().unwrap(),
+        tool_call_id: None,
     }])
 }
 
