@@ -1,7 +1,10 @@
 //! Oracle: mini `tests/agents/test_init.py` + interactive mode/whitelist surface.
 //! G25 / G36 — DefaultAgent factory, InteractiveMode, AgentConfig fields.
+//! Slash / Ctrl-C / rich prompts remain on extras PR #3.
 
-use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
+use bashcrab::agent::{
+    command_matches_whitelist, AgentConfig, DefaultAgent, InteractiveMode, PlainUi,
+};
 use bashcrab::config::AppConfig;
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{CostTracking, OpenRouterConfig, OpenRouterModel};
@@ -17,6 +20,25 @@ fn interactive_mode_parse_aliases() {
     assert_eq!(InteractiveMode::parse("human"), InteractiveMode::Step);
     assert_eq!(InteractiveMode::parse("confirm"), InteractiveMode::Confirm);
     assert_eq!(InteractiveMode::parse(""), InteractiveMode::Confirm);
+}
+
+#[test]
+fn interactive_mode_cycles_confirm_step_yolo() {
+    assert_eq!(InteractiveMode::Confirm.cycle(), InteractiveMode::Step);
+    assert_eq!(InteractiveMode::Step.cycle(), InteractiveMode::Yolo);
+    assert_eq!(InteractiveMode::Yolo.cycle(), InteractiveMode::Confirm);
+}
+
+#[test]
+fn whitelist_regex_matches_and_rejects() {
+    let pats = vec!["^ls(\\s|$)".into(), "^echo ".into()];
+    assert!(command_matches_whitelist("ls", &pats));
+    assert!(command_matches_whitelist("ls -la", &pats));
+    assert!(command_matches_whitelist("echo hi", &pats));
+    assert!(!command_matches_whitelist("rm -rf /", &pats));
+    assert!(!command_matches_whitelist("cat x", &pats));
+    // Invalid regex patterns are ignored (do not match).
+    assert!(!command_matches_whitelist("anything", &[r"(".into()]));
 }
 
 #[test]
@@ -79,5 +101,5 @@ fn default_agent_new_exposes_template_vars() {
         vars.get("confirm_exit").and_then(|v| v.as_bool()),
         Some(true)
     );
-    assert!(vars.get("whitelist_actions").is_some());
+    assert!(vars.contains_key("whitelist_actions"));
 }

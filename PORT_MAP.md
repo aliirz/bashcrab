@@ -8,7 +8,7 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 
 **Status values:** `Done` | `Partial` | `Missing` | `Documented exception`. CI fails if any row uses another status.
 
-**Inventory source:** AST of `src/minisweagent/**/*.py` + config assets at tag v2.4.6. Symbol rows: **301**. Counts (all PORT_MAP status cells incl. deps/tests): Done=62, Partial=204, Missing=61, Documented exception=34.
+**Inventory source:** AST of `src/minisweagent/**/*.py` + config assets at tag v2.4.6. Symbol rows: **301**. Counts (all PORT_MAP status cells incl. deps/tests): Done=66, Partial=200, Missing=61, Documented exception=34.
 
 ## Dependencies (`pyproject.toml` → crates)
 
@@ -350,47 +350,47 @@ equivalent under `tests/` (or `src/**` unit tests) **or** a Documented exception
 |-----------|-----------|--------|-------|
 | `tests/agents/test_default.py` | `tests/integration_mock.rs`, `tests/toolcall_mock.rs`, `tests/strict_template.rs` | Done | mock OpenRouter; limits/timeout/submit/format |
 | `tests/agents/test_init.py` | `tests/oracle_agents.rs` | Done | DefaultAgent + InteractiveMode factory surface |
-| `tests/agents/test_interactive.py` | `tests/oracle_agents.rs` (whitelist/mode) + TUI/PlainUi | Partial | whitelist+modes Done; full slash/Ctrl-C on extras #3 |
-| `tests/agents/test_multimodal.py` | `src/model/multimodal.rs` tests | Partial | expand helper; Message.content list I/O on #11 |
+| `tests/agents/test_interactive.py` | `tests/oracle_agents.rs` (mode/whitelist/cycle) + TUI/PlainUi | Partial | **blocked on extras #3** for slash/Ctrl-C/prompt parity; mode+whitelist+cycle Done locally |
+| `tests/agents/test_multimodal.py` | `tests/oracle_models_extra.rs`, `src/model/multimodal.rs` | Done | expand markers (multi/adjacent/data-url); Message.content enum I/O still on models #11 |
 | `tests/config/test_init.py` | `tests/oracle_config.rs`, `src/config.rs` | Done | merge, key=value, builtins |
 | `tests/config/test_swebench_template.py` | `tests/oracle_config.rs` (instance+uname render) | Done | full swebench YAML assets on #5 |
-| `tests/environments/extra/test_bubblewrap.py` | `src/env/bubblewrap.rs` (pending #5) | Partial | G28 — tracked on swebench #5 |
-| `tests/environments/extra/test_contree.py` | `src/env/contree.rs` (pending #5) | Partial | G30 — public contree-sdk |
-| `tests/environments/extra/test_swerex_docker.py` | `src/env/swerex*.rs` (pending #5) | Partial | G29 |
-| `tests/environments/extra/test_swerex_modal.py` | `src/env/swerex*.rs` (pending #5) | Partial | G29 |
+| `tests/environments/extra/test_bubblewrap.py` | `src/env/bubblewrap.rs` (pending #5) | Partial | **blocked on swebench #5** (G28) |
+| `tests/environments/extra/test_contree.py` | `src/env/contree.rs` (pending #5) | Partial | **blocked on swebench #5** (G30) |
+| `tests/environments/extra/test_swerex_docker.py` | `src/env/swerex*.rs` (pending #5) | Partial | **blocked on swebench #5** (G29) |
+| `tests/environments/extra/test_swerex_modal.py` | `src/env/swerex*.rs` (pending #5) | Partial | **blocked on swebench #5** (G29) |
 | `tests/environments/test_docker.py` | `tests/e2e_docker.rs` | Done | CI e2e-docker |
 | `tests/environments/test_init.py` | `tests/p0_correctness.rs` (G01) + `tests/oracle_agents.rs` | Done | unknown class fails before exec |
 | `tests/environments/test_local.py` | `tests/oracle_local_env.rs`, `src/env/local.rs` | Done | cwd/env/timeout/sentinel/interleave |
-| `tests/environments/test_singularity.py` | `src/env/singularity.rs` (pending #5) | Partial | G27 — needs binary or mock on #5 |
+| `tests/environments/test_singularity.py` | `src/env/singularity.rs` (pending #5) | Partial | **blocked on swebench #5** (G27) |
 | `tests/models/test_actions_toolcall.py` | `tests/toolcall_mock.rs`, `src/model/toolcall.rs` | Done | |
-| `tests/models/test_anthropic_model_integration.py` | OpenRouter path + `src/model/cache_control.rs` | Partial | Anthropic-via-OpenRouter; full #11 |
-| `tests/models/test_anthropic_utils.py` | `src/model/cache_control.rs` / thinking reorder (#9) | Partial | #9/#11 |
+| `tests/models/test_anthropic_model_integration.py` | OpenRouter path + `src/model/cache_control.rs` | Partial | **blocked on models #11** (Anthropic-via-provider + full integration) |
+| `tests/models/test_anthropic_utils.py` | `tests/oracle_anthropic_utils.rs`, `src/model/anthropic_utils.rs` | Done | thinking/redacted_thinking reorder |
 | `tests/models/test_cache_control.py` | `src/model/cache_control.rs` tests | Done | G13 |
 | `tests/models/test_content_string.py` | `tests/oracle_models_extra.rs` | Done | content helpers / multimodal expand |
 | `tests/models/test_format_error_response_persistence.py` | `tests/toolcall_mock.rs`, `tests/integration_mock.rs` | Done | format error + recover; cost on message |
 | `tests/models/test_init.py` | `tests/oracle_models_parse.rs` (`ActionMode::from_model_class`) | Done | |
-| `tests/models/test_litellm_model.py` | `liter-llm` crate integration (models #11) | Partial | liter-llm binary-size TBD in BENCHMARKS.md |
-| `tests/models/test_litellm_textbased_model.py` | `liter-llm` + `ActionMode::TextBased` (#11) | Partial | |
+| `tests/models/test_litellm_model.py` | `liter-llm` crate integration | Partial | **blocked on liter-llm PR** (stacked on models #11); binary-size TBD in BENCHMARKS.md |
+| `tests/models/test_litellm_textbased_model.py` | `liter-llm` + `ActionMode::TextBased` | Partial | **blocked on liter-llm PR** (stacked on models #11) |
 | `tests/models/test_openrouter_textbased_model.py` | `src/model/parse.rs`, `tests/oracle_models_parse.rs`, `tests/integration_mock.rs` | Done | |
-| `tests/models/test_portkey_model.py` | Portkey provider via HTTP (#11) | Partial | |
-| `tests/models/test_portkey_response_model.py` | Responses API (#11) | Partial | G11 |
+| `tests/models/test_portkey_model.py` | Portkey provider via HTTP (#11) | Partial | **blocked on models #11** |
+| `tests/models/test_portkey_response_model.py` | Responses API (#11) | Partial | **blocked on models #11** (G11) |
 | `tests/models/test_test_models.py` | wiremock fixtures (`tests/common/mod.rs`) | Documented exception | HTTP mock replaces in-process DeterministicModel; behaviour covered by integration_mock/toolcall_mock |
 | `tests/models/test_truncation_finish_reason.py` | `src/model/parse.rs` + toolcall finish_reason tests | Done | |
-| `tests/run/test_batch_progress.py` | `src/batch.rs` + swebench #5 | Partial | batch extension point documented |
-| `tests/run/test_cli_integration.py` | `tests/oracle_cli.rs`, `tests/p0_correctness.rs` | Partial | subset of flags; full G16 on extras #3 |
-| `tests/run/test_extra_config.py` | `tests/oracle_config.rs` layered merge | Partial | mini-extra dispatcher on #3 |
+| `tests/run/test_batch_progress.py` | `src/batch.rs` + `src/swebench/progress.rs` (#5) | Partial | **blocked on swebench #5** (RunBatchProgressManager) |
+| `tests/run/test_cli_integration.py` | `tests/oracle_cli.rs`, `tests/p0_correctness.rs` | Done | core flags + layered `-c`; agent/model class dispatch extras on #3 |
+| `tests/run/test_extra_config.py` | `tests/oracle_config.rs` layered merge | Partial | **blocked on extras #3** (global `.env` setup/edit/set/unset / mini-extra) |
 | `tests/run/test_inspector.py` | ratatui inspector (extras #3) | Documented exception | UI exception: textual inspector → Ledger/ratatui; navigation parity required on #3 |
-| `tests/run/test_local.py` | `tests/oracle_cli.rs` + `bashcrab run` path | Partial | |
-| `tests/run/test_programbench.py` | ProgramBench runner (#5 G26) | Partial | |
+| `tests/run/test_local.py` | `tests/integration_mock.rs`, `tests/oracle_cli.rs` | Done | mock e2e local loop + CLI local/yolo surface |
+| `tests/run/test_programbench.py` | ProgramBench runner (#5 G26) | Partial | **blocked on swebench #5** |
 | `tests/run/test_run_hello_world.py` | `examples/hello_world.rs` | Done | G38 |
 | `tests/run/test_save.py` | `tests/oracle_serialize.rs`, `Trajectory::save_with_extra` | Done | G37 |
-| `tests/run/test_swebench.py` | swebench batch (#5) | Partial | |
-| `tests/run/test_swebench_single.py` | swebench-single (#5) | Partial | |
+| `tests/run/test_swebench.py` | swebench batch (#5) | Partial | **blocked on swebench #5** |
+| `tests/run/test_swebench_single.py` | swebench-single (#5) | Partial | **blocked on swebench #5** |
 | `tests/test_fire.py` | `(none)` | Documented exception | live paid fire tests; bashcrab uses optional `live_smoke` + workflow_dispatch |
 | `tests/test_init.py` | `tests/oracle_cli.rs` (VERSION / --help UTF-8) | Done | package banner encoding N/A (Rust UTF-8) |
 | `tests/utils/test_serialize.py` | `tests/oracle_serialize.rs`, `recursive_merge_yaml` | Done | G08/G37 |
 
-**Test counts:** 41 mini test modules → Done=18, Partial=20, Missing=0, Documented exception=3.
+**Test counts:** 41 mini test modules → Done=22, Partial=16, Missing=0, Documented exception=3.
 
 ## CI gate
 

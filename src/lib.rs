@@ -13,7 +13,9 @@ pub mod template;
 pub mod trajectory;
 pub mod tui;
 
-pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
+pub use agent::{
+    command_matches_whitelist, AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode,
+};
 pub use config::AppConfig;
 pub use env::{DockerEnvironment, Environment, LocalEnvironment};
 pub use error::{AgentFlowError, BashcrabError};

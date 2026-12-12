@@ -147,14 +147,21 @@ impl DefaultAgent {
     }
 
     fn action_whitelisted(&self, command: &str) -> bool {
-        self.config.whitelist_actions.iter().any(|pat| {
-            Regex::new(pat)
-                .ok()
-                .map(|re| re.is_match(command))
-                .unwrap_or(false)
-        })
+        command_matches_whitelist(command, &self.config.whitelist_actions)
     }
+}
 
+/// Whether `command` matches any whitelist regex (mini InteractiveAgent).
+pub fn command_matches_whitelist(command: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pat| {
+        Regex::new(pat)
+            .ok()
+            .map(|re| re.is_match(command))
+            .unwrap_or(false)
+    })
+}
+
+impl DefaultAgent {
     fn add_messages(&mut self, msgs: Vec<Message>) {
         for m in &msgs {
             self.ui.on_event(AgentEvent::MessageAdded {
