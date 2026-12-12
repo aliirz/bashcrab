@@ -103,7 +103,7 @@ pub struct ModelSection {
     pub max_retries: Option<u32>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
-#[serde(default)]
+    #[serde(default)]
     pub set_cache_control: Option<String>,
     #[serde(default)]
     pub multimodal_regex: Option<String>,

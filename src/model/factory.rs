@@ -34,7 +34,7 @@ pub enum ModelClass {
 impl ModelClass {
     pub fn parse(class: Option<&str>) -> std::result::Result<Self, String> {
         match class.map(str::trim).filter(|s| !s.is_empty()) {
-// D269: mini defaults empty model_class to litellm (liter-llm in bashcrab).
+            // D269: mini defaults empty model_class to litellm (liter-llm in bashcrab).
             None | Some("") | Some("litellm") | Some("LitellmModel") => Ok(Self::Litellm),
             Some("openrouter") | Some("OpenRouterModel") => Ok(Self::OpenRouter),
             Some("openrouter_textbased") | Some("OpenRouterTextbasedModel") => {
