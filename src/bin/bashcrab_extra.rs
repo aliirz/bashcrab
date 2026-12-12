@@ -154,14 +154,14 @@ enum ConfigAction {
 }
 
 fn print_help() {
-    eprintln!("bashcrab-extra — central entry point for extra commands\n");
-    eprintln!("Available sub-commands:\n");
-    eprintln!("  config                  Manage the global config file");
-    eprintln!("  inspect / i / inspector Browse trajectories");
-    eprintln!("  swebench                SWE-bench batch");
-    eprintln!("  swebench-single         SWE-bench single instance");
-    eprintln!("  programbench            ProgramBench batch");
-    eprintln!("\nRun `bashcrab-extra <cmd> --help` for details.");
+    // D436: mini-extra docstring list (no args / -h / unknown).
+    println!("This is the central entry point for all extra commands from mini-swe-agent.\n");
+    println!("Available sub-commands:\n");
+    println!("  config: Manage the global config file");
+    println!("  inspect or i or inspector: Run inspector (browse trajectories)");
+    println!("  swebench: Evaluate on SWE-bench (batch mode)");
+    println!("  swebench-single: Evaluate on SWE-bench (single instance)");
+    println!("  programbench: Run on ProgramBench (batch mode)");
 }
 
 fn print_config_help() {
@@ -175,6 +175,23 @@ fn print_config_help() {
     eprintln!("  path   Print the path to the global config file");
 }
 
+fn known_top_level(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "config"
+            | "inspect"
+            | "i"
+            | "inspector"
+            | "swebench"
+            | "swebench-single"
+            | "programbench"
+            | "-h"
+            | "--help"
+            | "--version"
+            | "-V"
+    )
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -184,6 +201,20 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let _ = load_global_dotenv();
+
+    // D436: no args / -h / unknown top-level → print subcommand list (mini-extra).
+    let argv: Vec<String> = std::env::args().collect();
+    match argv.get(1).map(String::as_str) {
+        None | Some("-h") | Some("--help") => {
+            print_help();
+            return Ok(());
+        }
+        Some(cmd) if !known_top_level(cmd) => {
+            print_help();
+            return Ok(());
+        }
+        _ => {}
+    }
 
     let cli = Cli::parse();
     match cli.command {

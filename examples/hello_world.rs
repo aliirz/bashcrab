@@ -1,117 +1,119 @@
-//! G38 — simplest library usage (mini `run/hello_world.py` spirit).
+//! G38 / D443 / D444 — simplest library usage (mini `run/hello_world.py`).
 //!
 //! ```bash
 //! export OPENAI_API_KEY=...   # or ANTHROPIC_API_KEY / OPENROUTER_API_KEY
 //! cargo run --example hello_world -- -t "echo hello from bashcrab"
-//! # or positional:
-//! cargo run --example hello_world -- "echo hello from bashcrab"
 //! ```
 //!
-//! For a richer CLI (config merge, TUI, docker), use the `bashcrab` binary.
-//! See README cookbook notes and [mini cookbook](https://mini-swe-agent.com/latest/advanced/cookbook/).
+//! Matches mini: `-t/--task` (prompt when omitted on TTY), `-m/--model` with
+//! prompt `"What model do you want to use?"`, `LitellmModel`, agent section from
+//! `default.yaml`, DEBUG logging.
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
+use bashcrab::config::AppConfig;
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
-use bashcrab::model::{ActionMode, CostTracking, LitellmConfig, LitellmModel};
+use bashcrab::model::{CostTracking, LitellmConfig, LitellmModel};
 use bashcrab::{Environment, Model};
 use clap::Parser;
+use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
 #[command(about = "Minimal bashcrab hello-world (library bindings)")]
 struct Args {
-    /// Task / problem statement (or pass as free positional args)
+    /// Task / problem statement (mini: prompt=True when omitted)
     #[arg(short = 't', long = "task")]
     task: Option<String>,
 
-    /// Positional task words when `-t` is omitted
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-    positional: Vec<String>,
-
-    /// Model id (OpenRouter / OpenAI-compatible)
+    /// Model name (defaults to MSWEA_MODEL_NAME; prompts when missing on TTY)
     #[arg(short = 'm', long = "model")]
     model: Option<String>,
-
-    /// OpenAI-compatible base URL
-    #[arg(long = "base-url", default_value = "https://openrouter.ai/api/v1")]
-    base_url: String,
-
-    /// Use text fences instead of native tool-calling
-    #[arg(long = "textbased")]
-    textbased: bool,
 
     /// Trajectory output path
     #[arg(short = 'o', long = "output", default_value = "hello.traj.json")]
     output: std::path::PathBuf,
 }
 
+fn prompt_line(msg: &str) -> Result<String> {
+    eprint!("{msg}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim().to_string())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    // D444: mini sets logging.DEBUG
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("debug")),
         )
         .init();
 
     let args = Args::parse();
-    let task = args
-        .task
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            if args.positional.is_empty() {
-                None
-            } else {
-                Some(args.positional.join(" "))
+    let tty = std::io::stdin().is_terminal();
+
+    let task = match args.task.filter(|s| !s.is_empty()) {
+        Some(t) => t,
+        None if tty => {
+            let t = prompt_line("Task/problem statement: ")?;
+            if t.is_empty() {
+                bail!("task is required (pass -t/--task)");
             }
-        })
-        .unwrap_or_else(|| "echo hello from bashcrab".into());
+            t
+        }
+        None => bail!("task is required (pass -t/--task)"),
+    };
 
-    let model_name = args
-        .model
-        .or_else(|| std::env::var("MSWEA_MODEL_NAME").ok())
-        .or_else(|| std::env::var("BASHCRAB_MODEL").ok())
-        .unwrap_or_else(|| "anthropic/claude-sonnet-4".into());
+    // D443: prompt text exact match with mini hello_world.
+    let model_name = match args.model.filter(|s| !s.is_empty()) {
+        Some(m) => m,
+        None => {
+            if let Ok(m) = std::env::var("MSWEA_MODEL_NAME") {
+                if !m.is_empty() {
+                    m
+                } else if tty {
+                    let m = prompt_line("What model do you want to use?")?;
+                    if m.is_empty() {
+                        bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
+                    }
+                    m
+                } else {
+                    bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
+                }
+            } else if tty {
+                let m = prompt_line("What model do you want to use?")?;
+                if m.is_empty() {
+                    bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
+                }
+                m
+            } else {
+                bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
+            }
+        }
+    };
 
-    // D443–D444: hello_world uses LitellmModel (liter-llm). openrouter/<model>
-    // still routes to native OpenRouter via factory when used through build_model.
+    // D444: LitellmModel + agent section from default.yaml
+    let builtin = AppConfig::builtin_default();
     let model = LitellmModel::new(LitellmConfig {
         model_name,
-        base_url: if args.base_url.contains("openrouter.ai") {
-            None
-        } else {
-            Some(args.base_url)
-        },
         api_key: std::env::var("OPENROUTER_API_KEY")
             .or_else(|_| std::env::var("OPENAI_API_KEY"))
             .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
             .ok(),
-        action_mode: if args.textbased {
-            ActionMode::TextBased
-        } else {
-            ActionMode::ToolCalling
-        },
         cost_tracking: CostTracking::IgnoreErrors,
         ..Default::default()
     })
-    .context("build model")?;
+    .context("build LitellmModel")?;
 
     let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
-    let cfg = AgentConfig {
-        system_template: "You are a helpful coding agent. Use the bash tool.".into(),
-        instance_template:
-            "Please solve: {{task}}\nWhen done, run: echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
-                .into(),
-        step_limit: 20,
-        cost_limit: 1.0,
-        wall_time_limit_seconds: 0,
-        max_consecutive_format_errors: 3,
-        output_path: Some(args.output),
-        mode: "yolo".into(),
-        whitelist_actions: Vec::new(),
-        confirm_exit: false,
-    };
+    let mut cfg = AgentConfig::from(&builtin.agent);
+    cfg.output_path = Some(args.output);
+    cfg.mode = bashcrab::agent::InteractiveMode::Yolo;
+    cfg.confirm_exit = false;
 
     let mut agent = DefaultAgent::new(
         Arc::new(model) as Arc<dyn Model>,

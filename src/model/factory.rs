@@ -167,6 +167,12 @@ impl ModelBuildOpts {
         // hosted_vllm/) are passed through unchanged — routing is the proxy's job.
         cfg.api_key = self.api_key.clone();
         cfg.model_kwargs = self.model_kwargs.clone();
+        // D278: promote api_base onto base_url when set.
+        if let Some(Value::String(api_base)) = self.model_kwargs.get("api_base") {
+            if !api_base.is_empty() {
+                cfg.base_url = api_base.trim_end_matches('/').to_string();
+            }
+        }
         if let Some(r) = &self.action_regex {
             cfg.action_regex = r.clone();
         }
@@ -228,6 +234,14 @@ impl ModelBuildOpts {
         }
         cfg.api_key = self.api_key.clone();
         cfg.model_kwargs = self.model_kwargs.clone();
+        // D278: promote api_base onto base_url when set (litellm kwargs).
+        if cfg.base_url.as_ref().map(|s| s.is_empty()).unwrap_or(true) {
+            if let Some(Value::String(api_base)) = self.model_kwargs.get("api_base") {
+                if !api_base.is_empty() {
+                    cfg.base_url = Some(api_base.trim_end_matches('/').to_string());
+                }
+            }
+        }
         if let Some(r) = &self.action_regex {
             cfg.action_regex = r.clone();
         }

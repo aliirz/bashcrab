@@ -316,11 +316,40 @@ impl OpenRouterModel {
     }
 
     fn endpoint_url(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
+        // D278: model_kwargs.api_base overrides configured base_url.
+        let base = self
+            .config
+            .model_kwargs
+            .get("api_base")
+            .and_then(|v| v.as_str())
+            .unwrap_or(self.config.base_url.as_str())
+            .trim_end_matches('/');
+        if base.ends_with("/chat/completions") || base.ends_with("/responses") {
+            return base.to_string();
+        }
         match self.config.api_style {
             ApiStyle::ChatCompletions => format!("{base}/chat/completions"),
             ApiStyle::Responses => format!("{base}/responses"),
         }
+    }
+
+    /// Effective OpenAI-compatible base after `model_kwargs.api_base` (D278).
+    pub fn effective_base_url(&self) -> String {
+        self.config
+            .model_kwargs
+            .get("api_base")
+            .and_then(|v| v.as_str())
+            .unwrap_or(self.config.base_url.as_str())
+            .trim_end_matches('/')
+            .to_string()
+    }
+
+    /// `custom_llm_provider` from model_kwargs when present (D278).
+    pub fn custom_llm_provider(&self) -> Option<&str> {
+        self.config
+            .model_kwargs
+            .get("custom_llm_provider")
+            .and_then(|v| v.as_str())
     }
 
     fn apply_auth_headers(
@@ -408,7 +437,8 @@ impl OpenRouterModel {
         };
         if let Value::Object(map) = &mut body {
             for (k, v) in &self.config.model_kwargs {
-                if k == "drop_params" {
+                // D278: routing knobs, not body fields.
+                if k == "drop_params" || k == "api_base" || k == "custom_llm_provider" {
                     continue;
                 }
                 map.insert(k.clone(), v.clone());

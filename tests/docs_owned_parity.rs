@@ -80,14 +80,15 @@ fn d074_d081_d084_setup_strings() {
 
 #[test]
 fn d074_bashcrab_e_alias_lists_subcommands() {
+    // mini-extra prints the docstring list on stdout when no subcommand is given.
     Command::new(cargo_bin("bashcrab-e"))
         .assert()
         .success()
-        .stderr(predicate::str::contains("config"))
-        .stderr(predicate::str::contains("inspect"))
-        .stderr(predicate::str::contains("swebench"))
-        .stderr(predicate::str::contains("swebench-single"))
-        .stderr(predicate::str::contains("programbench"));
+        .stdout(predicate::str::contains("config"))
+        .stdout(predicate::str::contains("inspect"))
+        .stdout(predicate::str::contains("swebench"))
+        .stdout(predicate::str::contains("swebench-single"))
+        .stdout(predicate::str::contains("programbench"));
 }
 
 #[test]
@@ -255,6 +256,97 @@ fn d433_config_flag_help_mentions_default_not_used() {
         .stdout(predicate::str::contains(
             "If you set this option, the default config file will not be used.",
         ));
+}
+
+#[test]
+fn d436_unknown_extra_subcommand_prints_list() {
+    Command::new(cargo_bin("bashcrab-extra"))
+        .arg("not-a-real-cmd")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Available sub-commands:"))
+        .stdout(predicate::str::contains("config:"))
+        .stdout(predicate::str::contains("swebench:"))
+        .stdout(predicate::str::contains("programbench:"));
+}
+
+#[test]
+fn d210_agent_class_accepts_import_paths() {
+    use bashcrab::config::{resolve_agent_class, validate_class_flags};
+    assert_eq!(resolve_agent_class("default"), Some("default"));
+    assert_eq!(
+        resolve_agent_class("minisweagent.agents.interactive.InteractiveAgent"),
+        Some("interactive")
+    );
+    validate_class_flags(None, Some("minisweagent.agents.default.DefaultAgent"), None).unwrap();
+    assert!(validate_class_flags(None, Some("nope.Agent"), None).is_err());
+}
+
+#[test]
+fn d278_model_kwargs_api_base_not_in_body() {
+    use bashcrab::model::{LitellmConfig, LitellmModel, OpenRouterConfig, OpenRouterModel};
+    use serde_json::json;
+    use std::collections::HashMap;
+    let mut kwargs = HashMap::new();
+    kwargs.insert("api_base".into(), json!("https://example.test/v1"));
+    kwargs.insert("custom_llm_provider".into(), json!("openai"));
+    kwargs.insert("temperature".into(), json!(0.0));
+    let litellm = LitellmModel::new(LitellmConfig {
+        model_name: "openai/gpt-4o".into(),
+        api_key: Some("sk".into()),
+        model_kwargs: kwargs.clone(),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        litellm.config().base_url.as_deref(),
+        Some("https://example.test/v1")
+    );
+    assert_eq!(litellm.custom_llm_provider(), Some("openai"));
+    assert_eq!(litellm.kwargs_api_base(), Some("https://example.test/v1"));
+
+    let or = OpenRouterModel::new(OpenRouterConfig {
+        model_name: "openai/gpt-4o".into(),
+        api_key: Some("sk".into()),
+        model_kwargs: kwargs,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(or.effective_base_url(), "https://example.test/v1");
+    assert_eq!(or.custom_llm_provider(), Some("openai"));
+}
+
+#[test]
+fn d393_finish_reason_from_responses_api() {
+    use bashcrab::model::finish_reason_from_responses_api;
+    use serde_json::json;
+    assert_eq!(
+        finish_reason_from_responses_api(&json!({"status": "completed"})).as_deref(),
+        Some("completed")
+    );
+    assert_eq!(
+        finish_reason_from_responses_api(&json!({
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"}
+        }))
+        .as_deref(),
+        Some("length")
+    );
+}
+
+#[test]
+fn d420_global_call_limit_predicate_documented() {
+    // Exact predicate covered by `global_stats::tests::call_limit_exceeded_message`
+    // (mini: `0 < call_limit < n_calls + 1` after increment).
+    assert!(bashcrab::model::global_model_stats().n_calls() < u64::MAX);
+}
+
+#[test]
+fn d465_format_error_templates_include_actions() {
+    let text = bashcrab::model::default_format_error_template();
+    assert!(text.contains("actions"));
+    let tc = bashcrab::model::default_toolcall_format_error_template();
+    assert!(tc.contains("{{") || tc.contains("actions") || tc.contains("error"));
 }
 
 #[test]

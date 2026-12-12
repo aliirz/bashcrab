@@ -20,7 +20,9 @@ pub mod tui;
 pub mod utils;
 
 pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
-pub use config::{get_config_path, resolve_model_name, validate_class_flags, AppConfig};
+pub use config::{
+    get_config_path, resolve_agent_class, resolve_model_name, validate_class_flags, AppConfig,
+};
 pub use env::{DockerEnvironment, Environment, LocalEnvironment};
 pub use error::{AgentFlowError, BashcrabError};
 pub use global_config::{

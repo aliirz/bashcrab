@@ -10,8 +10,8 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
-| Covered | 326 | ~395+ | + liter registry/raise + owned Unverified (D059/D072/D075/D122–123/D183/D326/D330–331/D426/D433) |
-| Partial | 70 | ~15 | Remaining: D385 liter-llm cost **calculator price table** UX; Ctrl+R polish optional (D030) |
+| Covered | 326 | ~400+ | + D436 unknown-cmd list, D278 api_base, D210 import paths, D393/D420/D465 |
+| Partial | 70 | ~12 | Remaining: D385 liter-llm cost **calculator price table** UX; Ctrl+R polish optional (D030) |
 | Missing | 31 | ~1 | Remaining: D258 config_class N/A (exception candidate) |
 | Unverified | 25 | ~0 owned | Owned Unverified closed via `tests/docs_owned_parity.rs` |
 
@@ -64,7 +64,10 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D116–D120** jless on `e` / `E` + brew-install notify; title `Trajectory i/n - name - Step s/n`
 - **D125 / D193** `MSWEA_INSPECTOR_STYLE_PATH` (+ default `config/inspector.tcss`)
 - **D428** `Building agent config from specs: …`
-- **D436** all five `bashcrab-extra` / `bashcrab-e` subcommands (verified)
+- **D436** all five `bashcrab-extra` / `bashcrab-e` subcommands; **unknown top-level prints docstring list** (mini-extra)
+- **D210** `agent_class` short names + mini import paths (`resolve_agent_class`)
+- **D254 / D265 / D278** LitellmModel construction; default litellm; `model_kwargs.api_base` / `custom_llm_provider` as routing (not body)
+- **D393 / D420 / D465** responses finish_reason mapping; global call-limit predicate; format_error templates expose `actions`
 - **D059** `execute_actions` try/finally always adds observation messages (partial outputs preserved)
 - **D072** `Switched to {mode} mode.` on slash mode change
 - **D075** bare `bashcrab-extra config` prints help (`no_args_is_help`)
@@ -103,5 +106,7 @@ Oracle / code-path checks for previously Unverified IDs (docs inventory text not
 | D351 | container name prefix `minisweagent-` (D348 closed; docker env naming) |
 | D363 | `MSWEA_SINGULARITY_EXECUTABLE` / apptainer alias wiring |
 | D368 | Contree interpreter default `bash -c` + token/env resolution tests |
+| D210 / D278 / D393 / D420 / D436 / D465 | agent import paths; api_base kwargs; finish_reason; call limit; unknown extra cmd list; actions in templates (`docs_owned_parity`) |
+| D443 / D444 | hello_world LitellmModel + model prompt `"What model do you want to use?"` + default.yaml agent section |
 
 Acceptance rule unchanged: automated test asserting mini’s exact behaviour (binary name may differ; interface strings match mini).

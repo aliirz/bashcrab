@@ -567,6 +567,29 @@ pub fn resolve_model_name(cli_model: Option<&str>, config: &AppConfig) -> Result
     ))
 }
 
+/// Resolve agent class short name or mini import path (D210).
+///
+/// Returns `"default"` or `"interactive"`.
+pub fn resolve_agent_class(spec: &str) -> Option<&'static str> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "default" | "minisweagent.agents.default.defaultagent" => Some("default"),
+        "interactive" | "minisweagent.agents.interactive.interactiveagent" => Some("interactive"),
+        other => {
+            let leaf = other.rsplit(['.', ':']).next().unwrap_or(other);
+            match leaf {
+                "defaultagent" => Some("default"),
+                "interactiveagent" => Some("interactive"),
+                _ => None,
+            }
+        }
+    }
+}
+
 /// Validate `--model-class` / `--agent-class` / `--environment-class` (G16).
 pub fn validate_class_flags(
     model_class: Option<&str>,
@@ -597,13 +620,11 @@ pub fn validate_class_flags(
         }
     }
     if let Some(c) = agent_class {
-        match c.to_ascii_lowercase().as_str() {
-            "default" | "interactive" => {}
-            other => {
-                return Err(BashcrabError::Config(format!(
-                    "unknown --agent-class `{other}` (expected: default | interactive)"
-                )));
-            }
+        // D210: accept short names and mini import paths.
+        if resolve_agent_class(c).is_none() {
+            return Err(BashcrabError::Config(format!(
+                "unknown --agent-class `{c}` (Unknown agent type: {c}, available: default, interactive)"
+            )));
         }
     }
     if let Some(c) = environment_class {

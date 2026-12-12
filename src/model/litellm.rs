@@ -235,7 +235,20 @@ pub type LitellmTextbasedModel = LitellmModel;
 pub type LitellmResponseModel = LitellmModel;
 
 impl LitellmModel {
-    pub fn new(config: LitellmConfig) -> Result<Self> {
+    pub fn new(mut config: LitellmConfig) -> Result<Self> {
+        // D278: promote model_kwargs.api_base onto base_url (litellm.completion kwargs).
+        if config
+            .base_url
+            .as_ref()
+            .map(|s| s.is_empty())
+            .unwrap_or(true)
+        {
+            if let Some(Value::String(api_base)) = config.model_kwargs.get("api_base") {
+                if !api_base.is_empty() {
+                    config.base_url = Some(api_base.trim_end_matches('/').to_string());
+                }
+            }
+        }
         maybe_load_registry(config.litellm_model_registry.as_deref())?;
         let client = build_liter_client(&config)?;
         Ok(Self {
@@ -309,7 +322,9 @@ impl LitellmModel {
         }
         let mut map = serde_json::Map::new();
         for (k, v) in &self.config.model_kwargs {
-            if k == "drop_params" {
+            // D278: api_base / custom_llm_provider are routing knobs (litellm.completion
+            // kwargs), not JSON body fields.
+            if k == "drop_params" || k == "api_base" || k == "custom_llm_provider" {
                 continue;
             }
             map.insert(k.clone(), v.clone());
@@ -319,6 +334,22 @@ impl LitellmModel {
         } else {
             Some(Value::Object(map))
         }
+    }
+
+    /// D278: `model_kwargs.api_base` when present.
+    pub fn kwargs_api_base(&self) -> Option<&str> {
+        self.config
+            .model_kwargs
+            .get("api_base")
+            .and_then(|v| v.as_str())
+    }
+
+    /// D278: `model_kwargs.custom_llm_provider` when present.
+    pub fn custom_llm_provider(&self) -> Option<&str> {
+        self.config
+            .model_kwargs
+            .get("custom_llm_provider")
+            .and_then(|v| v.as_str())
     }
 
     async fn chat_once(
@@ -909,5 +940,32 @@ mod tests {
         assert_eq!(c.action_mode, ActionMode::ToolCalling);
         assert_eq!(c.api_style, ApiStyle::ChatCompletions);
         assert!(c.base_url.is_none());
+    }
+
+    #[test]
+    fn d278_api_base_kwargs_promoted_and_stripped_from_body() {
+        let mut kwargs = HashMap::new();
+        kwargs.insert(
+            "api_base".into(),
+            Value::String("https://proxy.example/v1".into()),
+        );
+        kwargs.insert("custom_llm_provider".into(), Value::String("openai".into()));
+        kwargs.insert("temperature".into(), Value::from(0.0));
+        let m = LitellmModel::new(LitellmConfig {
+            model_name: "openai/gpt-4o".into(),
+            api_key: Some("sk".into()),
+            model_kwargs: kwargs,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            m.config().base_url.as_deref(),
+            Some("https://proxy.example/v1")
+        );
+        assert_eq!(m.custom_llm_provider(), Some("openai"));
+        let body = m.merge_kwargs_into_extra_body().unwrap();
+        assert!(body.get("api_base").is_none());
+        assert!(body.get("custom_llm_provider").is_none());
+        assert_eq!(body.get("temperature"), Some(&Value::from(0.0)));
     }
 }
