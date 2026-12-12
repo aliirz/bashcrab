@@ -1,4 +1,4 @@
-base_url = "http://127.0.0.1:1111"
+base_url = "https://bashcrab.sh"
 title = "bashcrab manual"
 build_search_index = false
 

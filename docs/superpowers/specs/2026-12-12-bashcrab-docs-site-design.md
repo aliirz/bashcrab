@@ -85,7 +85,7 @@ These were proposed in the design conversation and not objected to. Ali can reje
 - **Chart drawing.** Hairline axes. No gradient fills, no glow, no 3D. bashcrab's series in coral. The other two in two steps of the gray ramp. Static SVG generated at build from the JSON, so the page does not need a chart library.
 - **Numbers on the overview.** None. "Written in Rust" is the sentence. The 2026-12-12 cloud-VM figure (about 2 ms vs mini's 254 ms for `--help`) stays out of the manual until someone remeasures on a machine we would stand behind, and even then it belongs on the benchmarks page with the host written next to it.
 - **Where the site lives.** `site/` at the repo root of a branch cut from `cursor/parity-integ-54c8`. Do not commit it to `main`. Do not put Zola source in `docs/`. The integration branch already uses `docs/cookbook.md` for crate-level notes. The website cookbook is its own page.
-- **Going live.** Local `zola serve` is in scope. GitHub Pages, a custom domain, and a link from the README are not, until Ali asks.
+- **Going live.** Prepared, not published. `site/config.toml` uses `base_url = "https://bashcrab.sh"`, `site/static/CNAME` names the domain, and `.github/workflows/pages.yml` runs only on manual dispatch. `site/DEPLOY.md` lists the DNS records and repository settings. Ali owns `bashcrab.sh` as of 2026-12-12, and no DNS record answered on that date. Ownership is not authorization to deploy; the first manual run is the flip, and the README link waits for it.
 
 ## Site shape
 
