@@ -406,13 +406,12 @@ impl OpenRouterModel {
         let text = resp.text().await?;
         let code = status.as_u16();
 
+        // G02 / G34: abort immediately on non-retryable client errors
+        // (align with parity-live #10: 400/401/403/404/422 never retry).
         if code == 401 || code == 403 {
             return Err(BashcrabError::Auth(format!(
                 "Authentication failed ({status}): {text}"
             )));
-        }
-        if code == 404 {
-            return Err(BashcrabError::Model(format!("NotFound ({status}): {text}")));
         }
         let lower = text.to_lowercase();
         if lower.contains("context length")
@@ -424,13 +423,23 @@ impl OpenRouterModel {
                 "ContextWindowExceeded ({status}): {text}"
             )));
         }
-        if code == 429 || status.is_server_error() {
+        // Retry only 408, 429, and 5xx (plus transport errors in is_retryable).
+        if code == 408 || code == 429 || status.is_server_error() {
             return Err(BashcrabError::Model(format!(
-                "retryable HTTP {status}: {text}"
+                "retryable HTTP {code}: {text}"
+            )));
+        }
+        if code == 404 {
+            return Err(BashcrabError::Model(format!("NotFound ({status}): {text}")));
+        }
+        if matches!(code, 400 | 422) || status.is_client_error() {
+            // Invalid model id, bad request, etc. — never retry.
+            return Err(BashcrabError::Model(format!(
+                "ClientError HTTP {code}: {text}"
             )));
         }
         if !status.is_success() {
-            return Err(BashcrabError::Model(format!("HTTP {status}: {text}")));
+            return Err(BashcrabError::Model(format!("HTTP {code}: {text}")));
         }
 
         serde_json::from_str(&text)
@@ -442,17 +451,40 @@ impl OpenRouterModel {
             BashcrabError::Auth(_) => false,
             BashcrabError::Other(s) if s == "interrupted" => false,
             BashcrabError::Model(s) => {
-                let l = s.to_lowercase();
-                l.contains("retryable")
-                    || l.contains("429")
-                    || l.contains("500")
-                    || l.contains("502")
-                    || l.contains("503")
-                    || l.contains("504")
+                // Only explicit retryable marker (408/429/5xx). Never substring-match bare "400".
+                if let Some(code) = Self::http_code_from_error(s) {
+                    return matches!(code, 408 | 429 | 500..=599);
+                }
+                s.to_lowercase().contains("retryable")
             }
+            // Transport / network failures are retryable.
             BashcrabError::Http(_) => true,
             _ => false,
         }
+    }
+
+    fn http_code_from_error(s: &str) -> Option<u16> {
+        // Prefer "retryable HTTP NNN" / "ClientError HTTP NNN" / "HTTP NNN"
+        for prefix in [
+            "retryable HTTP ",
+            "ClientError HTTP ",
+            "NotFound (",
+            "HTTP ",
+        ] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(code) = digits.parse() {
+                    return Some(code);
+                }
+            }
+        }
+        // Fallback: first 3-digit token after "HTTP"
+        if let Some(idx) = s.find("HTTP ") {
+            let rest = &s[idx + 5..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            return digits.parse().ok();
+        }
+        None
     }
 
     async fn request_with_retries(&self, messages: &[Value]) -> Result<Value> {
