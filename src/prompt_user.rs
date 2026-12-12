@@ -9,7 +9,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// Exact multiline bottom toolbar text from mini (HTML stripped to plain).
 pub const MULTILINE_TOOLBAR: &str =
@@ -60,15 +60,15 @@ pub fn append_file_history(path: &Path, entry: &str) -> io::Result<()> {
         .create(true)
         .append(true)
         .open(path)?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs_f64())
-        .unwrap_or(0.0);
-    writeln!(f, "# {ts:.6}")?;
+    // prompt_toolkit FileHistory uses datetime.datetime.now(), including microseconds.
+    writeln!(
+        f,
+        "\n# {}",
+        chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.6f")
+    )?;
     for line in entry.lines() {
         writeln!(f, "+{line}")?;
     }
-    writeln!(f)?;
     Ok(())
 }
 

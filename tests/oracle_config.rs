@@ -13,7 +13,7 @@ fn builtin_default_and_mini_configs_parse() {
     let def = AppConfig::builtin_default();
     assert!(def.agent.system_template.contains("bash") || !def.agent.system_template.is_empty());
     assert!(def.agent.instance_template.contains("{{task}}"));
-    assert!(def.agent.cost_limit > 0.0);
+    assert_eq!(def.agent.cost_limit, 0.0);
 
     for name in ["mini.yaml", "mini_textbased.yaml", "default.yaml"] {
         let cfg = AppConfig::load_layered(&[PathBuf::from(name)]).expect(name);

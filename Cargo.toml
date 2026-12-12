@@ -32,6 +32,7 @@ async-trait = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.28"
 ctrlc = "3"
+chrono = { version = "0.4.39", default-features = false, features = ["clock", "std"] }
 dirs = "5"
 dotenvy = "0.15"
 liter-llm = { version = "=3.0.4", default-features = true }

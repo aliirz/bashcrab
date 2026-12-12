@@ -176,6 +176,7 @@ async fn run_with_timeout(
         cmd.env(k, v);
     }
 
+    let seen = crate::agent::ctrl_c_count();
     let mut child = cmd.spawn().map_err(|e| ExecError {
         kind: "SpawnError".into(),
         message: e.to_string(),
@@ -185,15 +186,27 @@ async fn run_with_timeout(
     let pid = child.id();
     let mut stdout = child.stdout.take().expect("stdout piped");
 
-    let stdout_task = tokio::spawn(async move {
+    let mut stdout_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf).await;
         buf
     });
 
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
-        Ok(Ok(status)) => {
-            let out = stdout_task.await.unwrap_or_default();
+    let mut interrupted = false;
+    let waited = tokio::select! {
+        biased;
+        _ = crate::agent::wait_for_ctrl_c(seen) => {
+            interrupted = true;
+            None
+        }
+        result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+            let status = child.wait().await?;
+            let out = (&mut stdout_task).await.unwrap_or_default();
+            Ok::<_, std::io::Error>((status, out))
+        }) => Some(result),
+    };
+    match waited {
+        Some(Ok(Ok((status, out)))) => {
             let combined = String::from_utf8_lossy(&out).into_owned();
             let returncode = status.code().unwrap_or_else(|| {
                 #[cfg(unix)]
@@ -213,12 +226,12 @@ async fn run_with_timeout(
                 extra: HashMap::new(),
             })
         }
-        Ok(Err(e)) => Err(ExecError {
+        Some(Ok(Err(e))) => Err(ExecError {
             kind: "WaitError".into(),
             message: e.to_string(),
             partial_output: None,
         }),
-        Err(_elapsed) => {
+        None | Some(Err(_)) => {
             if let Some(id) = pid {
                 let _ = killpg(Pid::from_raw(id as i32), Signal::SIGKILL);
             }
@@ -226,6 +239,14 @@ async fn run_with_timeout(
             let _ = child.wait().await;
             let out = stdout_task.await.unwrap_or_default();
             let combined = String::from_utf8_lossy(&out).into_owned();
+            if interrupted {
+                return Ok(CommandOutput {
+                    output: combined,
+                    returncode: -2,
+                    exception_info: String::new(),
+                    extra: HashMap::from([("exception_type".into(), json!("KeyboardInterrupt"))]),
+                });
+            }
             Err(ExecError {
                 kind: "TimeoutExpired".into(),
                 message: format!("Command timed out after {timeout_secs} seconds"),

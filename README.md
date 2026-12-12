@@ -31,15 +31,10 @@ Requires Rust **1.89 or newer** (MSRV in `Cargo.toml`). System packages older th
 
 | Code | Meaning |
 |------|---------|
-| 0 | `Submitted` (success) |
-| 1 | Other failure / unknown `exit_status` |
-| 2 | `LimitsExceeded` |
-| 3 | `RepeatedFormatError` |
-| 4 | `AuthenticationError` |
-| 5 | `TimeExceeded` |
+| 0 | Normal agent-flow exit: `Submitted`, `LimitsExceeded`, `TimeExceeded`, or `RepeatedFormatError` |
+| 1 | Uncaught exception; the trajectory is saved before the error propagates |
 
-Non-`Submitted` runs always exit non-zero.
-
+Exit status names in trajectories preserve the exception class name.
 
 ## Quickstart (OpenRouter)
 

@@ -17,10 +17,10 @@ fn config_set_and_unset() {
         .args(["config", "set", "BASHCRAB_MODEL", "openai/gpt-4o"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("set BASHCRAB_MODEL"));
+        .stdout(predicate::str::contains("set BASHCRAB_MODEL").not());
 
     let dotenv = fs::read_to_string(env_dir.join(".env")).unwrap();
-    assert!(dotenv.contains("BASHCRAB_MODEL=openai/gpt-4o"));
+    assert!(dotenv.contains("BASHCRAB_MODEL='openai/gpt-4o'"));
 
     Command::new(cargo_bin("bashcrab-extra"))
         .env("BASHCRAB_GLOBAL_CONFIG_DIR", &env_dir)

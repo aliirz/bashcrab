@@ -1,7 +1,7 @@
 //! SWE-bench batch / single runners (mini-extra `swebench` parity).
 
 mod dataset;
-mod progress;
+pub mod progress;
 mod run;
 
 pub use dataset::{

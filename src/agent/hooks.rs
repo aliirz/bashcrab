@@ -33,6 +33,7 @@ pub enum ConfirmDecision {
 pub enum LimitDecision {
     Raise { step_limit: u32, cost_limit: f64 },
     Stop,
+    Error { kind: &'static str, message: String },
 }
 
 /// Result of prompting the user for a bash command in human mode.
@@ -81,6 +82,8 @@ pub enum AgentEvent {
 pub trait UiSink: Send {
     fn on_event(&mut self, event: AgentEvent);
 
+    fn on_step(&mut self, _next_call: u64, _cost: f64) {}
+
     async fn confirm_command(
         &mut self,
         thought: &str,
@@ -97,6 +100,11 @@ pub trait UiSink: Send {
     ) -> LimitDecision;
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision;
+
+    /// Input failures must escape after the agent saves its trajectory.
+    fn input_error(&self) -> Option<&str> {
+        None
+    }
 
     fn take_queued_instruction(&mut self) -> Option<String> {
         None
@@ -126,9 +134,10 @@ pub type UiHandle = Box<dyn UiSink>;
 pub struct PlainUi {
     pub mode: InteractiveMode,
     pub yolo: bool,
-    stdout_is_tty: bool,
+    stdin_is_tty: bool,
     n_calls: u64,
     cost: f64,
+    input_error: Option<&'static str>,
 }
 
 impl PlainUi {
@@ -136,9 +145,10 @@ impl PlainUi {
         Self {
             mode: InteractiveMode::Yolo,
             yolo: true,
-            stdout_is_tty: false,
+            stdin_is_tty: atty_stdin(),
             n_calls: 0,
             cost: 0.0,
+            input_error: None,
         }
     }
 
@@ -146,9 +156,10 @@ impl PlainUi {
         Self {
             mode: InteractiveMode::Confirm,
             yolo: false,
-            stdout_is_tty: atty_stdin(),
+            stdin_is_tty: atty_stdin(),
             n_calls: 0,
             cost: 0.0,
+            input_error: None,
         }
     }
 
@@ -167,6 +178,13 @@ fn atty_stdin() -> bool {
 
 #[async_trait]
 impl UiSink for PlainUi {
+    fn on_step(&mut self, _: u64, _: f64) {
+        eprintln!("{STEP_RULE}");
+    }
+    fn input_error(&self) -> Option<&str> {
+        self.input_error
+    }
+
     fn on_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::RunStarted { task } => {
@@ -175,8 +193,6 @@ impl UiSink for PlainUi {
             AgentEvent::QueryStarted { step, cost } => {
                 self.n_calls = step;
                 self.cost = cost;
-                // D330 — mini `console.print(Rule())` before each step.
-                eprintln!("{STEP_RULE}");
                 // Spinner-equivalent status line (D051).
                 eprintln!("Waiting for the LM to respond...");
             }
@@ -395,37 +411,47 @@ impl UiSink for PlainUi {
         cost_limit: f64,
     ) -> LimitDecision {
         // mini: non-interactive → raise LimitsExceeded (Stop) without prompting.
-        if !self.stdout_is_tty {
+        if !self.stdin_is_tty {
             return LimitDecision::Stop;
         }
         // Exact mini InteractiveAgent.query LimitsExceeded prompt.
         println!(
-            "Limits exceeded. Limits: {step_limit} steps, ${cost_limit}.\n\
+            "Limits exceeded. Limits: {step_limit} steps, ${cost_limit:?}.\n\
              Current spend: {steps} steps, ${cost:.2}."
         );
         print!("New step limit: ");
         let _ = io::stdout().flush();
-        let mut step_line = String::new();
-        if io::stdin().read_line(&mut step_line).is_err() {
-            return LimitDecision::Stop;
-        }
-        let step_line = step_line.trim();
-        if step_line.is_empty() {
-            return LimitDecision::Stop;
-        }
+        let Some(step_line) = read_user_line_raw() else {
+            return LimitDecision::Error {
+                kind: "EOFError",
+                message: String::new(),
+            };
+        };
+        let new_steps: u32 = match step_line.trim().parse() {
+            Ok(n) => n,
+            Err(_) => {
+                return LimitDecision::Error {
+                    kind: "ValueError",
+                    message: format!("invalid literal for int() with base 10: {step_line:?}"),
+                }
+            }
+        };
         print!("New cost limit: ");
         let _ = io::stdout().flush();
-        let mut cost_line = String::new();
-        if io::stdin().read_line(&mut cost_line).is_err() {
-            return LimitDecision::Stop;
-        }
-        let new_steps: u32 = match step_line.parse() {
-            Ok(n) => n,
-            Err(_) => return LimitDecision::Stop,
+        let Some(cost_line) = read_user_line_raw() else {
+            return LimitDecision::Error {
+                kind: "EOFError",
+                message: String::new(),
+            };
         };
         let new_cost: f64 = match cost_line.trim().parse() {
             Ok(n) => n,
-            Err(_) => return LimitDecision::Stop,
+            Err(_) => {
+                return LimitDecision::Error {
+                    kind: "ValueError",
+                    message: format!("could not convert string to float: {cost_line:?}"),
+                }
+            }
         };
         LimitDecision::Raise {
             step_limit: new_steps,
@@ -435,15 +461,13 @@ impl UiSink for PlainUi {
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
         // mini `_check_for_new_task_or_submit` with slash handling.
-        if !self.stdout_is_tty {
-            return ConfirmDecision::Quit;
-        }
-        println!("{submission}");
+        let _ = submission;
         loop {
             // D060
             print!("Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ");
             let _ = io::stdout().flush();
             let Some(raw) = read_user_line_raw() else {
+                self.input_error = Some("EOFError");
                 return ConfirmDecision::Quit;
             };
             match handle_slash_line(self.mode, &raw) {
@@ -535,9 +559,6 @@ impl UiSink for PlainUi {
                     if text.is_empty() {
                         continue;
                     }
-                    if text == "/q" || text == "q" {
-                        return HumanCommandResult::Quit;
-                    }
                     return HumanCommandResult::Command(text.to_string());
                 }
             }
@@ -550,7 +571,10 @@ impl UiSink for PlainUi {
             print!("> ");
             let _ = io::stdout().flush();
             let line = match read_user_line_raw() {
-                None => return finalize_interrupt_note(""),
+                None => {
+                    self.input_error = Some("EOFError");
+                    return String::new();
+                }
                 Some(l) => l,
             };
             match handle_slash_line(self.mode, &line) {
@@ -585,11 +609,46 @@ impl UiSink for PlainUi {
 }
 
 fn read_user_line_raw() -> Option<String> {
-    let mut line = String::new();
-    match io::stdin().read_line(&mut line) {
-        Ok(0) => None, // EOF
-        Err(_) => None,
-        Ok(_) => Some(line.trim_end_matches(['\r', '\n']).to_string()),
+    let seen = crate::agent::ctrl_c_count();
+    let mut bytes = Vec::new();
+    loop {
+        if crate::agent::ctrl_c_count() != seen {
+            return None;
+        }
+        let mut fd = nix::libc::pollfd {
+            fd: 0,
+            events: nix::libc::POLLIN,
+            revents: 0,
+        };
+        // Read one byte without a buffered reader: polling fd 0 must not miss
+        // bytes prefetched by a previous prompt. EOF and SIGINT both unblock.
+        let ready = unsafe { nix::libc::poll(&mut fd, 1, 50) };
+        if ready < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return None;
+        }
+        if ready == 0 {
+            continue;
+        }
+        let mut byte = 0u8;
+        let n = unsafe { nix::libc::read(0, (&mut byte as *mut u8).cast(), 1) };
+        if n <= 0 {
+            return if bytes.is_empty() {
+                None
+            } else {
+                Some(String::from_utf8_lossy(&bytes).into_owned())
+            };
+        }
+        if byte == b'\n' {
+            return Some(
+                String::from_utf8_lossy(&bytes)
+                    .trim_end_matches('\r')
+                    .to_string(),
+            );
+        }
+        bytes.push(byte);
     }
 }
 

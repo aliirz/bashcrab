@@ -631,10 +631,13 @@ pub fn validate_class_flags(
         match c.to_ascii_lowercase().as_str() {
             "local" | "docker" | "podman" | "singularity" | "apptainer" | "bubblewrap"
             | "bwrap" | "remote" | "swerex_docker" | "swerex_modal" | "contree" => {}
-            other => {
-                return Err(BashcrabError::Config(format!(
-                    "unknown --environment-class `{other}` (expected: local | docker | podman | singularity | apptainer | bubblewrap | remote | swerex_docker | swerex_modal | contree)"
-                )));
+            _ if crate::env::environment_aliases()
+                .iter()
+                .any(|(_, path)| *path == c) => {}
+            _ => {
+                return Err(BashcrabError::Config(
+                    crate::env::unknown_environment_message(c),
+                ));
             }
         }
     }
@@ -779,7 +782,7 @@ mod tests {
         let cfg = AppConfig::builtin_default();
         assert!(cfg.agent.system_template.contains("bash"));
         assert!(cfg.agent.instance_template.contains("{{task}}"));
-        assert_eq!(cfg.agent.cost_limit, 3.0);
+        assert_eq!(cfg.agent.cost_limit, 0.0);
     }
 
     #[test]

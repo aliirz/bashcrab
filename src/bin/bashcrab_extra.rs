@@ -139,14 +139,15 @@ enum Commands {
 
 #[derive(Subcommand, Debug)]
 enum ConfigAction {
+    /// Setup the global config file.
     Setup,
+    /// Set a key in the global config file.
     Set {
         key: Option<String>,
         value: Option<String>,
     },
-    Unset {
-        key: Option<String>,
-    },
+    /// Unset a key in the global config file.
+    Unset { key: Option<String> },
     /// Open the global config file in $EDITOR
     Edit,
     /// Print the path to the global config file
@@ -165,7 +166,7 @@ fn print_help() {
 }
 
 fn print_config_help() {
-    eprintln!("Manage the global config file\n");
+    eprintln!("Utility to manage the global config file.\n\nYou can also directly edit the `.env` file in the config directory.\n\nIt is located at {}.\n", global_config_file().display());
     eprintln!("Usage: bashcrab-extra config <COMMAND>\n");
     eprintln!("Commands:");
     eprintln!("  setup  Interactive first-run / revisit setup");
@@ -200,6 +201,7 @@ async fn main() -> Result<()> {
         )
         .with_writer(std::io::stderr)
         .init();
+    bashcrab::global_config::print_startup();
     let _ = load_global_dotenv();
 
     // D436: no args / -h / unknown top-level → print subcommand list (mini-extra).
@@ -216,7 +218,11 @@ async fn main() -> Result<()> {
         _ => {}
     }
 
-    let cli = Cli::parse();
+    let cli = Cli::try_parse().unwrap_or_else(|e| {
+        let code = if e.use_stderr() { 1 } else { 0 };
+        let _ = e.print();
+        std::process::exit(code);
+    });
     match cli.command {
         None => {
             print_help();
@@ -373,7 +379,6 @@ fn run_config(action: ConfigAction) -> Result<()> {
             };
             set_key(&key, &value)?;
             let _ = reload_global_dotenv();
-            println!("set {key} in {}", global_config_file().display());
             Ok(())
         }
         ConfigAction::Unset { key } => {
@@ -383,7 +388,6 @@ fn run_config(action: ConfigAction) -> Result<()> {
             };
             unset_key(&key)?;
             let _ = reload_global_dotenv();
-            println!("unset {key} in {}", global_config_file().display());
             Ok(())
         }
         ConfigAction::Edit => {

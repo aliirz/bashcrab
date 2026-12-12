@@ -1,6 +1,3 @@
-# bashcrab default config — textbased bash fences (mini-swe-agent philosophy).
-# Compatible layout with mini_textbased.yaml / default.yaml.
-
 agent:
   system_template: |
     You are a helpful assistant that can interact with a computer.
@@ -105,25 +102,15 @@ agent:
     anything
     ```
   step_limit: 0
-  cost_limit: 3.0
-  mode: confirm
-  confirm_exit: true
-  max_consecutive_format_errors: 3
-
+  cost_limit: 0.
 environment:
   env:
     PAGER: cat
     MANPAGER: cat
     LESS: -R
-    PIP_PROGRESS_BAR: "off"
-    TQDM_DISABLE: "1"
-  timeout: 30
-
+    PIP_PROGRESS_BAR: 'off'
+    TQDM_DISABLE: '1'
 model:
-  model_class: litellm_textbased
-  # G07: default enforces cost when the provider returns usage.cost (OpenRouter).
-  # For free/local servers set cost_tracking: ignore_errors or MSWEA_COST_TRACKING=ignore_errors.
-  cost_tracking: default
   observation_template: |
     {% if output.exception_info -%}
     <exception>{{output.exception_info}}</exception>
@@ -152,6 +139,8 @@ model:
     {{ output.output[-5000:] }}
     </output_tail>
     {%- endif -%}
+  model_kwargs:
+    drop_params: true
   format_error_template: |
     {% if finish_reason is defined and finish_reason in ["length", "tool_calls"] -%}
     Your previous response reached the output token limit (finish_reason={{ finish_reason }}) before you produced a complete action, so it was cut off. Respond more concisely and provide exactly one action in the required format. If you need to think more, do so briefly.
@@ -165,8 +154,9 @@ model:
     Here is general guidance on how to format your response:
 
     Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.
-
-    Please format your action in triple backticks as shown in <response_example>.
+    If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
+    without any other command.
+    Else, please format your response exactly as follows:
 
     <response_example>
     Here are some thoughts about why you want to perform the action.
@@ -176,8 +166,6 @@ model:
     ```
     </response_example>
 
-    If you have completed your assignment, please consult the first message about how to
-    submit your solution (you will not be able to continue working on this task after that).
+    Note: In rare cases, if you need to reference a similar format in your command, you might have
+    to proceed in two steps, first writing TRIPLEBACKTICKSBASH, then replacing them with ```mswea_bash_command.
     {%- endif %}
-  model_kwargs:
-    drop_params: true

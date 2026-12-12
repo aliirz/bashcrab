@@ -70,8 +70,8 @@ fn d125_d193_inspector_style_path_env() {
 #[test]
 fn d074_d081_d084_setup_strings() {
     assert!(SETUP_HELP.contains("To get started, we need to set up your global config file."));
-    assert!(SETUP_HELP.contains("mini-extra config set"));
-    assert!(SETUP_HELP.contains("mini-extra config edit"));
+    assert!(SETUP_HELP.contains("bashcrab-extra config set"));
+    assert!(SETUP_HELP.contains("bashcrab-extra config edit"));
     assert_eq!(
         SETUP_ENV_KEYS_NOTE,
         "If you already have your API keys set as environment variables, you can ignore the next question."
@@ -120,10 +120,10 @@ fn d428_building_agent_config_from_specs() {
         .env("MSWEA_SILENT_STARTUP", "1")
         .args(["-t", "noop", "--no-tui", "-y", "-c", "mini.yaml"])
         .assert()
-        .stderr(predicate::str::contains(
+        .stdout(predicate::str::contains(
             "Building agent config from specs:",
         ))
-        .stderr(predicate::str::contains("mini.yaml"));
+        .stdout(predicate::str::contains("mini.yaml"));
 }
 
 #[test]

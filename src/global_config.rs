@@ -62,7 +62,7 @@ pub const KNOWN_GLOBAL_ENV_KEYS: &[&str] = &[
 
 /// Exact mini `_SETUP_HELP` (prompt texts match mini; D074–D084).
 pub const SETUP_HELP: &str = "To get started, we need to set up your global config file.\n\n\
-You can edit it manually or use the mini-extra config set or mini-extra config edit commands.\n\n\
+You can edit it manually or use the bashcrab-extra config set or bashcrab-extra config edit commands.\n\n\
 This setup will ask you for your model and an API key.\n\n\
 Here's a few popular models and the required API keys:\n\n\
 anthropic/claude-opus-4-6-20260205 (ANTHROPIC_API_KEY)\n\
@@ -114,40 +114,62 @@ pub fn unset_key(key: &str) -> Result<()> {
 }
 
 pub fn set_key_in_file(path: &Path, key: &str, value: &str) -> Result<()> {
-    let mut map = read_env_map(path)?;
-    map.insert(key.to_string(), value.to_string());
-    write_env_map(path, &map)
+    rewrite_env(path, key, Some(value))
 }
 
 pub fn unset_key_in_file(path: &Path, key: &str) -> Result<()> {
-    let mut map = read_env_map(path)?;
-    map.remove(key);
-    write_env_map(path, &map)
+    rewrite_env(path, key, None)
 }
 
-fn read_env_map(path: &Path) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut map = std::collections::BTreeMap::new();
-    if !path.exists() {
-        return Ok(map);
-    }
-    let text = std::fs::read_to_string(path)?;
-    for line in text.lines() {
-        if let Some((k, v)) = split_env_line(line) {
-            map.insert(k.to_string(), v.to_string());
+fn rewrite_env(path: &Path, key: &str, value: Option<&str>) -> Result<()> {
+    let original = if path.exists() {
+        std::fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    let replacement = value.map(|v| format!("{key}='{}'\n", v.replace('\'', "\\'")));
+    let mut found = false;
+    let mut out = String::new();
+    for line in original.split_inclusive('\n') {
+        let candidate = line
+            .trim_start()
+            .strip_prefix("export ")
+            .unwrap_or(line.trim_start());
+        if candidate
+            .split_once('=')
+            .is_some_and(|(k, _)| k.trim() == key)
+        {
+            found = true;
+            if let Some(text) = &replacement {
+                out.push_str(text);
+            }
+        } else {
+            out.push_str(line);
         }
     }
-    Ok(map)
-}
-
-fn write_env_map(path: &Path, map: &std::collections::BTreeMap<String, String>) -> Result<()> {
-    let mut out = String::new();
-    for (k, v) in map {
-        out.push_str(k);
-        out.push('=');
-        out.push_str(&escape_env_value(v));
-        out.push('\n');
+    if !found {
+        if let Some(text) = replacement {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&text);
+        }
     }
     atomic_write(path, out.as_bytes())
+}
+
+/// Mini's import-time banner precedes argument parsing, including --help.
+pub fn print_startup() {
+    let _ = ensure_global_config_dir();
+    if std::env::var("MSWEA_SILENT_STARTUP")
+        .unwrap_or_default()
+        .is_empty()
+        && std::env::var("BASHCRAB_SILENT_STARTUP")
+            .unwrap_or_default()
+            .is_empty()
+    {
+        println!("This is mini-swe-agent version {}.\nCheck the v2 migration guide at https://klieret.short.gy/mini-v2-migration\nLoading global config from '{}'", crate::MINI_VERSION, global_config_file().display());
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -158,51 +180,34 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// Interactive / non-interactive first-run setup (marks `MSWEA_CONFIGURED=true`).
-pub fn setup_interactive(stdin_is_tty: bool) -> Result<()> {
+pub fn setup_interactive(_stdin_is_tty: bool) -> Result<()> {
     ensure_global_config_dir()?;
-    let file = global_config_file();
     // D260 — help/setup prints .env path.
-    eprintln!("{SETUP_HELP}");
-    eprintln!("Global config file: {}", file.display());
-    eprintln!();
+    println!("{SETUP_HELP}");
 
     let default_model = std::env::var("MSWEA_MODEL_NAME")
         .or_else(|_| std::env::var("BASHCRAB_MODEL"))
         .or_else(|_| std::env::var("MSWEA_MODEL"))
         .unwrap_or_default();
 
-    let model = if stdin_is_tty {
-        // Exact mini prompt (D075).
-        prompt_line_with_default(
-            "Enter your default model (e.g., anthropic/claude-opus-4-6-20260205): ",
-            &default_model,
-        )?
-    } else {
-        default_model.clone()
-    };
+    let model = prompt_line_with_default(
+        "Enter your default model (e.g., anthropic/claude-opus-4-6-20260205): ",
+        &default_model,
+    )?;
     if !model.is_empty() {
         set_key("MSWEA_MODEL_NAME", &model)?;
-        set_key("BASHCRAB_MODEL", &model)?;
     }
 
     // D081
-    eprintln!("{SETUP_ENV_KEYS_NOTE}");
-    let key_name = if stdin_is_tty {
-        prompt_line("Enter your API key name (e.g., ANTHROPIC_API_KEY): ")?
-    } else {
-        String::new()
-    };
+    println!("{SETUP_ENV_KEYS_NOTE}");
+    let key_name = prompt_line("Enter your API key name (e.g., ANTHROPIC_API_KEY): ")?;
     let mut key_value = None;
     if !key_name.is_empty() {
         let existing = std::env::var(&key_name).unwrap_or_default();
-        let v = if stdin_is_tty {
-            prompt_line_with_default(
-                "Enter your API key value (e.g., sk-1234567890): ",
-                &existing,
-            )?
-        } else {
-            existing
-        };
+        let v = prompt_line_with_default(
+            "Enter your API key value (e.g., sk-1234567890): ",
+            &existing,
+        )?;
         if !v.is_empty() {
             set_key(&key_name, &v)?;
             key_value = Some(v);
@@ -210,37 +215,44 @@ pub fn setup_interactive(stdin_is_tty: bool) -> Result<()> {
     }
     if key_value.is_none() {
         // Exact mini (D083).
-        eprintln!(
+        println!(
             "API key setup not completed. Totally fine if you have your keys as environment variables."
         );
     }
 
     set_key("MSWEA_CONFIGURED", "true")?;
-    set_key("BASHCRAB_CONFIGURED", "true")?;
     reload_global_dotenv()?;
-    // Exact mini finish (D084) — prompt text keeps mini-extra.
-    eprintln!();
-    eprintln!("Config finished. If you want to revisit it, run mini-extra config setup.");
+    // D084, with the installed executable name.
+    println!();
+    println!("Config finished. If you want to revisit it, run bashcrab-extra config setup.");
     Ok(())
 }
 
 /// Run setup if `MSWEA_CONFIGURED` / `BASHCRAB_CONFIGURED` is unset.
 pub fn configure_if_first_time() -> Result<()> {
     let _ = load_global_dotenv();
-    if std::env::var("MSWEA_CONFIGURED").is_ok() || std::env::var("BASHCRAB_CONFIGURED").is_ok() {
+    if !std::env::var("MSWEA_CONFIGURED")
+        .unwrap_or_default()
+        .is_empty()
+        || !std::env::var("BASHCRAB_CONFIGURED")
+            .unwrap_or_default()
+            .is_empty()
+    {
         return Ok(());
     }
-    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        return Ok(());
-    }
-    setup_interactive(true)
+    println!("{}", crate::agent::STEP_RULE);
+    setup_interactive(true)?;
+    println!("{}", crate::agent::STEP_RULE);
+    Ok(())
 }
 
 fn prompt_line(prompt: &str) -> Result<String> {
-    eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOFError").into());
+    }
     Ok(line.trim().to_string())
 }
 
@@ -248,10 +260,12 @@ fn prompt_line_with_default(prompt: &str, default: &str) -> Result<String> {
     if default.is_empty() {
         return prompt_line(prompt);
     }
-    eprint!("{prompt}");
-    let _ = std::io::stderr().flush();
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "EOFError").into());
+    }
     let trimmed = line.trim();
     if trimmed.is_empty() {
         Ok(default.to_string())
@@ -272,28 +286,6 @@ fn validate_env_key(key: &str) -> Result<()> {
     Ok(())
 }
 
-fn escape_env_value(value: &str) -> String {
-    if value.is_empty()
-        || value.contains(char::is_whitespace)
-        || value.contains(['#', '"', '\'', '=', '\\'])
-    {
-        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("\"{escaped}\"")
-    } else {
-        value.to_string()
-    }
-}
-
-fn split_env_line(line: &str) -> Option<(&str, &str)> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return None;
-    }
-    let (k, v) = trimmed.split_once('=')?;
-    let v = v.trim().trim_matches('"');
-    Some((k.trim(), v))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,7 +294,7 @@ mod tests {
     #[test]
     fn setup_help_matches_mini_phrases() {
         assert!(SETUP_HELP.contains("To get started, we need to set up your global config file."));
-        assert!(SETUP_HELP.contains("mini-extra config set"));
+        assert!(SETUP_HELP.contains("bashcrab-extra config set"));
         assert!(SETUP_HELP.contains("anthropic/claude-opus-4-6-20260205"));
         assert!(SETUP_HELP.contains("Please always include the provider"));
         assert_eq!(
@@ -317,7 +309,7 @@ mod tests {
         std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
         set_key("MSWEA_MODEL_NAME", "openai/gpt-4o").unwrap();
         let text = std::fs::read_to_string(global_config_file()).unwrap();
-        assert!(text.contains("MSWEA_MODEL_NAME=openai/gpt-4o"));
+        assert!(text.contains("MSWEA_MODEL_NAME='openai/gpt-4o'"));
         unset_key("MSWEA_MODEL_NAME").unwrap();
         let text = std::fs::read_to_string(global_config_file()).unwrap();
         assert!(!text.contains("MSWEA_MODEL_NAME"));
@@ -330,7 +322,7 @@ mod tests {
         let path = dir.path().join(".env");
         set_key_in_file(&path, "FOO", "a b").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("FOO=\"a b\""));
+        assert!(text.contains("FOO='a b'"));
     }
 
     #[test]

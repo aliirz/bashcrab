@@ -163,7 +163,8 @@ impl UiSink for LedgerUi {
             kind: app::NoteKind::Instruct,
         };
         self.state.input_buf.clear();
-        self.state.status_flash = Some("Interrupted — type comment, Enter".into());
+        self.state.status_flash =
+            Some("Interrupted. Type a comment/command (/h for available commands)".into());
         match self.event_loop_until_decision().await {
             ConfirmDecision::Instruct(s)
             | ConfirmDecision::Reject(s)
@@ -181,7 +182,6 @@ impl LedgerUi {
             Err(_) => return ConfirmDecision::Run, // fallback
         };
 
-        let mut ctrl_c_count = 0u8;
         let deadline_tick = Duration::from_millis(100);
 
         loop {
@@ -195,15 +195,10 @@ impl LedgerUi {
                         if key.modifiers.contains(KeyModifiers::CONTROL)
                             && key.code == KeyCode::Char('c')
                         {
-                            ctrl_c_count += 1;
-                            if ctrl_c_count >= 2 {
-                                self.state.pending = None;
-                                return ConfirmDecision::Quit;
-                            }
-                            self.state.status_flash = Some("Ctrl-C again to quit".into());
-                            continue;
+                            crate::agent::record_ctrl_c();
+                            self.state.pending = None;
+                            return ConfirmDecision::Quit;
                         }
-                        ctrl_c_count = 0;
 
                         if let Some(decision) = self.state.handle_key(key) {
                             return decision;

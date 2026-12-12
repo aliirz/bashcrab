@@ -108,17 +108,19 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         Box::new(PlainUi::yolo()),
     );
     let started = Instant::now();
-    let result = agent
+    let error = agent
         .run("say hi")
         .await
-        .expect("agent returns Ok with exit_status");
+        .expect_err("uncaught errors propagate after saving");
+    assert!(!error.to_string().is_empty());
+    let result = agent.trajectory();
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
         "400 must fail fast; took {:?}",
         started.elapsed()
     );
-    let status = result.get("exit_status").map(String::as_str).unwrap_or("");
-    let sub = result.get("submission").cloned().unwrap_or_default();
+    let status = result.info.exit_status.as_str();
+    let sub = result.info.submission.clone();
     assert!(
         status == "ModelError"
             || sub.contains("ClientError")
@@ -247,7 +249,7 @@ fn risk_rm_quoting() {
 fn g04_confirm_without_tty_refuses() {
     let dir = tempdir().unwrap();
     // Without a TTY, confirm mode must fail closed (no interactive confirm).
-    // Missing API key also exits non-zero (auth=4) before confirm — both are failure.
+    // Missing API key also exits non-zero (exit=1) before confirm — both are failure.
     let assert = assert_cmd::Command::cargo_bin("bashcrab")
         .unwrap()
         .args([
@@ -261,6 +263,8 @@ fn g04_confirm_without_tty_refuses() {
             "-o",
             dir.path().join("t.traj.json").to_str().unwrap(),
         ])
+        .env("MSWEA_CONFIGURED", "true")
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path())
         .env_remove("OPENROUTER_API_KEY")
         .env("BASHCRAB_COST_TRACKING", "ignore_errors")
         .assert()

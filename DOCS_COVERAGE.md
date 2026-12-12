@@ -115,3 +115,25 @@ Oracle / code-path checks for previously Unverified IDs (docs inventory text not
 | D443 / D444 | hello_world LitellmModel + model prompt `"What model do you want to use?"` + default.yaml agent section |
 
 Acceptance rule unchanged: automated test asserting mini’s exact behaviour (binary name may differ; interface strings match mini).
+
+
+## December CLI parity follow-up (Ali's audit)
+
+This follow-up compares against `04d809ceab9df28f9adaed044884180159172930`.
+Earlier “Done” counts above are historical; the follow-up tests and CI evidence
+must be consulted before treating the remaining partials as closed.
+
+- D258: Python's `config_class` accepts executable Python/Pydantic subclasses,
+  including arbitrary validators, added fields and `model_dump()` overrides.
+  A serde overlay cannot reproduce that contract. Rust callers can construct and
+  validate `AgentConfig` before `DefaultAgent::new` and supply extra template
+  variables via `set_extra_template_vars`; this covers custom defaults and
+  template inputs, but not runtime Python subclass loading or custom serialized
+  fields. Proposed extension: a Rust config-provider trait with `validate`,
+  `template_vars`, and `serialize` methods, passed to a generic constructor.
+  That is a separate library API decision, not a claim of Python compatibility.
+- D428/D433: the import-time banner precedes help. Mini does **not** build an agent
+  config when showing `--help`; the building-config line belongs to actual runs.
+- D166: `Step {n:3d} (${cost:.2f})` is benchmark progress, not the interactive header.
+- D396/D398/D409 and the model-side D287/D376 strings are owned by the model PR.
+  No `src/model` files are changed by the CLI follow-up.

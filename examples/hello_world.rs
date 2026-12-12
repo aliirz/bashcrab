@@ -6,7 +6,7 @@
 //! ```
 //!
 //! Matches mini: `-t/--task` (prompt when omitted on TTY), `-m/--model` with
-//! prompt `"What model do you want to use?"`, `LitellmModel`, agent section from
+//! prompt `"What model do you want to use?: "`, `LitellmModel`, agent section from
 //! `default.yaml`, DEBUG logging.
 
 use anyhow::{bail, Context, Result};
@@ -16,7 +16,7 @@ use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{CostTracking, LitellmConfig, LitellmModel};
 use bashcrab::{Environment, Model};
 use clap::Parser;
-use std::io::{IsTerminal, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 #[derive(Parser, Debug)]
@@ -39,7 +39,9 @@ fn prompt_line(msg: &str) -> Result<String> {
     eprint!("{msg}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
-    std::io::stdin().read_line(&mut line)?;
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        bail!("EOFError");
+    }
     Ok(line.trim().to_string())
 }
 
@@ -54,44 +56,26 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
-    let tty = std::io::stdin().is_terminal();
 
-    let task = match args.task.filter(|s| !s.is_empty()) {
+    let task = match args.task {
         Some(t) => t,
-        None if tty => {
-            let t = prompt_line("Task/problem statement: ")?;
-            if t.is_empty() {
-                bail!("task is required (pass -t/--task)");
-            }
-            t
-        }
-        None => bail!("task is required (pass -t/--task)"),
+        None => prompt_line("Task: ")?,
     };
 
-    // D443: prompt text exact match with mini hello_world.
-    let model_name = match args.model.filter(|s| !s.is_empty()) {
+    let model_name = match args.model {
         Some(m) => m,
         None => {
-            if let Ok(m) = std::env::var("MSWEA_MODEL_NAME") {
-                if !m.is_empty() {
-                    m
-                } else if tty {
-                    let m = prompt_line("What model do you want to use?")?;
-                    if m.is_empty() {
-                        bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
-                    }
-                    m
-                } else {
-                    bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
-                }
-            } else if tty {
-                let m = prompt_line("What model do you want to use?")?;
-                if m.is_empty() {
-                    bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
-                }
-                m
+            let default = std::env::var("MSWEA_MODEL_NAME").unwrap_or_default();
+            let prompt = if default.is_empty() {
+                "What model do you want to use?: ".to_string()
             } else {
-                bail!("model is required (pass -m/--model or set MSWEA_MODEL_NAME)");
+                format!("What model do you want to use? [{default}]: ")
+            };
+            let answer = prompt_line(&prompt)?;
+            if answer.is_empty() {
+                default
+            } else {
+                answer
             }
         }
     };
