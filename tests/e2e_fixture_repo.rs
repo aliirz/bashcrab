@@ -25,9 +25,13 @@ async fn fixture_repo_edit_and_verify_loop() {
     copy_fixture(dir.path());
 
     // Confirm the fixture is actually broken before the agent runs.
+    // PYTHONDONTWRITEBYTECODE avoids leaving a stale .pyc that would mask a
+    // same-length source edit (return a - b → return a + b) under timestamp
+    // invalidation — but the agent still clears __pycache__ as a real fix would.
     let before = std::process::Command::new("python3")
         .arg("test_adder.py")
         .current_dir(dir.path())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .output()
         .unwrap();
     assert!(
@@ -35,12 +39,19 @@ async fn fixture_repo_edit_and_verify_loop() {
         "fixture should fail before the fix"
     );
 
-    // 1) Fix the bug with sed
+    // 1) Overwrite the buggy module and drop bytecode cache.
+    // Heredoc + rm is more reliable than an in-place same-length replace, which
+    // can leave CPython importing a stale __pycache__ when mtime+size match.
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(assistant_response(
             &fence(
-                r#"python3 -c "from pathlib import Path; p=Path('adder.py'); p.write_text(p.read_text().replace('return a - b','return a + b'))""#,
+                r#"cat > adder.py << 'EOF'
+def add(a: int, b: int) -> int:
+    """Return the sum of a and b."""
+    return a + b
+EOF
+rm -rf __pycache__"#,
             ),
             0.001,
         ))
@@ -95,5 +106,9 @@ async fn fixture_repo_edit_and_verify_loop() {
     assert!(
         fixed.contains("return a + b"),
         "adder.py was not fixed: {fixed}"
+    );
+    assert!(
+        !fixed.contains("return a - b"),
+        "buggy subtraction still present: {fixed}"
     );
 }

@@ -25,7 +25,7 @@ cargo install --path .
 # cargo install bashcrab
 ```
 
-Requires Rust **1.85+** (MSRV declared in `Cargo.toml`).
+Requires Rust **1.89+** (MSRV declared in `Cargo.toml`).
 
 ## Quickstart (OpenRouter)
 
