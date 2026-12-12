@@ -13,7 +13,7 @@
 [![CI](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml/badge.svg)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/badge/coverage-lcov%20artifact-informational)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 
-A minimal, bash-only coding agent harness in Rust — inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). OpenRouter-native, production-minded, and built for daily work.
+A **100% Rust port** of [mini-swe-agent](https://mini-swe-agent.com/latest/) v2.4.6. The only intentional UI exception is bashcrab’s Ledger TUI (plus risk line / typed-`y` destructive gate); interactive **behaviour** still matches mini’s modes, slash commands, messages, and Ctrl+C. See [`PORT_MAP.md`](PORT_MAP.md).
 
 The model’s only tool is **bash**. There is no tool-calling API: the model replies with reasoning plus exactly one fenced bash block, the harness parses it, runs it, and feeds the output back. History is linear. Every step is an independent subprocess.
 
@@ -158,6 +158,8 @@ Interactive mode opens a scrolling **Ledger**:
 - `v` is reserved for a future Cockpit view; only Ledger ships today.
 
 ## Comparison with mini-swe-agent
+
+bashcrab is a line-by-line behavioural **port** of mini (see `PORT_MAP.md`). The table below is the UI/runtime delta only.
 
 | | mini-swe-agent | bashcrab |
 |---|---|---|
