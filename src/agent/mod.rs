@@ -19,10 +19,10 @@ pub use slash::{
 
 use crate::config::AgentSection;
 use crate::env::Environment;
-use crate::error::{AgentFlowError, Result};
+use crate::error::{AgentFlowError, BashcrabError, Result};
 use crate::model::{Action, Message, MessageExtra, Model};
-use crate::trajectory::Trajectory;
 use crate::template::strict_env;
+use crate::trajectory::Trajectory;
 use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -112,7 +112,7 @@ impl DefaultAgent {
         self.extra_template_vars.extend(vars);
     }
 
-    fn get_template_vars(&self) -> HashMap<String, Value> {
+    pub fn get_template_vars(&self) -> HashMap<String, Value> {
         let mut map: HashMap<String, Value> = HashMap::new();
         if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
             for (k, v) in obj {
@@ -162,8 +162,14 @@ impl DefaultAgent {
         self.messages.clear();
         self.start = Instant::now();
 
-        let system = self.render_template(&self.config.system_template)?;
-        let instance = self.render_template(&self.config.instance_template)?;
+        let system = match self.render_template(&self.config.system_template) {
+            Ok(s) => s,
+            Err(e) => return self.fail_uncaught(e),
+        };
+        let instance = match self.render_template(&self.config.instance_template) {
+            Ok(s) => s,
+            Err(e) => return self.fail_uncaught(e),
+        };
         self.add_messages(vec![
             self.model.format_message("system", &system),
             self.model.format_message("user", &instance),
@@ -280,9 +286,12 @@ impl DefaultAgent {
                     let content = human_command_content(&command);
                     let message = Message {
                         role: "user".into(),
-                        content: Some(content),
+                        content: Some(content.into()),
                         extra: MessageExtra {
-                            actions: Some(vec![Action { command }]),
+                            actions: Some(vec![Action {
+                                command,
+                                tool_call_id: None,
+                            }]),
                             ..MessageExtra::default()
                         },
                         rest: HashMap::new(),
@@ -429,7 +438,7 @@ impl DefaultAgent {
             return Ok(());
         }
 
-        let thought = extract_thought(message.content_str());
+        let thought = extract_thought(message.content_str().as_ref());
 
         // mini `_ask_confirmation_or_interrupt`: one prompt for the whole batch
         // when any command needs confirm-mode confirmation.
@@ -518,6 +527,7 @@ impl DefaultAgent {
                 .execute(
                     &crate::model::Action {
                         command: command.clone(),
+                        tool_call_id: action.tool_call_id.clone(),
                     },
                     None,
                     None,
@@ -572,10 +582,22 @@ impl DefaultAgent {
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(&outputs, &vars)
+            .format_observation_messages(&actions, &outputs, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         self.add_messages(obs);
         Ok(())
+    }
+
+    /// D243: record exit message with exception_str/traceback, save, re-raise.
+    fn fail_uncaught(&mut self, err: BashcrabError) -> Result<HashMap<String, String>> {
+        let msg = err.to_string();
+        let mut exit = Message::exit(msg.as_str(), "", "Error");
+        exit.extra.exception_str = Some(msg.clone());
+        exit.extra.traceback = Some(format!("{err:?}"));
+        exit.extra.exit_status = Some("Error".into());
+        self.add_messages(vec![exit]);
+        let _ = self.save_trajectory();
+        Err(err)
     }
 
     pub fn save_trajectory(&self) -> Result<()> {

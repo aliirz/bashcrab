@@ -598,7 +598,7 @@ impl Environment for ContreeEnvironment {
         }
         json!({
             "environment": cfg,
-            "environment_type": "bashcrab::env::ContreeEnvironment",
+            "environment_type": "minisweagent.environments.extra.contree.ContreeEnvironment",
         })
     }
 
@@ -932,6 +932,7 @@ mod tests {
             .execute(
                 &Action {
                     command: "echo hi".into(),
+                    tool_call_id: None,
                 },
                 None,
                 None,
@@ -943,7 +944,7 @@ mod tests {
         let info = env.serialize_info();
         assert_eq!(
             info["environment_type"],
-            "bashcrab::env::ContreeEnvironment"
+            "minisweagent.environments.extra.contree.ContreeEnvironment"
         );
         assert_eq!(info["environment"]["contree_config"]["token"], "***");
     }
@@ -988,6 +989,7 @@ mod tests {
             .execute(
                 &Action {
                     command: "submit".into(),
+                    tool_call_id: None,
                 },
                 Some("/"),
                 Some(10),

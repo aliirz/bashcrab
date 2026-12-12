@@ -103,15 +103,18 @@ async fn g02_auth_401_aborts_quickly() {
     );
 
     let started = Instant::now();
-    let err = agent.run("do a thing").await.unwrap_err();
+    let result = agent
+        .run("do a thing")
+        .await
+        .expect("agent returns Ok with exit_status");
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
         "auth failure must not loop; took {:?}",
         started.elapsed()
     );
-    assert!(
-        err.to_string().contains("AuthenticationError") || err.to_string().contains("aborted"),
-        "got: {err}"
+    assert_eq!(
+        result.get("exit_status").map(String::as_str),
+        Some("AuthenticationError")
     );
     let text = std::fs::read_to_string(&traj).unwrap();
     assert!(text.contains("AuthenticationError"));

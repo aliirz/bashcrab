@@ -33,9 +33,9 @@ pub enum ModelClass {
 impl ModelClass {
     pub fn parse(class: Option<&str>) -> std::result::Result<Self, String> {
         match class.map(str::trim).filter(|s| !s.is_empty()) {
-            // Mini defaults empty model_class to Litellm; bashcrab defaults to OpenRouter
-            // (OpenAI-compatible HTTP) which is the established default for this crate.
-            None | Some("openrouter") | Some("OpenRouterModel") => Ok(Self::OpenRouter),
+            // D269: mini defaults empty model_class to litellm.
+            None | Some("") => Ok(Self::Litellm),
+            Some("openrouter") | Some("OpenRouterModel") => Ok(Self::OpenRouter),
             Some("openrouter_textbased") | Some("OpenRouterTextbasedModel") => {
                 Ok(Self::OpenRouterTextbased)
             }

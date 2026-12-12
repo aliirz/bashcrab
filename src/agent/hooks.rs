@@ -123,6 +123,8 @@ pub struct PlainUi {
     pub mode: InteractiveMode,
     pub yolo: bool,
     stdout_is_tty: bool,
+    n_calls: u64,
+    cost: f64,
 }
 
 impl PlainUi {
@@ -131,6 +133,8 @@ impl PlainUi {
             mode: InteractiveMode::Yolo,
             yolo: true,
             stdout_is_tty: false,
+            n_calls: 0,
+            cost: 0.0,
         }
     }
 
@@ -139,7 +143,17 @@ impl PlainUi {
             mode: InteractiveMode::Confirm,
             yolo: false,
             stdout_is_tty: atty_stdin(),
+            n_calls: 0,
+            cost: 0.0,
         }
+    }
+
+    fn steps_so_far(&self) -> u64 {
+        self.n_calls
+    }
+
+    fn cost_so_far(&self) -> f64 {
+        self.cost
     }
 }
 
@@ -155,17 +169,32 @@ impl UiSink for PlainUi {
                 println!("task: {task}");
             }
             AgentEvent::QueryStarted { step, cost } => {
-                println!("\n── step {step} (${cost:.4}) ──");
+                self.n_calls = step;
+                self.cost = cost;
+                // Spinner-equivalent status line (D051).
+                eprintln!("Waiting for the LM to respond...");
             }
             AgentEvent::MessageAdded { role, content } => {
                 if role == "assistant" {
-                    println!("assistant:\n{content}");
-                } else if role == "user" && content.starts_with('<') {
-                    // observation — print compact
-                    let preview: String = content.chars().take(500).collect();
-                    println!("observation:\n{preview}");
+                    // D325: match mini InteractiveAgent header branding.
+                    println!(
+                        "\nmini-swe-agent (step {}, ${:.2}):\n{}",
+                        self.steps_so_far(),
+                        self.cost_so_far(),
+                        content
+                    );
                 } else if role == "exit" {
                     println!("exit: {content}");
+                } else {
+                    // D326
+                    let cap = {
+                        let mut c = role.chars();
+                        match c.next() {
+                            None => String::new(),
+                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                        }
+                    };
+                    println!("\n{cap}:\n{content}");
                 }
             }
             AgentEvent::CommandExecuting { command, risk } => {
@@ -225,12 +254,18 @@ impl UiSink for PlainUi {
         }
 
         loop {
-            print!("Execute `{command}`");
             if risk.requires_typed_confirm {
                 // bashcrab extra on top of mini: typed `y` for destructive.
-                print!(" [destructive: {} — type y to confirm]", risk.summary);
+                print!(
+                    "Execute `{command}` [destructive: {} — type y to confirm] ",
+                    risk.summary
+                );
             } else {
-                print!("? [Enter confirm / comment reject /h] ");
+                // D064/D065 — mini InteractiveAgent confirm wording.
+                print!(
+                    "Execute 1 action(s)? Enter to confirm, type comment to reject, or /h to show available commands\n> "
+                );
+                let _ = command; // command shown via prior CommandExecuting event
             }
             let _ = io::stdout().flush();
             let Some(raw) = read_user_line_maybe_multiline() else {
@@ -397,9 +432,10 @@ impl UiSink for PlainUi {
         if !self.stdout_is_tty {
             return ConfirmDecision::Quit;
         }
-        println!("Agent wants to finish.\n{submission}");
+        println!("{submission}");
         loop {
-            print!("Type new task or Enter to quit (/h for commands)\n> ");
+            // D060
+            print!("Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ");
             let _ = io::stdout().flush();
             let Some(raw) = read_user_line_raw() else {
                 return ConfirmDecision::Quit;

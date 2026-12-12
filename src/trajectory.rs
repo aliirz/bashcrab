@@ -56,7 +56,7 @@ impl Trajectory {
 
         let mut config = json!({
             "agent": agent_config,
-            "agent_type": "bashcrab::agent::DefaultAgent",
+            "agent_type": "minisweagent.agents.default.DefaultAgent",
         });
         if let (Value::Object(cfg), Value::Object(m)) = (&mut config, model_info) {
             for (k, v) in m {
@@ -76,7 +76,7 @@ impl Trajectory {
                     api_calls,
                 },
                 config,
-                mini_version: format!("bashcrab/{VERSION}"),
+                mini_version: crate::MINI_VERSION.to_string(),
                 bashcrab_version: VERSION.to_string(),
                 exit_status,
                 submission,

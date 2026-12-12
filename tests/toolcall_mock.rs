@@ -306,7 +306,8 @@ async fn truncation_finish_reason_length() {
 #[tokio::test]
 async fn mini_yaml_builtin_resolves_toolcalling() {
     let cfg = bashcrab::AppConfig::load_layered(&[std::path::PathBuf::from("mini")]).unwrap();
-    assert_eq!(cfg.model.model_class.as_deref(), Some("openrouter"));
+    // D269: empty model_class defaults to litellm (tool-calling).
+    assert!(cfg.model.model_class.is_none() || cfg.model.model_class.as_deref() == Some("litellm"));
     let or = cfg.to_openrouter_config();
     assert_eq!(or.action_mode, ActionMode::ToolCalling);
 }

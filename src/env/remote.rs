@@ -366,7 +366,7 @@ impl Environment for RemoteEnvironment {
     fn serialize_info(&self) -> Value {
         json!({
             "environment": self.config,
-            "environment_type": "bashcrab::env::RemoteEnvironment",
+            "environment_type": "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
             "note": "SWE-ReX-shaped HTTP client; Rust stand-in for swerex_docker / swerex_modal",
         })
     }

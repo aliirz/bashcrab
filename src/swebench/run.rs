@@ -120,7 +120,14 @@ pub async fn get_sb_environment(
     if let Some(startup) = &config.run.env_startup_command {
         let rendered = render_startup(startup, instance)?;
         let out = env
-            .execute(&crate::model::Action { command: rendered }, None, None)
+            .execute(
+                &crate::model::Action {
+                    command: rendered,
+                    tool_call_id: None,
+                },
+                None,
+                None,
+            )
             .await
             .map_err(|e| BashcrabError::Environment(format!("startup command interrupt: {e}")))?;
         if out.returncode != 0 {
@@ -260,8 +267,16 @@ fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppC
         config.model.api_key =
             Some(std::env::var("OPENROUTER_API_KEY").unwrap_or_else(|_| "test-key".into()));
     }
-    if config.model.cost_tracking.is_none() {
-        config.model.cost_tracking = Some("ignore_errors".into());
+    // Batch / mock runs: prefer ignore_errors so free/mock cost=0 responses don't abort.
+    if config.model.cost_tracking.is_none()
+        || args.base_url.is_some()
+        || config.model.cost_tracking.as_deref() == Some("default")
+    {
+        if args.base_url.is_some() {
+            config.model.cost_tracking = Some("ignore_errors".into());
+        } else if config.model.cost_tracking.is_none() {
+            config.model.cost_tracking = Some("ignore_errors".into());
+        }
     }
     Ok(config)
 }

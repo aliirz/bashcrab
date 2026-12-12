@@ -109,7 +109,7 @@ enum Commands {
     },
     /// Evaluate on ProgramBench (batch mode)
     Programbench {
-        #[arg(long = "instances")]
+        #[arg(short = 'i', long = "instances")]
         instances: Option<PathBuf>,
         #[arg(long = "slice", default_value = "")]
         slice_spec: String,
@@ -146,7 +146,9 @@ enum ConfigAction {
     Unset {
         key: Option<String>,
     },
+    /// Open the global config file in $EDITOR
     Edit,
+    /// Print the path to the global config file
     Path,
 }
 

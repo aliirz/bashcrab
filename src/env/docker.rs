@@ -243,7 +243,7 @@ impl Environment for DockerEnvironment {
         let container_id = self.container_id.try_lock().ok().and_then(|g| g.clone());
         json!({
             "environment": self.config,
-            "environment_type": "bashcrab::env::DockerEnvironment",
+            "environment_type": "minisweagent.environments.docker.DockerEnvironment",
             "container_id": container_id,
         })
     }

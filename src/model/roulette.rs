@@ -77,7 +77,7 @@ impl Model for RouletteModel {
     fn serialize_info(&self) -> Value {
         json!({
             "model": {"model_name": self.model_name, "n_models": self.models.len()},
-            "model_type": "bashcrab::model::RouletteModel",
+            "model_type": "minisweagent.models.extra.roulette.RouletteModel",
         })
     }
 
@@ -157,7 +157,7 @@ impl Model for InterleavingModel {
                 "n_models": self.models.len(),
                 "sequence": self.sequence,
             },
-            "model_type": "bashcrab::model::InterleavingModel",
+            "model_type": "minisweagent.models.extra.roulette.InterleavingModel",
         })
     }
 

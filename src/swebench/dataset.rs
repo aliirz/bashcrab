@@ -31,6 +31,8 @@ const HF_ROWS_URL: &str = "https://datasets-server.huggingface.co/rows";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SwebenchInstance {
     pub instance_id: String,
+    /// Mini / ProgramBench may use `statement` as an alternate key.
+    #[serde(default, alias = "statement")]
     pub problem_statement: String,
     #[serde(default)]
     pub image_name: Option<String>,

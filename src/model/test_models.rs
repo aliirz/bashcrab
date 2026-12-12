@@ -265,7 +265,7 @@ impl Model for DeterministicModel {
                 "model_name": self.model_name,
                 "outputs_len": self.outputs.len(),
             },
-            "model_type": "bashcrab::model::DeterministicModel",
+            "model_type": "minisweagent.models.test_models.DeterministicModel",
         })
     }
 

@@ -112,8 +112,8 @@ fn collect_traj_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
 
 /// Displayable content for one message (handles string / multimodal content).
 pub fn message_content_display(message: &Message) -> String {
-    if let Some(s) = &message.content {
-        return s.replace('\0', "");
+    if message.content.is_some() {
+        return message.content_str().replace('\0', "");
     }
     if let Some(v) = message.rest.get("content") {
         return content_value_to_string(v).replace('\0', "");
@@ -417,6 +417,7 @@ mod tests {
         human.extra = MessageExtra {
             actions: Some(vec![Action {
                 command: "pwd".into(),
+                tool_call_id: None,
             }]),
             ..Default::default()
         };

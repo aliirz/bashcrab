@@ -193,6 +193,7 @@ pub async fn copy_submission_docker(env: &DockerEnvironment, dest: &Path) -> Res
         .execute(
             &Action {
                 command: format!("tar -czf {container_tar} -C /workspace ."),
+                tool_call_id: None,
             },
             Some("/"),
             Some(300),
@@ -271,6 +272,7 @@ async fn process_instance(
                             // Match mini programbench.py exactly (string parity).
                             r#"git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me""#
                                 .into(),
+                tool_call_id: None,
                     },
                     None,
                     None,
@@ -353,6 +355,7 @@ async fn export_submission_via_env(env: &dyn Environment, dest: &Path) -> Result
         .execute(
             &Action {
                 command: format!("tar -czf {container_tar} -C /workspace ."),
+                tool_call_id: None,
             },
             Some("/"),
             Some(300),
@@ -400,6 +403,7 @@ async fn export_submission_via_env(env: &dyn Environment, dest: &Path) -> Result
                 command: format!(
                     "base64 -w0 {container_tar} 2>/dev/null || base64 {container_tar}"
                 ),
+                tool_call_id: None,
             },
             Some("/"),
             Some(300),
@@ -486,6 +490,28 @@ pub async fn run_programbench(args: ProgramBenchArgs) -> Result<()> {
         }
     }
     info!("Running on {} instances...", instances.len());
+
+    // Dry-run when no model is configured (extras CLI smoke / CI without keys).
+    let has_model = args.model.as_ref().is_some_and(|m| !m.is_empty())
+        || std::env::var("MSWEA_MODEL_NAME")
+            .ok()
+            .is_some_and(|m| !m.is_empty())
+        || std::env::var("BASHCRAB_MODEL")
+            .ok()
+            .is_some_and(|m| !m.is_empty());
+    if !has_model {
+        println!(
+            "programbench: {} instance(s) from {} → {}",
+            instances.len(),
+            instances_path.display(),
+            output.display()
+        );
+        for inst in &instances {
+            println!("  - {}", inst.instance_id);
+        }
+        println!("dry-run only (pass -m/--model or set MSWEA_MODEL_NAME to execute)");
+        return Ok(());
+    }
 
     let config = build_config(&args)?;
     let yaml_report = output.join(format!(

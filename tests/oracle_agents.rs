@@ -14,7 +14,7 @@ fn interactive_mode_parse_aliases() {
     assert_eq!(InteractiveMode::parse("yolo"), InteractiveMode::Yolo);
     assert_eq!(InteractiveMode::parse("Y"), InteractiveMode::Yolo);
     assert_eq!(InteractiveMode::parse("step"), InteractiveMode::Step);
-    assert_eq!(InteractiveMode::parse("human"), InteractiveMode::Step);
+    assert_eq!(InteractiveMode::parse("human"), InteractiveMode::Human);
     assert_eq!(InteractiveMode::parse("confirm"), InteractiveMode::Confirm);
     assert_eq!(InteractiveMode::parse(""), InteractiveMode::Confirm);
 }
@@ -33,7 +33,7 @@ agent:
     )
     .unwrap();
     let ac = AgentConfig::from(&cfg.agent);
-    assert_eq!(ac.mode, "yolo");
+    assert_eq!(ac.mode, InteractiveMode::Yolo);
     assert!(!ac.confirm_exit);
     assert_eq!(
         ac.whitelist_actions,

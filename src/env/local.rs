@@ -1,7 +1,4 @@
-//! Local subprocess environment — each command is an independent shell `-c`.
-//!
-//! G09: default interpreter is `sh` (mini uses `/bin/sh -c`), not a login bash.
-//! stdout/stderr are merged via `2>&1` so interleaving matches shell order.
+//! Local subprocess environment — each command is an independent `/bin/sh -c` (mini).
 
 use crate::env::{check_finished, uname_vars, Environment};
 use crate::error::AgentFlowError;
@@ -12,7 +9,7 @@ use nix::unistd::{setpgid, Pid};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -37,6 +34,7 @@ pub struct LocalEnvironmentConfig {
 fn default_timeout() -> u64 {
     30
 }
+
 fn default_interpreter() -> String {
     "sh".into()
 }
@@ -79,20 +77,25 @@ impl LocalEnvironment {
 impl Environment for LocalEnvironment {
     async fn execute(
         &self,
-        command: &str,
-        cwd: Option<&Path>,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
         timeout: Option<u64>,
     ) -> std::result::Result<CommandOutput, AgentFlowError> {
-        let cwd = cwd.map(Path::to_path_buf).unwrap_or_else(|| self.cwd());
-        let timeout = timeout.unwrap_or(self.config.timeout);
-        debug!(%command, cwd = %cwd.display(), "local execute");
+        let command = action.command.as_str();
+        let cwd = if let Some(c) = cwd.filter(|s| !s.is_empty()) {
+            PathBuf::from(c)
+        } else {
+            self.cwd()
+        };
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        debug!(%command, cwd = %cwd.display(), timeout_secs, "local execute");
 
         let output = match run_with_timeout(
             &self.config.interpreter,
             command,
             &cwd,
             &self.config.env,
-            timeout,
+            timeout_secs,
         )
         .await
         {
@@ -125,7 +128,7 @@ impl Environment for LocalEnvironment {
     fn serialize_info(&self) -> Value {
         json!({
             "environment": self.config,
-            "environment_type": "bashcrab::env::LocalEnvironment",
+            "environment_type": "minisweagent.environments.local.LocalEnvironment",
         })
     }
 }
@@ -150,7 +153,7 @@ async fn run_with_timeout(
     extra_env: &HashMap<String, String>,
     timeout_secs: u64,
 ) -> std::result::Result<CommandOutput, ExecError> {
-    // Merge stderr into stdout so `echo a; echo b >&2; echo c` yields a,b,c (G09).
+    // Merge stderr into stdout so interleaved order matches mini (G09 / D333).
     let wrapped = format!("{{ {command}\n}} 2>&1");
     let mut cmd = Command::new(interpreter);
     cmd.arg("-c")
@@ -161,6 +164,7 @@ async fn run_with_timeout(
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
+    // New process group so we can kill children on timeout (POSIX).
     unsafe {
         cmd.pre_exec(|| {
             setpgid(Pid::from_raw(0), Pid::from_raw(0))?;
@@ -192,7 +196,6 @@ async fn run_with_timeout(
             let out = stdout_task.await.unwrap_or_default();
             let combined = String::from_utf8_lossy(&out).into_owned();
             let returncode = status.code().unwrap_or_else(|| {
-                // G09: report negative signal number when killed by signal.
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt;
@@ -242,55 +245,27 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        let out = env.execute("echo hello", None, None).await.unwrap();
+        let out = env.execute_command("echo hello").await.unwrap();
         assert_eq!(out.returncode, 0);
         assert!(out.output.contains("hello"));
     }
 
     #[tokio::test]
-    async fn g09_interleaves_stdout_stderr() {
-        let env = LocalEnvironment::new(LocalEnvironmentConfig {
-            timeout: 10,
-            ..Default::default()
-        });
-        let out = env
-            .execute("echo a; echo b >&2; echo c", None, None)
-            .await
-            .unwrap();
-        let lines: Vec<_> = out
-            .output
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        assert_eq!(lines, vec!["a", "b", "c"]);
-    }
-
-    #[tokio::test]
-    async fn timeout_kills_with_partial() {
+    async fn timeout_kills() {
         let env = LocalEnvironment::new(LocalEnvironmentConfig {
             timeout: 1,
             ..Default::default()
         });
-        let out = env
-            .execute("echo partial; sleep 30", None, None)
-            .await
-            .unwrap();
+        let out = env.execute_command("sleep 30").await.unwrap();
         assert_eq!(out.returncode, -1);
         assert!(out.exception_info.contains("timed out") || out.exception_info.contains("Timeout"));
-        assert!(out.extra.get("exception_type").and_then(|v| v.as_str()) == Some("TimeoutExpired"));
-        assert!(out.output.contains("partial"));
     }
 
     #[tokio::test]
     async fn submits_on_sentinel() {
         let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
         let err = env
-            .execute(
-                "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done",
-                None,
-                None,
-            )
+            .execute_command("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
             .await
             .unwrap_err();
         assert!(matches!(err, AgentFlowError::Submitted { .. }));

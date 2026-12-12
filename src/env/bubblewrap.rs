@@ -212,7 +212,7 @@ impl Environment for BubblewrapEnvironment {
     fn serialize_info(&self) -> Value {
         json!({
             "environment": self.config,
-            "environment_type": "bashcrab::env::BubblewrapEnvironment",
+            "environment_type": "minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment",
         })
     }
 

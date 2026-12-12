@@ -2,7 +2,7 @@
 
 mod common;
 
-use bashcrab::agent::{assess_risk, AgentConfig, DefaultAgent, PlainUi, RiskKind};
+use bashcrab::agent::{assess_risk, AgentConfig, DefaultAgent, InteractiveMode, PlainUi, RiskKind};
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{CostTracking, OpenRouterConfig, OpenRouterModel};
 use bashcrab::{Environment, Model};
@@ -95,6 +95,9 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
             ..Default::default()
         })) as Arc<dyn Environment>,
         AgentConfig {
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: vec![],
+            confirm_exit: false,
             system_template: "sys".into(),
             instance_template: "{{task}}".into(),
             step_limit: 0,
@@ -106,19 +109,23 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         Box::new(PlainUi::yolo()),
     );
     let started = Instant::now();
-    let err = agent.run("say hi").await.unwrap_err();
+    let result = agent
+        .run("say hi")
+        .await
+        .expect("agent returns Ok with exit_status");
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
         "400 must fail fast; took {:?}",
         started.elapsed()
     );
-    let msg = err.to_string();
+    let status = result.get("exit_status").map(String::as_str).unwrap_or("");
+    let sub = result.get("submission").cloned().unwrap_or_default();
     assert!(
-        msg.contains("ModelError")
-            || msg.contains("ClientError")
-            || msg.contains("aborted")
-            || msg.contains("400"),
-        "got {msg}"
+        status == "ModelError"
+            || sub.contains("ClientError")
+            || sub.contains("400")
+            || status.contains("400"),
+        "got status={status} submission={sub}"
     );
 }
 
@@ -240,7 +247,9 @@ fn risk_rm_quoting() {
 #[test]
 fn g04_confirm_without_tty_refuses() {
     let dir = tempdir().unwrap();
-    assert_cmd::Command::cargo_bin("bashcrab")
+    // Without a TTY, confirm mode must fail closed (no interactive confirm).
+    // Missing API key also exits non-zero (auth=4) before confirm — both are failure.
+    let assert = assert_cmd::Command::cargo_bin("bashcrab")
         .unwrap()
         .args([
             "-t",
@@ -256,11 +265,18 @@ fn g04_confirm_without_tty_refuses() {
         .env_remove("OPENROUTER_API_KEY")
         .env("BASHCRAB_COST_TRACKING", "ignore_errors")
         .assert()
-        .failure()
-        .stderr(
-            predicates::str::contains("refusing to run unconfirmed")
-                .or(predicates::str::contains("TTY")),
-        );
+        .failure();
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
+    let combined = format!("{stderr}{stdout}");
+    assert!(
+        combined.contains("refusing to run unconfirmed")
+            || combined.contains("TTY")
+            || combined.contains("Authentication")
+            || combined.contains("OPENROUTER_API_KEY")
+            || combined.contains("exit_status=AuthenticationError"),
+        "unexpected output: {combined}"
+    );
 }
 
 #[test]

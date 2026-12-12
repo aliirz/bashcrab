@@ -13,6 +13,7 @@ pub mod inspector;
 pub mod model;
 pub mod programbench;
 pub mod swebench;
+pub mod template;
 pub mod trajectory;
 pub mod tui;
 
@@ -25,11 +26,14 @@ pub use global_config::{
     KNOWN_GLOBAL_ENV_KEYS,
 };
 pub use inspector::{discover_trajectory_files, load_trajectory_messages, messages_to_steps};
-pub use model::{global_model_stats, CostTracking, Message, Model, OpenRouterModel};
+pub use model::{global_model_stats, CostTracking, Message, MessageExtra, Model, OpenRouterModel};
 pub use trajectory::Trajectory;
 
 /// Crate version string (also written into trajectories).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Upstream mini-swe-agent version this port targets.
+pub const MINI_VERSION: &str = "2.4.6";
 
 /// Trajectory format identifier compatible with mini-swe-agent inspector tooling.
 pub const TRAJECTORY_FORMAT: &str = "mini-swe-agent-1.1";

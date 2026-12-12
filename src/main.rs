@@ -3,10 +3,7 @@
 use anyhow::{bail, Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi, LAST_RUN_TRAJ_NAME};
 use bashcrab::config::{resolve_model_name, validate_class_flags, AppConfig};
-use bashcrab::env::{
-    get_environment, DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment,
-    LocalEnvironmentConfig,
-};
+use bashcrab::env::get_environment;
 use bashcrab::global_config::{
     configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
     load_global_dotenv, reload_global_dotenv, set_key, setup_interactive, unset_key,
@@ -267,6 +264,7 @@ async fn main() -> Result<()> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "(none)".into())
         );
+        exit_for_status(result.get("exit_status").map(|s| s.as_str()).unwrap_or(""));
     } else {
         // Confirm by default; yolo only with `-y` (or config mode=yolo).
         let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
@@ -281,13 +279,10 @@ async fn main() -> Result<()> {
         if let Some(path) = &output_path {
             eprintln!("Saved trajectory to '{}'", path.display());
         }
-        println!(
-            "exit_status={}",
-            result.get("exit_status").map(|s| s.as_str()).unwrap_or("")
-        );
+        let status = result.get("exit_status").map(|s| s.as_str()).unwrap_or("");
+        println!("exit_status={status}");
+        exit_for_status(status);
     }
-
-    Ok(())
 }
 
 /// Multiline task prompt (mini parity). Blank line finishes; single-line Enter also works.
@@ -461,4 +456,16 @@ async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {
     get_environment(&config.environment)
         .await
         .context("start environment")
+}
+
+fn exit_for_status(status: &str) -> ! {
+    let code = match status {
+        "Submitted" | "" => 0,
+        "LimitsExceeded" => 2,
+        "RepeatedFormatError" => 3,
+        "AuthenticationError" => 4,
+        "TimeExceeded" => 5,
+        _ => 1,
+    };
+    std::process::exit(code);
 }

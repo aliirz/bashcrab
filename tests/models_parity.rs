@@ -2,7 +2,7 @@
 
 mod common;
 
-use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
+use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{
     auto_cache_control_for_model, backoff_duration, build_model, expand_multimodal_content,
@@ -206,6 +206,9 @@ async fn g34_http_400_invalid_model_aborts_without_retry_spin() {
             ..Default::default()
         })) as Arc<dyn Environment>,
         AgentConfig {
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: vec![],
+            confirm_exit: false,
             system_template: "sys".into(),
             instance_template: "{{task}}".into(),
             step_limit: 0,
@@ -217,19 +220,23 @@ async fn g34_http_400_invalid_model_aborts_without_retry_spin() {
         Box::new(PlainUi::yolo()),
     );
     let started = Instant::now();
-    let err = agent.run("say hi").await.unwrap_err();
+    let result = agent
+        .run("say hi")
+        .await
+        .expect("agent returns Ok with exit_status");
     assert!(
         started.elapsed().as_secs_f64() < 5.0,
         "400 must fail fast; took {:?}",
         started.elapsed()
     );
-    let msg = err.to_string();
+    let status = result.get("exit_status").map(String::as_str).unwrap_or("");
+    let sub = result.get("submission").cloned().unwrap_or_default();
     assert!(
-        msg.contains("ModelError")
-            || msg.contains("ClientError")
-            || msg.contains("aborted")
-            || msg.contains("400"),
-        "unexpected error: {msg}"
+        status == "ModelError"
+            || sub.contains("ClientError")
+            || sub.contains("400")
+            || status.contains("400"),
+        "unexpected status={status} submission={sub}"
     );
 }
 
@@ -271,6 +278,9 @@ async fn g34_http_408_is_retryable_then_succeeds() {
             ..Default::default()
         })) as Arc<dyn Environment>,
         AgentConfig {
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: vec![],
+            confirm_exit: false,
             system_template: "sys".into(),
             instance_template: "{{task}}".into(),
             step_limit: 10,

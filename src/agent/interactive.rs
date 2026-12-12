@@ -46,6 +46,18 @@ impl InteractiveMode {
     }
 }
 
+impl From<&str> for InteractiveMode {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for InteractiveMode {
+    fn from(s: String) -> Self {
+        Self::parse(&s)
+    }
+}
+
 /// Thin wrapper name kept for API parity with mini's InteractiveAgent.
 ///
 /// In bashcrab, interactivity is provided by [`crate::agent::UiSink`]

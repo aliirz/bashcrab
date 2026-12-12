@@ -27,14 +27,14 @@ fn trajectory_info_config_type_keys() {
         model.serialize_info(),
         json!({
             "environment": {"cwd": "."},
-            "environment_type": "bashcrab::env::LocalEnvironment",
+            "environment_type": "minisweagent.environments.local.LocalEnvironment",
         }),
     );
     let v = serde_json::to_value(&t).unwrap();
     assert_eq!(v["trajectory_format"], "mini-swe-agent-1.1");
     assert_eq!(
         v["info"]["config"]["agent_type"],
-        "bashcrab::agent::DefaultAgent"
+        "minisweagent.agents.default.DefaultAgent"
     );
     assert!(
         v["info"]["config"]["model_type"]
@@ -46,7 +46,7 @@ fn trajectory_info_config_type_keys() {
     );
     assert_eq!(
         v["info"]["config"]["environment_type"],
-        "bashcrab::env::LocalEnvironment"
+        "minisweagent.environments.local.LocalEnvironment"
     );
     let s = v.to_string();
     assert!(!s.contains("secret-should-not-appear"));

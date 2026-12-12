@@ -302,15 +302,30 @@ impl AppConfig {
     }
 
     pub fn to_openrouter_config(&self) -> OpenRouterConfig {
-        let mut cfg = OpenRouterConfig::default();
-        if let Some(name) = &self.model.model_name {
-            cfg.model_name = name.clone();
-        }
-        if let Some(url) = &self.model.base_url {
-            cfg.base_url = url.clone();
-        }
-        cfg.api_key = self.model.api_key.clone();
-        cfg.model_kwargs = self.model.model_kwargs.clone();
+        // Apply model_class (D269/D374) so action_mode / provider / api_style match mini.
+        let class = crate::model::ModelClass::parse(self.model.model_class.as_deref())
+            .unwrap_or(crate::model::ModelClass::Litellm);
+        let opts = crate::model::ModelBuildOpts {
+            model_name: self.model.model_name.clone(),
+            model_class: self.model.model_class.clone(),
+            base_url: self.model.base_url.clone(),
+            api_key: self.model.api_key.clone(),
+            model_kwargs: self.model.model_kwargs.clone(),
+            action_regex: self.model.action_regex.clone(),
+            format_error_template: self.model.format_error_template.clone(),
+            observation_template: self.model.observation_template.clone(),
+            cost_tracking: self.model.cost_tracking.clone(),
+            max_retries: self.model.max_retries,
+            timeout_secs: self.model.timeout_secs,
+            set_cache_control: None,
+            multimodal_regex: None,
+            portkey_provider: None,
+            outputs: None,
+            nested_models: None,
+            interleaving_sequence: None,
+        };
+        let mut cfg = opts.to_openrouter_config(class);
+        // Keep legacy path for fields that ModelBuildOpts might not carry yet.
         if let Some(r) = &self.model.action_regex {
             cfg.action_regex = r.clone();
         }
@@ -352,28 +367,58 @@ impl AppConfig {
         if specs.is_empty() {
             return Self::default_for_cli();
         }
-        let mut base = Self::default();
-        let mut first = true;
+        // Deep-merge YAML values so scalar zeros / empty overlays win (mini recursive_merge).
+        let mut merged = serde_yaml::Value::Mapping(serde_yaml::Mapping::new());
+        let mut any = false;
         for spec in specs {
-            let cfg = Self::from_spec(spec)?;
-            if first {
-                base = cfg;
-                first = false;
+            let overlay = Self::spec_to_yaml_value(spec)?;
+            if !any {
+                merged = overlay;
+                any = true;
             } else {
-                base.merge_with(cfg);
+                recursive_merge_yaml(&mut merged, overlay);
             }
         }
-        Ok(base)
+        let yaml = serde_yaml::to_string(&merged)?;
+        Self::from_yaml_str(&yaml)
     }
 
     /// Interpret one `-c` argument as a path/name **or** dotted `key=value` overlay.
     pub fn from_spec(spec: &str) -> Result<Self> {
+        let value = Self::spec_to_yaml_value(spec)?;
+        let yaml = serde_yaml::to_string(&value)?;
+        Self::from_yaml_str(&yaml)
+    }
+
+    fn spec_to_yaml_value(spec: &str) -> Result<serde_yaml::Value> {
         if spec.contains('=') {
             let (key, value) = spec.split_once('=').unwrap();
-            return Self::from_key_value_overlay(key, value);
+            let keys: Vec<&str> = key.split('.').collect();
+            if keys.is_empty() || keys.iter().any(|k| k.is_empty()) {
+                return Err(BashcrabError::Config(format!(
+                    "Invalid config spec `{key}={value}`: empty config key"
+                )));
+            }
+            let parsed_value: serde_json::Value = match serde_json::from_str(value) {
+                Ok(v) => v,
+                Err(_) => serde_json::Value::String(value.to_string()),
+            };
+            // JSON → YAML via string roundtrip keeps numbers/bools typed.
+            let mut nested: serde_yaml::Value = serde_yaml::to_value(parsed_value)
+                .map_err(|e| BashcrabError::Config(e.to_string()))?;
+            for k in keys.iter().rev() {
+                let mut map = serde_yaml::Mapping::new();
+                map.insert(serde_yaml::Value::String((*k).to_string()), nested);
+                nested = serde_yaml::Value::Mapping(map);
+            }
+            return Ok(nested);
         }
         let path = get_config_path(spec)?;
-        Self::from_yaml_file(&path)
+        let bytes = std::fs::read(&path)?;
+        let text = String::from_utf8(bytes).map_err(|e| {
+            BashcrabError::Config(format!("config {} is not UTF-8: {e}", path.display()))
+        })?;
+        serde_yaml::from_str(&text).map_err(Into::into)
     }
 
     /// Build a partial config from `agent.mode=yolo`-style CLI overlays.
@@ -397,6 +442,14 @@ impl AppConfig {
         let yaml = serde_yaml::to_string(&nested)?;
         // Overlays may introduce unknown nested keys under known sections — allow via serde.
         serde_yaml::from_str(&yaml).map_err(Into::into)
+    }
+
+    /// Alias used by the mini test oracle (`from_key_value_spec`).
+    pub fn from_key_value_spec(spec: &str) -> Result<Self> {
+        let (key, value) = spec.split_once('=').ok_or_else(|| {
+            BashcrabError::Config(format!("Invalid config spec `{spec}`: expected key=value"))
+        })?;
+        Self::from_key_value_overlay(key, value)
     }
 }
 
@@ -861,5 +914,24 @@ mod tests {
     fn overlay_only_first_spec_skips_implicit_default() {
         let cfg = AppConfig::load_from_specs(&["agent.mode=yolo".into()]).unwrap();
         assert_eq!(cfg.agent.mode, "yolo");
+    }
+}
+
+/// Recursively merge YAML values; `overlay` wins on scalars, maps merge (G08).
+pub fn recursive_merge_yaml(base: &mut serde_yaml::Value, overlay: serde_yaml::Value) {
+    match (base, overlay) {
+        (serde_yaml::Value::Mapping(base_map), serde_yaml::Value::Mapping(over_map)) => {
+            for (k, v) in over_map {
+                match base_map.get_mut(&k) {
+                    Some(existing) => recursive_merge_yaml(existing, v),
+                    None => {
+                        base_map.insert(k, v);
+                    }
+                }
+            }
+        }
+        (base_slot, over) => {
+            *base_slot = over;
+        }
     }
 }

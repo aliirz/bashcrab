@@ -58,5 +58,9 @@ fn model_class_openrouter_defaults() {
         ActionMode::from_model_class(Some("openrouter_textbased")).unwrap(),
         ActionMode::TextBased
     );
-    assert!(ActionMode::from_model_class(Some("litellm")).is_err());
+    // D269: litellm is the default class and uses tool-calling like mini.
+    assert_eq!(
+        ActionMode::from_model_class(Some("litellm")).unwrap(),
+        ActionMode::ToolCalling
+    );
 }

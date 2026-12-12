@@ -220,7 +220,7 @@ If you really need to see something from the full command's output, you can redi
 impl Default for OpenRouterConfig {
     fn default() -> Self {
         Self {
-            model_name: "anthropic/claude-sonnet-4".into(),
+            model_name: "anthropic/claude-sonnet-4.5".into(),
             base_url: default_base_url(),
             api_key: None,
             model_kwargs: HashMap::new(),
@@ -278,20 +278,20 @@ impl OpenRouterModel {
         match self.config.provider {
             ProviderKind::Portkey => std::env::var("PORTKEY_API_KEY").map_err(|_| {
                 BashcrabError::Auth(
-                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable."
+                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `mini-extra config set PORTKEY_API_KEY YOUR_KEY`."
                         .into(),
                 )
             }),
             ProviderKind::Requesty => std::env::var("REQUESTY_API_KEY").map_err(|_| {
                 BashcrabError::Auth(
-                    "REQUESTY_API_KEY not set. Export it or put api_key in the model config.".into(),
+                    "REQUESTY_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `mini-extra config set REQUESTY_API_KEY YOUR_KEY`.".into(),
                 )
             }),
             ProviderKind::OpenRouter | ProviderKind::Generic => std::env::var("OPENROUTER_API_KEY")
                 .or_else(|_| std::env::var("OPENAI_API_KEY"))
                 .map_err(|_| {
                     BashcrabError::Auth(
-                        "OPENROUTER_API_KEY not set. Export it or put api_key in the model config."
+                        "OPENROUTER_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `mini-extra config set OPENROUTER_API_KEY YOUR_KEY`."
                             .into(),
                     )
                 }),
@@ -332,8 +332,11 @@ impl OpenRouterModel {
                 .header("X-Title", "mini-swe-agent"),
             ProviderKind::OpenRouter => req
                 .header("Authorization", format!("Bearer {key}"))
-                .header("HTTP-Referer", "https://github.com/aliirz/bashcrab")
-                .header("X-Title", "bashcrab"),
+                .header(
+                    "HTTP-Referer",
+                    "https://github.com/SWE-agent/mini-swe-agent",
+                )
+                .header("X-Title", "mini-swe-agent"),
             ProviderKind::Generic => req.header("Authorization", format!("Bearer {key}")),
         }
     }
@@ -409,8 +412,22 @@ impl OpenRouterModel {
         // G02 / G34: abort immediately on non-retryable client errors
         // (align with parity-live #10: 400/401/403/404/422 never retry).
         if code == 401 || code == 403 {
+            let hint = match self.config.provider {
+                ProviderKind::Portkey => {
+                    " You can permanently set your API key with `mini-extra config set PORTKEY_API_KEY YOUR_KEY`."
+                }
+                ProviderKind::Requesty => {
+                    " You can permanently set your API key with `mini-extra config set REQUESTY_API_KEY YOUR_KEY`."
+                }
+                ProviderKind::OpenRouter => {
+                    " You can permanently set your API key with `mini-extra config set OPENROUTER_API_KEY YOUR_KEY`."
+                }
+                ProviderKind::Generic => {
+                    " You can permanently set your API key with `mini-extra config set KEY VALUE`."
+                }
+            };
             return Err(BashcrabError::Auth(format!(
-                "Authentication failed ({status}): {text}"
+                "Authentication failed. {hint}"
             )));
         }
         let lower = text.to_lowercase();
@@ -542,13 +559,25 @@ impl OpenRouterModel {
             }
         }
         if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
-            return Err(BashcrabError::Model(format!(
-                "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={:?}. \
-                 Set cost_tracking: ignore_errors in config or MSWEA_COST_TRACKING=ignore_errors \
-                 for free/local models.",
-                self.config.model_name,
-                response.get("usage")
-            )));
+            let msg = if self.config.provider == ProviderKind::OpenRouter {
+                format!(
+                    "No valid cost information available from OpenRouter API for model {}: \
+                     Usage {:?}, cost {cost}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' \
+                     in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore \
+                     cost tracking errors (for example for free/local models).",
+                    self.config.model_name,
+                    response.get("usage")
+                )
+            } else {
+                format!(
+                    "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={:?}. \
+                     You can ignore this issue from your config file with cost_tracking: 'ignore_errors' \
+                     or set MSWEA_COST_TRACKING=ignore_errors for free/local models.",
+                    self.config.model_name,
+                    response.get("usage")
+                )
+            };
+            return Err(BashcrabError::Model(msg));
         }
         Ok(cost.max(0.0))
     }
@@ -616,21 +645,6 @@ impl OpenRouterModel {
                 cost,
             ),
         };
-        let actions = match actions {
-            Ok(a) => a,
-            Err(mut err) => {
-                if let AgentFlowError::Format { messages } = &mut err {
-                    if let Some(m) = messages.first_mut() {
-                        m.extra.response = Some(response.clone());
-                        m.extra.cost = Some(cost);
-                    }
-                }
-                return Err(err);
-            }
-        };
-
-        debug!(n_actions = actions.len(), cost, "model query ok");
-
         let mut rest = HashMap::new();
         if let Value::Object(map) = &provider_message {
             for (k, v) in map {
@@ -640,6 +654,35 @@ impl OpenRouterModel {
                 rest.insert(k.clone(), v.clone());
             }
         }
+
+        let actions = match actions {
+            Ok(a) => a,
+            Err(mut err) => {
+                // G12 / D462: keep the assistant turn (incl. reasoning fields) in
+                // history, and persist the full response on the FormatError message.
+                let assistant = Message {
+                    role: "assistant".into(),
+                    content: content.clone(),
+                    extra: MessageExtra {
+                        cost: Some(cost),
+                        timestamp: Some(now_secs()),
+                        response: Some(response.clone()),
+                        ..MessageExtra::default()
+                    },
+                    rest: rest.clone(),
+                };
+                if let AgentFlowError::Format { messages } = &mut err {
+                    if let Some(m) = messages.first_mut() {
+                        m.extra.response = Some(response.clone());
+                        m.extra.cost = Some(cost);
+                    }
+                    messages.insert(0, assistant);
+                }
+                return Err(err);
+            }
+        };
+
+        debug!(n_actions = actions.len(), cost, "model query ok");
 
         Ok(Message {
             role: "assistant".into(),
@@ -832,13 +875,24 @@ impl Model for OpenRouterModel {
             self.config.action_mode,
         ) {
             (ProviderKind::Portkey, ApiStyle::Responses, _) => {
-                "bashcrab::model::PortkeyResponseModel"
+                "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel"
             }
-            (ProviderKind::Portkey, _, _) => "bashcrab::model::PortkeyModel",
-            (ProviderKind::Requesty, _, _) => "bashcrab::model::RequestyModel",
-            (_, ApiStyle::Responses, _) => "bashcrab::model::OpenRouterResponseModel",
-            (_, _, ActionMode::TextBased) => "bashcrab::model::OpenRouterTextbasedModel",
-            _ => "bashcrab::model::OpenRouterModel",
+            (ProviderKind::Portkey, _, _) => "minisweagent.models.portkey_model.PortkeyModel",
+            (ProviderKind::Requesty, _, _) => "minisweagent.models.requesty_model.RequestyModel",
+            (ProviderKind::Generic, ApiStyle::Responses, _) => {
+                "minisweagent.models.litellm_response_model.LitellmResponseModel"
+            }
+            (ProviderKind::Generic, _, ActionMode::TextBased) => {
+                "minisweagent.models.litellm_model.LitellmTextbasedModel"
+            }
+            (ProviderKind::Generic, _, _) => "minisweagent.models.litellm_model.LitellmModel",
+            (_, ApiStyle::Responses, _) => {
+                "minisweagent.models.openrouter_response_model.OpenRouterResponseModel"
+            }
+            (_, _, ActionMode::TextBased) => {
+                "minisweagent.models.openrouter_model.OpenRouterTextbasedModel"
+            }
+            _ => "minisweagent.models.openrouter_model.OpenRouterModel",
         };
         json!({
             "model": self.config,

@@ -18,7 +18,7 @@ async fn cwd_and_env_isolation() {
         ..Default::default()
     });
     let out = env
-        .execute("pwd; echo BASHCRAB_ORACLE=$BASHCRAB_ORACLE", None, None)
+        .execute_command("pwd; echo BASHCRAB_ORACLE=$BASHCRAB_ORACLE")
         .await
         .unwrap();
     assert_eq!(out.returncode, 0);
@@ -43,7 +43,17 @@ async fn per_call_cwd_override() {
         timeout: 10,
         ..Default::default()
     });
-    let out = env.execute("pwd", Some(&b), None).await.unwrap();
+    let out = env
+        .execute(
+            &bashcrab::model::Action {
+                command: "pwd".into(),
+                tool_call_id: None,
+            },
+            Some(b.to_str().unwrap()),
+            None,
+        )
+        .await
+        .unwrap();
     assert!(out.output.contains("b"), "got {}", out.output);
 }
 
@@ -53,7 +63,7 @@ fn serialize_info_has_environment_type() {
     let info = env.serialize_info();
     assert_eq!(
         info.get("environment_type").and_then(|v| v.as_str()),
-        Some("bashcrab::env::LocalEnvironment")
+        Some("minisweagent.environments.local.LocalEnvironment")
     );
     assert!(info.get("environment").is_some());
 }

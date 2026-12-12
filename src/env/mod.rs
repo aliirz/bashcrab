@@ -45,6 +45,7 @@ pub trait Environment: Send + Sync {
         self.execute(
             &Action {
                 command: command.to_string(),
+                tool_call_id: None,
             },
             None,
             None,
@@ -67,16 +68,40 @@ pub trait Environment: Send + Sync {
 /// Known environment class aliases (mini-compatible).
 pub fn environment_aliases() -> &'static [(&'static str, &'static str)] {
     &[
-        ("local", "bashcrab::env::LocalEnvironment"),
-        ("docker", "bashcrab::env::DockerEnvironment"),
-        ("singularity", "bashcrab::env::SingularityEnvironment"),
-        ("bubblewrap", "bashcrab::env::BubblewrapEnvironment"),
-        ("bwrap", "bashcrab::env::BubblewrapEnvironment"),
-        ("remote", "bashcrab::env::RemoteEnvironment"),
+        ("local", "minisweagent.environments.local.LocalEnvironment"),
+        (
+            "docker",
+            "minisweagent.environments.docker.DockerEnvironment",
+        ),
+        (
+            "singularity",
+            "minisweagent.environments.singularity.SingularityEnvironment",
+        ),
+        (
+            "bubblewrap",
+            "minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment",
+        ),
+        (
+            "bwrap",
+            "minisweagent.environments.extra.bubblewrap.BubblewrapEnvironment",
+        ),
+        (
+            "remote",
+            "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
+        ),
         // Closest Rust equivalents to mini's SWE-ReX wrappers:
-        ("swerex_docker", "bashcrab::env::RemoteEnvironment"),
-        ("swerex_modal", "bashcrab::env::RemoteEnvironment"),
-        ("contree", "bashcrab::env::ContreeEnvironment"),
+        (
+            "swerex_docker",
+            "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
+        ),
+        (
+            "swerex_modal",
+            "minisweagent.environments.extra.swerex_docker.SwerexDockerEnvironment",
+        ),
+        (
+            "contree",
+            "minisweagent.environments.extra.contree.ContreeEnvironment",
+        ),
     ]
 }
 
@@ -107,10 +132,16 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
     match class.as_str() {
         "local" => {
             let defaults = LocalEnvironmentConfig::default();
+            let interpreter = section
+                .interpreter
+                .as_ref()
+                .and_then(|v| v.first().cloned())
+                .unwrap_or(defaults.interpreter);
             let lc = LocalEnvironmentConfig {
                 cwd: section.cwd.clone().unwrap_or_default(),
                 env: section.env.clone(),
                 timeout: section.timeout.unwrap_or(defaults.timeout),
+                interpreter,
             };
             Ok(Arc::new(LocalEnvironment::new(lc)))
         }
@@ -274,14 +305,17 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             let cc = contree::config_from_section(section)?;
             Ok(Arc::new(ContreeEnvironment::new(cc).await?))
         }
-        other => Err(BashcrabError::Environment(format!(
-            "Unknown environment type: {other} (available: {})",
-            environment_aliases()
-                .iter()
-                .map(|(k, _)| *k)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))),
+        other => {
+            let resolved = other.rsplit(['.', ':']).next().unwrap_or(other);
+            Err(BashcrabError::Environment(format!(
+                "Unknown environment type: {other} (resolved to {resolved}, available: {})",
+                environment_aliases()
+                    .iter()
+                    .map(|(k, _)| *k)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )))
+        }
     }
 }
 
