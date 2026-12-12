@@ -123,15 +123,11 @@ This follow-up compares against `04d809ceab9df28f9adaed044884180159172930`.
 Earlier “Done” counts above are historical; the follow-up tests and CI evidence
 must be consulted before treating the remaining partials as closed.
 
-- D258: Python's `config_class` accepts executable Python/Pydantic subclasses,
-  including arbitrary validators, added fields and `model_dump()` overrides.
-  A serde overlay cannot reproduce that contract. Rust callers can construct and
-  validate `AgentConfig` before `DefaultAgent::new` and supply extra template
-  variables via `set_extra_template_vars`; this covers custom defaults and
-  template inputs, but not runtime Python subclass loading or custom serialized
-  fields. Proposed extension: a Rust config-provider trait with `validate`,
-  `template_vars`, and `serialize` methods, passed to a generic constructor.
-  That is a separate library API decision, not a claim of Python compatibility.
+- D258: runtime Rust `ConfigProvider<C>` now supplies construction/defaults,
+  validation, template fields and serialization overrides. Agent constructors
+  and model/environment adapters use the same contract. See
+  [config-provider examples](docs/CONFIG_PROVIDERS.md) and `tests/config_provider.rs`.
+  Python class loading is not supported; runtime-selected Rust implementations are.
 - D428/D433: the import-time banner precedes help. Mini does **not** build an agent
   config when showing `--help`; the building-config line belongs to actual runs.
 - D166: `Step {n:3d} (${cost:.2f})` is benchmark progress, not the interactive header.

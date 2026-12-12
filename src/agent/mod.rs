@@ -84,6 +84,7 @@ pub struct DefaultAgent {
     ui: Box<dyn UiSink>,
     ctrl_c_seen: u32,
     interactive: bool,
+    config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
 }
 
 impl DefaultAgent {
@@ -106,7 +107,23 @@ impl DefaultAgent {
             ui,
             ctrl_c_seen: 0,
             interactive: false,
+            config_provider: None,
         }
+    }
+
+    /// Construct with runtime-selected defaults, validation and dump/template hooks.
+    pub fn with_config_provider(
+        model: Arc<dyn Model>,
+        env: Arc<dyn Environment>,
+        provider: Arc<dyn crate::ConfigProvider<AgentConfig>>,
+        input: Value,
+        ui: Box<dyn UiSink>,
+    ) -> Result<Self> {
+        let config = provider.configure(input)?;
+        provider.validate(&config)?;
+        let mut agent = Self::new(model, env, config, ui);
+        agent.config_provider = Some(provider);
+        Ok(agent)
     }
 
     /// Identify the CLI InteractiveAgent separately from the library/batch DefaultAgent.
@@ -124,12 +141,16 @@ impl DefaultAgent {
     }
 
     pub fn get_template_vars(&self) -> HashMap<String, Value> {
-        let mut map: HashMap<String, Value> = HashMap::new();
-        if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
-            for (k, v) in obj {
-                map.insert(k, v);
-            }
-        }
+        let mut map: HashMap<String, Value> = if let Some(provider) = &self.config_provider {
+            provider.template_vars(&self.config).into_iter().collect()
+        } else {
+            self.serialized_config()
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        };
         for (k, v) in self.env.get_template_vars() {
             map.insert(k, v);
         }
@@ -221,6 +242,13 @@ impl DefaultAgent {
                         .first()
                         .and_then(|m| m.extra.exit_status.clone())
                         .unwrap_or_else(|| "RuntimeError".into());
+                    if name == "KeyboardInterrupt" {
+                        self.save_trajectory()?;
+                        return Err(BashcrabError::Uncaught {
+                            name,
+                            message: String::new(),
+                        });
+                    }
                     self.add_messages(messages);
                     self.save_trajectory()?;
                     return Err(BashcrabError::Uncaught {
@@ -547,6 +575,7 @@ impl DefaultAgent {
                 return Err(e);
             }
             if actions.len() == 1 {
+                self.record_edited_action(&actions[0], &scratch);
                 actions[0].command = scratch;
             }
         }
@@ -591,6 +620,7 @@ impl DefaultAgent {
                 break;
             }
 
+            self.record_edited_action(action, &command);
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk: risk.clone(),
@@ -621,11 +651,11 @@ impl DefaultAgent {
                     });
                     let interrupted = output.extra.get("exception_type").and_then(Value::as_str)
                         == Some("KeyboardInterrupt");
-                    outputs.push(output);
                     if interrupted {
                         pending_err = Some(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
                         break;
                     }
+                    outputs.push(output);
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
                     let submission = messages
@@ -637,7 +667,7 @@ impl DefaultAgent {
                         break;
                     }
                     let decision = self.ui.on_agent_wants_to_finish(&submission).await;
-                    if self.ui.input_error().is_some() {
+                    if self.ui.input_error().is_some() || ctrl_c_count() != self.ctrl_c_seen {
                         pending_err = Some(self.input_failure());
                         break;
                     }
@@ -669,11 +699,60 @@ impl DefaultAgent {
             }
         }
 
-        self.add_observation_messages(&actions, &outputs)?;
+        if self.interactive || pending_err.is_none() {
+            self.add_observation_messages(&actions, &outputs)?;
+        }
         if let Some(e) = pending_err {
             return Err(e);
         }
         Ok(())
+    }
+
+    fn record_edited_action(&mut self, original: &Action, command: &str) {
+        if original.command == command {
+            return;
+        }
+        if let Some(message) = self
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.extra.actions.is_some())
+        {
+            if let Some(actions) = &mut message.extra.actions {
+                if let Some(action) = actions.iter_mut().find(|a| {
+                    a.command == original.command && a.tool_call_id == original.tool_call_id
+                }) {
+                    action.command = command.to_string();
+                }
+            }
+            if let Some(crate::model::MessageContent::Text(text)) = &mut message.content {
+                *text = text.replace(&original.command, command);
+            }
+            if let Some(crate::model::MessageContent::Blocks(blocks)) = &mut message.content {
+                for block in blocks {
+                    update_command_value(block, original, command);
+                }
+            }
+            if let Some(output) = message.rest.get_mut("output") {
+                update_command_value(output, original, command);
+            }
+            if let Some(calls) = message
+                .rest
+                .get_mut("tool_calls")
+                .and_then(Value::as_array_mut)
+            {
+                for call in calls {
+                    if call["id"].as_str() == original.tool_call_id.as_deref() {
+                        if let Some(args) = call["function"]["arguments"].as_str() {
+                            if let Ok(mut args) = serde_json::from_str::<Value>(args) {
+                                args["command"] = json!(command);
+                                call["function"]["arguments"] = json!(args.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Format + append observation messages (D059 finally path).
@@ -682,10 +761,21 @@ impl DefaultAgent {
         actions: &[crate::model::Action],
         outputs: &[crate::model::CommandOutput],
     ) -> std::result::Result<(), AgentFlowError> {
+        // InteractiveAgent's finally path records one result per requested action.
+        // Interrupted and later actions use mini's exact not-executed placeholder.
+        let mut completed = outputs.to_vec();
+        if self.interactive {
+            completed.resize_with(actions.len(), || crate::model::CommandOutput {
+                returncode: -1,
+                output: String::new(),
+                exception_info: "action was not executed".into(),
+                extra: HashMap::new(),
+            });
+        }
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(actions, outputs, &vars)
+            .format_observation_messages(actions, &completed, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         self.add_messages(obs);
         Ok(())
@@ -711,12 +801,27 @@ impl DefaultAgent {
         Ok(())
     }
 
+    fn serialized_config(&self) -> Value {
+        if let Some(provider) = &self.config_provider {
+            return provider.serialize(&self.config);
+        }
+        let mut value = serde_json::to_value(&self.config).unwrap_or(json!({}));
+        if !self.interactive {
+            if let Some(obj) = value.as_object_mut() {
+                for key in ["mode", "whitelist_actions", "confirm_exit"] {
+                    obj.remove(key);
+                }
+            }
+        }
+        value
+    }
+
     pub fn trajectory(&self) -> Trajectory {
         let mut trajectory = Trajectory::new(
             self.messages.clone(),
             self.cost,
             self.n_calls,
-            serde_json::to_value(&self.config).unwrap_or(json!({})),
+            self.serialized_config(),
             self.model.serialize_info(),
             self.env.serialize_info(),
         );
@@ -725,6 +830,35 @@ impl DefaultAgent {
                 json!("minisweagent.agents.interactive.InteractiveAgent");
         }
         trajectory
+    }
+}
+
+fn update_command_value(value: &mut Value, original: &Action, command: &str) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                update_command_value(item, original, command);
+            }
+        }
+        Value::Object(obj) => {
+            for (key, value) in obj.iter_mut() {
+                if let Value::String(text) = value {
+                    if key == "command" && text == &original.command {
+                        *text = command.to_string();
+                    } else if key == "text" {
+                        *text = text.replace(&original.command, command);
+                    } else if key == "arguments" {
+                        if let Ok(mut args) = serde_json::from_str::<Value>(text) {
+                            update_command_value(&mut args, original, command);
+                            *text = args.to_string();
+                        }
+                    }
+                } else {
+                    update_command_value(value, original, command);
+                }
+            }
+        }
+        _ => {}
     }
 }
 

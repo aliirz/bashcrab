@@ -82,5 +82,5 @@ fn config_edit_help() {
         .args(["config", "edit", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("EDITOR").or(predicate::str::contains("Open")));
+        .stdout(predicate::str::contains("Edit the global config file."));
 }

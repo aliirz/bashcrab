@@ -72,6 +72,14 @@ pub fn append_file_history(path: &Path, entry: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Store submitted single-line prompts in the same FileHistory as multiline input.
+pub fn record_history(text: &str) {
+    if !text.is_empty() {
+        let _ = ensure_global_config_dir();
+        let _ = append_file_history(&interactive_history_path(), text);
+    }
+}
+
 /// Direction of prompt_toolkit incremental search (`SearchDirection`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchDirection {
@@ -372,6 +380,7 @@ pub fn multiline_prompt() -> io::Result<String> {
             let _ = append_file_history(&hist_path, &text);
             Ok(text)
         }
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
         Err(_) => {
             // Fall back if raw mode unavailable.
             let text = multiline_prompt_piped()?;
@@ -486,12 +495,16 @@ fn multiline_prompt_raw(history: &[String]) -> io::Result<String> {
                 continue;
             }
 
+            if ctrl && key.code == KeyCode::Char('c') {
+                crate::agent::record_ctrl_c();
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
             match key.code {
                 KeyCode::Esc => {
                     esc_armed = true;
                     redraw(&lines, row, col, esc_armed, None)?;
                 }
-                KeyCode::Enter if esc_armed => {
+                KeyCode::Enter if esc_armed || key.modifiers.contains(KeyModifiers::ALT) => {
                     // Esc, then Enter → submit (D432).
                     let text = lines.join("\n");
                     eprint!("\r\n");

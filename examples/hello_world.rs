@@ -9,11 +9,11 @@
 //! prompt `"What model do you want to use?: "`, `LitellmModel`, agent section from
 //! `default.yaml`, DEBUG logging.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
 use bashcrab::config::AppConfig;
 use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
-use bashcrab::model::{CostTracking, LitellmConfig, LitellmModel};
+use bashcrab::model::{LitellmConfig, LitellmModel};
 use bashcrab::{Environment, Model};
 use clap::Parser;
 use std::io::Write;
@@ -31,8 +31,8 @@ struct Args {
     model: Option<String>,
 
     /// Trajectory output path
-    #[arg(short = 'o', long = "output", default_value = "hello.traj.json")]
-    output: std::path::PathBuf,
+    #[arg(short = 'o', long = "output", hide = true)]
+    output: Option<std::path::PathBuf>,
 }
 
 fn prompt_line(msg: &str) -> Result<String> {
@@ -40,13 +40,19 @@ fn prompt_line(msg: &str) -> Result<String> {
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     if std::io::stdin().read_line(&mut line)? == 0 {
-        bail!("EOFError");
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
     }
     Ok(line.trim().to_string())
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    if let Err(error) = run_example().await {
+        std::process::exit(bashcrab::utils::report_cli_error(&error));
+    }
+}
+
+async fn run_example() -> Result<()> {
     // D444: mini sets logging.DEBUG
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -88,14 +94,13 @@ async fn main() -> Result<()> {
             .or_else(|_| std::env::var("OPENAI_API_KEY"))
             .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
             .ok(),
-        cost_tracking: CostTracking::IgnoreErrors,
         ..Default::default()
     })
     .context("build LitellmModel")?;
 
     let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
     let mut cfg = AgentConfig::from(&builtin.agent);
-    cfg.output_path = Some(args.output);
+    cfg.output_path = args.output;
     cfg.mode = bashcrab::agent::InteractiveMode::Yolo;
     cfg.confirm_exit = false;
 
@@ -106,11 +111,6 @@ async fn main() -> Result<()> {
         Box::new(PlainUi::yolo()),
     );
 
-    let result = agent.run(&task).await.context("agent run")?;
-    println!(
-        "exit_status={} submission={}",
-        result.get("exit_status").map(String::as_str).unwrap_or(""),
-        result.get("submission").map(String::as_str).unwrap_or("")
-    );
+    agent.run(&task).await.context("agent run")?;
     Ok(())
 }

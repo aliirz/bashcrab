@@ -54,9 +54,6 @@ impl UiSink for ScriptUi {
     async fn prompt_interrupt_comment(&mut self) -> String {
         self.comments.pop_front().expect("unexpected interrupt")
     }
-    fn take_queued_instruction(&mut self) -> Option<String> {
-        Some("LEDGER-ONLY-SECRET".into())
-    }
 }
 fn output(command: &str) -> Value {
     json!({"role":"assistant", "content":"run action", "extra":{"actions":[{"command":command}]}})
@@ -96,12 +93,19 @@ async fn d035_d094_human_commands_do_not_consume_model_calls_or_limits() {
 async fn n13_ledger_queue_and_edit_note_never_enter_model_history() {
     let mut ui = ScriptUi::new(InteractiveMode::Confirm);
     ui.edit = Some("echo EDITED-OUTPUT".into());
-    let mut a = agent(vec![output("echo ORIGINAL-OUTPUT"), finish()], ui);
+    let mut message = output("echo ORIGINAL-OUTPUT");
+    message["content"] = json!(common::fence("echo ORIGINAL-OUTPUT"));
+    let mut a = agent(vec![message, finish()], ui);
     a.run("task").await.unwrap();
     let history = serde_json::to_string(&a.messages).unwrap();
     assert!(!history.contains("LEDGER-ONLY-SECRET"));
     assert!(!history.contains("the user edited"));
     assert!(history.contains("EDITED-OUTPUT"));
+    assert!(!history.contains("ORIGINAL-OUTPUT"));
+    assert_eq!(
+        a.messages[2].extra.actions.as_ref().unwrap()[0].command,
+        "echo EDITED-OUTPUT"
+    );
 }
 
 #[tokio::test]
@@ -371,4 +375,64 @@ async fn d059_completed_sibling_observations_survive_interruption() {
         .position(|m| m.extra.interrupt_type.as_deref() == Some("UserInterruption"))
         .unwrap();
     assert!(retained < interrupted);
+    let placeholders: Vec<_> = a.messages[retained + 1..interrupted].iter().collect();
+    assert_eq!(placeholders.len(), 2);
+    assert!(placeholders
+        .iter()
+        .all(|m| m.extra.returncode == Some(-1) && m.extra.raw_output.as_deref() == Some("")));
+}
+
+#[tokio::test]
+async fn default_agent_submit_has_no_interactive_placeholder_or_config_keys() {
+    let mut a = agent(vec![finish()], ScriptUi::new(InteractiveMode::Yolo));
+    a.set_interactive(false);
+    a.config.confirm_exit = false;
+    a.run("task").await.unwrap();
+    assert_eq!(a.messages.len(), 4); // system, task, assistant, exit
+    let dump = a.trajectory();
+    for key in ["mode", "confirm_exit", "whitelist_actions"] {
+        assert!(dump.info.config["agent"].get(key).is_none());
+    }
+}
+
+#[test]
+fn review_help_defaults_advanced_group_and_hidden_extensions() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = cli("bashcrab", dir.path()).arg("--help").output().unwrap();
+    assert!(run.status.success());
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(text.contains("Advanced:"));
+    assert!(text.contains("[default:"));
+    assert!(text.contains("last_mini_run.traj.json"));
+    assert!(text.contains("Set to 0 to disable."));
+    for flag in [
+        "--no-tui",
+        "--base-url",
+        "--env ",
+        "--step-limit",
+        "--image",
+    ] {
+        assert!(!text.contains(flag), "{text}");
+    }
+}
+
+#[test]
+fn review_environment_error_prints_config_specs_before_value_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = cli("bashcrab", dir.path())
+        .args(["--environment-class", "not-real", "-t", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        stdout.contains("Building agent config from specs: ['/"),
+        "{stdout}"
+    );
+    assert!(
+        stderr.starts_with("ValueError: Unknown environment type:"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("config error:"));
 }

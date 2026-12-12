@@ -140,17 +140,22 @@ enum Commands {
 #[derive(Subcommand, Debug)]
 enum ConfigAction {
     /// Setup the global config file.
+    #[command(about = "Setup the global config file.")]
     Setup,
     /// Set a key in the global config file.
+    #[command(about = "Set a key in the global config file.")]
     Set {
         key: Option<String>,
         value: Option<String>,
     },
     /// Unset a key in the global config file.
+    #[command(about = "Unset a key in the global config file.")]
     Unset { key: Option<String> },
-    /// Open the global config file in $EDITOR
+    /// Edit the global config file.
+    #[command(about = "Edit the global config file.")]
     Edit,
     /// Print the path to the global config file
+    #[command(hide = true)]
     Path,
 }
 
@@ -166,14 +171,13 @@ fn print_help() {
 }
 
 fn print_config_help() {
-    eprintln!("Utility to manage the global config file.\n\nYou can also directly edit the `.env` file in the config directory.\n\nIt is located at {}.\n", global_config_file().display());
-    eprintln!("Usage: bashcrab-extra config <COMMAND>\n");
-    eprintln!("Commands:");
-    eprintln!("  setup  Interactive first-run / revisit setup");
-    eprintln!("  set    Set a key in the global config");
-    eprintln!("  unset  Unset a key in the global config");
-    eprintln!("  edit   Open the global config file in $EDITOR");
-    eprintln!("  path   Print the path to the global config file");
+    println!("Utility to manage the global config file.\n\nYou can also directly edit the `.env` file in the config directory.\n\nIt is located at {}.\n", global_config_file().display());
+    println!("Usage: bashcrab-extra config <COMMAND>\n");
+    println!("Commands:");
+    println!("  setup  Setup the global config file.");
+    println!("  set    Set a key in the global config file.");
+    println!("  unset  Unset a key in the global config file.");
+    println!("  edit   Edit the global config file.");
 }
 
 fn known_top_level(cmd: &str) -> bool {
@@ -194,7 +198,13 @@ fn known_top_level(cmd: &str) -> bool {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() {
+    if let Err(error) = run_cli().await {
+        std::process::exit(bashcrab::utils::report_cli_error(&error));
+    }
+}
+
+async fn run_cli() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -231,7 +241,7 @@ async fn main() -> Result<()> {
         Some(Commands::Config { action: None }) => {
             // D075 — bare `config` prints help (typer no_args_is_help).
             print_config_help();
-            Ok(())
+            std::process::exit(2)
         }
         Some(Commands::Config {
             action: Some(action),

@@ -147,9 +147,9 @@ fn d075_config_no_subcommand_shows_help() {
     Command::new(cargo_bin("bashcrab-extra"))
         .args(["config"])
         .assert()
-        .success()
-        .stderr(predicate::str::contains("Usage:"))
-        .stderr(predicate::str::contains("setup"));
+        .code(2)
+        .stdout(predicate::str::contains("Usage:"))
+        .stdout(predicate::str::contains("Setup the global config file."));
 }
 
 #[test]

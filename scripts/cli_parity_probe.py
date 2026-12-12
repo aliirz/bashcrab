@@ -89,6 +89,7 @@ def run_probes(binary):
             hello_run = subprocess.run(hello, input='', env=env, capture_output=True, text=True, timeout=30)
             hello_text = hello_run.stdout + hello_run.stderr
             assert 'Task:' in hello_text, hello_text
+            assert 'Aborted.' in hello_text, hello_text
 
             server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
             server.commands = []
@@ -142,7 +143,8 @@ def run_probes(binary):
                     child_group_alive = False
                 if implementation == 'bashcrab':
                     assert not child_group_alive, 'interrupted command group survived'
-                    assert any('partial-output' in str(m.get('content', '')) and m.get('role') == 'user' for m in data['messages'])
+                    assert not any('partial-output' in str(m.get('content', '')) and m.get('role') == 'user' for m in data['messages'])
+                    assert any(m.get('extra', {}).get('exception_info') == 'action was not executed' and m['extra'].get('returncode') == -1 for m in data['messages'])
                 results[implementation] = {'interrupt_seconds': round(elapsed, 3), 'exit': child.returncode, 'api_calls': 3, 'command_group_alive_after_interrupt': child_group_alive}
                 server.cost = 3.0
                 server.commands = ['echo limit-probe', 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done']

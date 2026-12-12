@@ -106,10 +106,6 @@ pub trait UiSink: Send {
         None
     }
 
-    fn take_queued_instruction(&mut self) -> Option<String> {
-        None
-    }
-
     fn set_mode(&mut self, _mode: InteractiveMode) {}
 
     fn mode(&self) -> InteractiveMode {
@@ -160,6 +156,37 @@ impl PlainUi {
             n_calls: 0,
             cost: 0.0,
             input_error: None,
+        }
+    }
+
+    fn read_line(&mut self, history: bool) -> Option<String> {
+        self.input_error = None;
+        let seen = crate::agent::ctrl_c_count();
+        let line = read_user_line_raw();
+        if line.is_none() {
+            self.input_error = Some(if crate::agent::ctrl_c_count() != seen {
+                "KeyboardInterrupt"
+            } else {
+                "EOFError"
+            });
+        } else if history {
+            crate::prompt_user::record_history(line.as_deref().unwrap());
+        }
+        line
+    }
+
+    fn read_multiline(&mut self) -> Option<String> {
+        self.input_error = None;
+        match crate::prompt_user::multiline_prompt() {
+            Ok(text) => Some(text),
+            Err(error) => {
+                self.input_error = Some(if error.kind() == io::ErrorKind::Interrupted {
+                    "KeyboardInterrupt"
+                } else {
+                    "EOFError"
+                });
+                None
+            }
         }
     }
 
@@ -290,7 +317,7 @@ impl UiSink for PlainUi {
                 let _ = command; // command shown via prior CommandExecuting event
             }
             let _ = io::stdout().flush();
-            let Some(raw) = read_user_line_maybe_multiline() else {
+            let Some(raw) = self.read_line(true) else {
                 return ConfirmDecision::Quit;
             };
 
@@ -304,11 +331,12 @@ impl UiSink for PlainUi {
                         continue;
                     }
                     SlashOutcome::Multiline => {
-                        if let Some(body) = read_multiline_body() {
+                        if let Some(body) = self.read_multiline() {
                             // treat multiline body as reject comment
                             return ConfirmDecision::Reject(body);
+                        } else {
+                            return ConfirmDecision::Quit;
                         }
-                        continue;
                     }
                     SlashOutcome::AlreadyInMode { message } => {
                         println!("{message}");
@@ -357,7 +385,7 @@ impl UiSink for PlainUi {
             match decision {
                 ConfirmLineDecision::Reprompt => {
                     if msg.as_deref() == Some("/m") {
-                        if let Some(body) = read_multiline_body() {
+                        if let Some(body) = self.read_multiline() {
                             let (mode, decision, msg) = interpret_confirm_line(self.mode, &body);
                             if let Some(m) = msg {
                                 println!("{m}");
@@ -381,6 +409,8 @@ impl UiSink for PlainUi {
                                 }
                                 ConfirmLineDecision::Reprompt => continue,
                             }
+                        } else {
+                            return ConfirmDecision::Quit;
                         }
                     }
                     continue;
@@ -421,9 +451,9 @@ impl UiSink for PlainUi {
         );
         print!("New step limit: ");
         let _ = io::stdout().flush();
-        let Some(step_line) = read_user_line_raw() else {
+        let Some(step_line) = self.read_line(false) else {
             return LimitDecision::Error {
-                kind: "EOFError",
+                kind: self.input_error.unwrap_or("EOFError"),
                 message: String::new(),
             };
         };
@@ -432,15 +462,18 @@ impl UiSink for PlainUi {
             Err(_) => {
                 return LimitDecision::Error {
                     kind: "ValueError",
-                    message: format!("invalid literal for int() with base 10: {step_line:?}"),
+                    message: format!(
+                        "invalid literal for int() with base 10: {}",
+                        crate::utils::python_repr(&step_line)
+                    ),
                 }
             }
         };
         print!("New cost limit: ");
         let _ = io::stdout().flush();
-        let Some(cost_line) = read_user_line_raw() else {
+        let Some(cost_line) = self.read_line(false) else {
             return LimitDecision::Error {
-                kind: "EOFError",
+                kind: self.input_error.unwrap_or("EOFError"),
                 message: String::new(),
             };
         };
@@ -449,7 +482,10 @@ impl UiSink for PlainUi {
             Err(_) => {
                 return LimitDecision::Error {
                     kind: "ValueError",
-                    message: format!("could not convert string to float: {cost_line:?}"),
+                    message: format!(
+                        "could not convert string to float: {}",
+                        crate::utils::python_repr(&cost_line)
+                    ),
                 }
             }
         };
@@ -466,8 +502,7 @@ impl UiSink for PlainUi {
             // D060
             print!("Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ");
             let _ = io::stdout().flush();
-            let Some(raw) = read_user_line_raw() else {
-                self.input_error = Some("EOFError");
+            let Some(raw) = self.read_line(true) else {
                 return ConfirmDecision::Quit;
             };
             match handle_slash_line(self.mode, &raw) {
@@ -476,14 +511,15 @@ impl UiSink for PlainUi {
                     continue;
                 }
                 SlashOutcome::Multiline => {
-                    if let Some(body) = read_multiline_body() {
+                    if let Some(body) = self.read_multiline() {
                         let body = body.trim();
                         if body.is_empty() {
                             return ConfirmDecision::Quit;
                         }
                         return ConfirmDecision::Instruct(body.to_string());
+                    } else {
+                        return ConfirmDecision::Quit;
                     }
-                    continue;
                 }
                 SlashOutcome::AlreadyInMode { message } => {
                     println!("{message}");
@@ -527,7 +563,7 @@ impl UiSink for PlainUi {
         loop {
             print!("> ");
             let _ = io::stdout().flush();
-            let line = match read_user_line_raw() {
+            let line = match self.read_line(true) {
                 None => return HumanCommandResult::Quit,
                 Some(l) => l,
             };
@@ -537,13 +573,14 @@ impl UiSink for PlainUi {
                     continue;
                 }
                 SlashOutcome::Multiline => {
-                    if let Some(body) = read_multiline_body() {
+                    if let Some(body) = self.read_multiline() {
                         if body.trim().is_empty() {
                             continue;
                         }
                         return HumanCommandResult::Command(body);
+                    } else {
+                        return HumanCommandResult::Quit;
                     }
-                    continue;
                 }
                 SlashOutcome::AlreadyInMode { message } => {
                     println!("{message}");
@@ -570,9 +607,8 @@ impl UiSink for PlainUi {
         loop {
             print!("> ");
             let _ = io::stdout().flush();
-            let line = match read_user_line_raw() {
+            let line = match self.read_line(true) {
                 None => {
-                    self.input_error = Some("EOFError");
                     return String::new();
                 }
                 Some(l) => l,
@@ -583,7 +619,7 @@ impl UiSink for PlainUi {
                     continue;
                 }
                 SlashOutcome::Multiline => {
-                    let body = read_multiline_body().unwrap_or_default();
+                    let body = self.read_multiline().unwrap_or_default();
                     return finalize_interrupt_note(&body);
                 }
                 SlashOutcome::AlreadyInMode { message } => {
@@ -650,18 +686,4 @@ fn read_user_line_raw() -> Option<String> {
         }
         bytes.push(byte);
     }
-}
-
-fn read_multiline_body() -> Option<String> {
-    // D073/D432 — reuse mini FileHistory + Esc+Enter toolbar when possible.
-    crate::prompt_user::multiline_prompt().ok()
-}
-
-/// Read one line; `/m` expands to a multiline body (mini).
-fn read_user_line_maybe_multiline() -> Option<String> {
-    let line = read_user_line_raw()?;
-    if line.trim() == "/m" {
-        return read_multiline_body();
-    }
-    Some(line.trim().to_string())
 }

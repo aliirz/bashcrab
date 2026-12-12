@@ -6,6 +6,8 @@
 pub mod agent;
 pub mod batch;
 pub mod config;
+pub mod config_provider;
+pub use config_provider::{ConfigProvider, Configured};
 pub mod env;
 pub mod error;
 pub mod global_config;
