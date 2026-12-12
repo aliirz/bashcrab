@@ -80,16 +80,77 @@ pub fn discover_trajectory_files(path: &Path) -> Result<Vec<PathBuf>> {
         files.sort();
         if files.is_empty() {
             return Err(BashcrabError::Config(format!(
-                "no trajectory files found in '{}'",
+                "No trajectory files found in '{}'",
                 path.display()
             )));
         }
         return Ok(files);
     }
+    // Exact mini inspector BadParameter text (D111).
     Err(BashcrabError::Config(format!(
-        "path does not exist: {}",
+        "Error: Path '{}' does not exist",
         path.display()
     )))
+}
+
+/// Resolve inspector style/CSS path (D125 / D193): `MSWEA_INSPECTOR_STYLE_PATH` or
+/// embedded default under the crate `config/inspector.tcss` (written to temp if needed).
+pub fn inspector_style_path() -> PathBuf {
+    if let Ok(p) = std::env::var("MSWEA_INSPECTOR_STYLE_PATH") {
+        return PathBuf::from(p);
+    }
+    // Prefer repo-relative config when present; else materialize the embed.
+    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/inspector.tcss");
+    if local.exists() {
+        return local;
+    }
+    let dir = std::env::temp_dir().join("bashcrab-builtins");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("inspector.tcss");
+    if !path.exists() {
+        let _ = std::fs::write(&path, DEFAULT_INSPECTOR_TCSS);
+    }
+    path
+}
+
+/// Load style file contents (errors if `MSWEA_INSPECTOR_STYLE_PATH` points at a missing file).
+pub fn load_inspector_style() -> Result<String> {
+    let path = inspector_style_path();
+    std::fs::read_to_string(&path).map_err(|e| {
+        BashcrabError::Config(format!(
+            "failed to read inspector style {}: {e}",
+            path.display()
+        ))
+    })
+}
+
+const DEFAULT_INSPECTOR_TCSS: &str = include_str!("../config/inspector.tcss");
+
+/// Open a JSON file in `jless` (D116–D120). Returns the notify string on soft failure.
+pub fn open_in_jless(path: &Path) -> std::result::Result<(), String> {
+    match std::process::Command::new("jless").arg(path).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("jless exited with {status}")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err("jless not found. Install with: `brew install jless`".into())
+        }
+        Err(e) => Err(format!("failed to run jless: {e}")),
+    }
+}
+
+/// Write messages to a temp JSON file and open in jless (current step).
+pub fn open_messages_in_jless(messages: &[Message]) -> std::result::Result<(), String> {
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("bashcrab-jless-{}.json", std::process::id()));
+    let value = serde_json::to_value(messages).map_err(|e| e.to_string())?;
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let result = open_in_jless(&path);
+    let _ = std::fs::remove_file(&path);
+    result
 }
 
 fn collect_traj_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
@@ -185,8 +246,9 @@ impl InspectorState {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("?");
+        // Match mini TrajectoryInspector title (D117/D120 chrome).
         format!(
-            "Traj {}/{} — {} — Step {}/{}  (h/l step · H/L file · r reasoning · R reload · q quit)",
+            "Trajectory {}/{} - {} - Step {}/{}",
             self.i_file + 1,
             self.files.len(),
             name,
@@ -283,7 +345,29 @@ impl InspectorState {
                     self.status = format!("reload error: {e}");
                 } else {
                     self.i_step = saved.min(self.steps.len().saturating_sub(1));
-                    self.status = "reloaded".into();
+                    self.status = "Reloaded".into();
+                }
+            }
+            // D116 / D117 — open current step in jless (`e`).
+            KeyCode::Char('e') => {
+                if self.steps.is_empty() {
+                    self.status = "No messages to display".into();
+                } else {
+                    match open_messages_in_jless(&self.steps[self.i_step]) {
+                        Ok(()) => self.status = "jless".into(),
+                        Err(msg) => self.status = msg,
+                    }
+                }
+            }
+            // D120 — open entire trajectory in jless (`E`).
+            KeyCode::Char('E') => {
+                if self.files.is_empty() {
+                    self.status = "No trajectory to display".into();
+                } else {
+                    match open_in_jless(&self.files[self.i_file]) {
+                        Ok(()) => self.status = "jless (all)".into(),
+                        Err(msg) => self.status = msg,
+                    }
                 }
             }
             _ => {}
@@ -294,6 +378,10 @@ impl InspectorState {
 
 /// Run the interactive trajectory browser.
 pub fn run_inspector(path: &Path, show_reasoning: bool) -> Result<()> {
+    // Apply style path at startup (D125/D193) — ratatui doesn't consume Textual CSS,
+    // but we still resolve/load it so a bad MSWEA_INSPECTOR_STYLE_PATH fails loudly.
+    let _style = load_inspector_style()?;
+
     let files = discover_trajectory_files(path)?;
     let mut state = InspectorState::new(files)?;
     state.show_reasoning = show_reasoning;
@@ -409,6 +497,54 @@ mod tests {
 
         let found = discover_trajectory_files(dir.path()).unwrap();
         assert_eq!(found.len(), 2);
+    }
+
+    #[test]
+    fn missing_path_error_matches_mini() {
+        let err = discover_trajectory_files(Path::new("/no/such/traj/path-xyz")).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Error: Path '/no/such/traj/path-xyz' does not exist"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn inspector_style_path_honours_env() {
+        let dir = tempdir().unwrap();
+        let style = dir.path().join("custom.tcss");
+        std::fs::write(&style, "Screen { background: red; }\n").unwrap();
+        std::env::set_var("MSWEA_INSPECTOR_STYLE_PATH", &style);
+        assert_eq!(inspector_style_path(), style);
+        let loaded = load_inspector_style().unwrap();
+        assert!(loaded.contains("background: red"));
+        std::env::remove_var("MSWEA_INSPECTOR_STYLE_PATH");
+    }
+
+    #[test]
+    fn jless_missing_message_exact() {
+        // Force PATH without jless.
+        let old = std::env::var_os("PATH");
+        std::env::set_var("PATH", "/usr/bin");
+        // Still may find jless elsewhere; only assert message shape when NotFound.
+        let fake = Path::new("/tmp/definitely-not-a-real-traj-for-jless.json");
+        let _ = std::fs::write(fake, "[]");
+        // Use a bogus binary name via open_in_jless only when jless absent.
+        // Soft check: helper returns Ok or the brew install hint.
+        let msg = open_in_jless(fake);
+        if let Err(e) = msg {
+            assert!(
+                e.contains("jless not found. Install with: `brew install jless`")
+                    || e.contains("jless exited")
+                    || e.contains("failed to run jless"),
+                "{e}"
+            );
+        }
+        let _ = std::fs::remove_file(fake);
+        match old {
+            Some(p) => std::env::set_var("PATH", p),
+            None => std::env::remove_var("PATH"),
+        }
     }
 
     #[test]

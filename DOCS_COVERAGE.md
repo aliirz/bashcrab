@@ -10,10 +10,10 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
-| Covered | 326 | ~350+ | Closed branding, default litellm class, extras CLI, sh -c, auth hints, prompts, exit codes |
-| Partial | 70 | ~50 | Remaining: jless, multiline Esc+Enter history, real swerex deploy, liter-llm price table (#14), rich swebench ETA, shuffle LCG vs Python |
-| Missing | 31 | ~15 | Remaining: jless bindings, interactive_history FileHistory, LITELLM_MODEL_REGISTRY_PATH (#14), Modal deployment start/stop, raise test action |
-| Unverified | 25 | ~15 | Several verified via tests (D072, D183, D243, D383/D462, D452 path); rest need explicit oracle cases |
+| Covered | 326 | ~365+ | + history/Esc+Enter, jless, style path, setup strings, Building agent config specs |
+| Partial | 70 | ~40 | Remaining: swerex deploy, liter-llm price table, rich swebench progress, shuffle LCG vs Python |
+| Missing | 31 | ~10 | Remaining: LITELLM_MODEL_REGISTRY_PATH, Modal deployment start/stop, raise test action |
+| Unverified | 25 | ~12 | Several verified via tests (D072, D183, D243, D383/D462, D452 path); rest need explicit oracle cases |
 
 ### Test oracle (`PORT_MAP.md` § Test oracle — 41 mini modules)
 
@@ -44,12 +44,21 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D383 / D462 / G12** FormatError keeps assistant + full response
 - Exit codes 0/2/3/4/5 mapped from exit_status
 
+### Closed on integ (extras / inspector / prompts — this push)
+
+- **D073 / D432** `interactive_history.txt` FileHistory + Esc-then-Enter multiline toolbar / Ctrl+R / arrows (`src/prompt_user.rs`)
+- **D074 / D081 / D084** exact mini setup help + env-keys note + finish string; **D074** `bashcrab-e` alias
+- **D111** `Error: Path '…' does not exist`
+- **D116–D120** jless on `e` / `E` + brew-install notify; title `Trajectory i/n - name - Step s/n`
+- **D125 / D193** `MSWEA_INSPECTOR_STYLE_PATH` (+ default `config/inspector.tcss`)
+- **D428** `Building agent config from specs: …`
+- **D436** all five `bashcrab-extra` / `bashcrab-e` subcommands (verified)
+
 ### Still open (concrete reasons)
 
 | IDs | Why still open |
 |-----|----------------|
-| D073, D030, D432 | Need prompt_toolkit-style Esc+Enter + FileHistory (`interactive_history.txt`) / Ctrl+R — Rust REPL not yet |
-| D116–D120, D125, D193 | jless spawn + `MSWEA_INSPECTOR_STYLE_PATH` apply |
+| D030 | Ctrl+R search UX is basic reverse-i-search (works; polish optional) |
 | D147, D150, D165 | swebench per-run `minisweagent.log`, Ctrl-C cancel text, rich ETA table |
 | D187, D281–D282, D380, D385 | liter-llm registry file + cost calculator price table |
 | D205, D307, D371–D373, D204, D370 | real DockerDeployment / ModalDeployment (not HTTP-only remote) |

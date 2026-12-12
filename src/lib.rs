@@ -12,6 +12,7 @@ pub mod global_config;
 pub mod inspector;
 pub mod model;
 pub mod programbench;
+pub mod prompt_user;
 pub mod swebench;
 pub mod template;
 pub mod trajectory;

@@ -159,6 +159,17 @@ async fn main() -> Result<()> {
     }
 
     // Explicit `-c` does NOT auto-load mini.yaml (mini parity). Empty → default_for_cli.
+    // D428 — exact mini startup line naming the config specs.
+    let config_specs: Vec<String> = if cli.config.is_empty() {
+        let default_spec = std::env::var("BASHCRAB_MINI_CONFIG_PATH")
+            .or_else(|_| std::env::var("MSWEA_MINI_CONFIG_PATH"))
+            .unwrap_or_else(|_| "mini.yaml".into());
+        vec![default_spec]
+    } else {
+        cli.config.clone()
+    };
+    eprintln!("Building agent config from specs: {config_specs:?}");
+
     let mut config = if cli.config.is_empty() {
         AppConfig::default_for_cli()?
     } else {
@@ -285,38 +296,12 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Multiline task prompt (mini parity). Blank line finishes; single-line Enter also works.
+/// Multiline task prompt (mini: `_multiline_prompt` + FileHistory / Esc+Enter toolbar).
 fn read_multiline_task() -> Result<String> {
     eprintln!("What do you want to do?");
-    eprintln!("(Enter a blank line to finish multiline input)");
-    eprint!("> ");
-    let _ = io::stderr().flush();
-
-    let mut lines = Vec::new();
-    loop {
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        // EOF
-        if line.is_empty() && lines.is_empty() {
-            bail!("no task provided");
-        }
-        if line.is_empty() {
-            break;
-        }
-        let trimmed_end = line.trim_end_matches(['\r', '\n']);
-        if trimmed_end.is_empty() {
-            break;
-        }
-        lines.push(trimmed_end.to_string());
-        // If stdin is not a TTY, read until EOF rather than requiring a blank line.
-        if !io::stdin().is_terminal() {
-            continue;
-        }
-        // After the first line on a TTY, keep reading until blank line.
-        eprint!("> ");
-        let _ = io::stderr().flush();
-    }
-    let task = lines.join("\n").trim().to_string();
+    let task = bashcrab::prompt_user::multiline_prompt()?
+        .trim()
+        .to_string();
     if task.is_empty() {
         bail!("no task provided");
     }

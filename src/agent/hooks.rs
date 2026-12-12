@@ -588,22 +588,8 @@ fn read_user_line_raw() -> Option<String> {
 }
 
 fn read_multiline_body() -> Option<String> {
-    println!("multiline (empty line to finish):");
-    let mut lines = Vec::new();
-    loop {
-        let mut l = String::new();
-        match io::stdin().read_line(&mut l) {
-            Ok(0) => break,
-            Err(_) => break,
-            Ok(_) => {
-                if l.trim().is_empty() {
-                    break;
-                }
-                lines.push(l.trim_end_matches(['\r', '\n']).to_string());
-            }
-        }
-    }
-    Some(lines.join("\n"))
+    // D073/D432 — reuse mini FileHistory + Esc+Enter toolbar when possible.
+    crate::prompt_user::multiline_prompt().ok()
 }
 
 /// Read one line; `/m` expands to a multiline body (mini).
