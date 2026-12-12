@@ -157,6 +157,20 @@ impl UiSink for LedgerUi {
             },
         }
     }
+
+    async fn prompt_interrupt_comment(&mut self) -> String {
+        self.state.phase = app::Phase::InputNote {
+            kind: app::NoteKind::Instruct,
+        };
+        self.state.input_buf.clear();
+        self.state.status_flash = Some("Interrupted — type comment, Enter".into());
+        match self.event_loop_until_decision().await {
+            ConfirmDecision::Instruct(s)
+            | ConfirmDecision::Reject(s)
+            | ConfirmDecision::Edit(s) => s,
+            _ => String::new(),
+        }
+    }
 }
 
 impl LedgerUi {

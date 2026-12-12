@@ -101,6 +101,11 @@ pub trait UiSink: Send {
     async fn prompt_human_command(&mut self) -> HumanCommandResult {
         HumanCommandResult::SwitchMode(InteractiveMode::Confirm)
     }
+
+    /// After first Ctrl-C, ask for an optional comment (multiline with `/m`).
+    async fn prompt_interrupt_comment(&mut self) -> String {
+        String::new()
+    }
 }
 
 /// Shared handle type used by interactive agent wrappers.
@@ -211,36 +216,56 @@ impl UiSink for PlainUi {
             return ConfirmDecision::Run;
         }
 
-        print!("Execute `{command}`");
-        if risk.requires_typed_confirm {
-            print!(" [destructive: {} — type y to confirm]", risk.summary);
-        } else {
-            print!("? [Enter/y/Yolo/edit/reject] ");
-        }
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line).is_err() {
-            return ConfirmDecision::Quit;
-        }
-        let line = line.trim();
-        if risk.requires_typed_confirm {
-            return if line == "y" || line == "Y" {
-                ConfirmDecision::Run
-            } else if line == "Yolo" || line == "YOLO" {
-                ConfirmDecision::RunAndYolo
-            } else if line.is_empty() {
-                ConfirmDecision::Reject("destructive command not confirmed".into())
+        loop {
+            print!("Execute `{command}`");
+            if risk.requires_typed_confirm {
+                print!(" [destructive: {} — type y to confirm]", risk.summary);
             } else {
-                ConfirmDecision::Reject(line.into())
+                print!("? [Enter/y/Yolo/edit/reject /h] ");
+            }
+            let _ = io::stdout().flush();
+            let Some(line) = read_user_line_maybe_multiline() else {
+                return ConfirmDecision::Quit;
             };
-        }
-        match line {
-            "" | "y" | "Y" => ConfirmDecision::Run,
-            "Yolo" | "YOLO" | "shift-y" => ConfirmDecision::RunAndYolo,
-            "q" => ConfirmDecision::Quit,
-            other if other.starts_with("e ") => ConfirmDecision::Edit(other[2..].to_string()),
-            other if !other.is_empty() => ConfirmDecision::Reject(other.into()),
-            _ => ConfirmDecision::Run,
+            let line = line.trim();
+            if risk.requires_typed_confirm {
+                return if line == "y" || line == "Y" {
+                    ConfirmDecision::Run
+                } else if line == "Yolo" || line == "YOLO" {
+                    ConfirmDecision::RunAndYolo
+                } else if line.is_empty() {
+                    ConfirmDecision::Reject("destructive command not confirmed".into())
+                } else {
+                    ConfirmDecision::Reject(line.into())
+                };
+            }
+            match line {
+                "" | "y" | "Y" | "/y" => return ConfirmDecision::Run,
+                "Yolo" | "YOLO" | "shift-y" => return ConfirmDecision::RunAndYolo,
+                "/u" => {
+                    self.set_mode(InteractiveMode::Human);
+                    return ConfirmDecision::Reject(
+                        "Commands not executed. Switching to human mode".into(),
+                    );
+                }
+                "/c" => {
+                    self.set_mode(InteractiveMode::Confirm);
+                    return ConfirmDecision::Run;
+                }
+                "/h" => {
+                    println!(
+                        "Current mode: {}\n/y confirm · /c confirm · /u human · /m multiline",
+                        self.mode.as_str().to_lowercase()
+                    );
+                    continue;
+                }
+                "q" => return ConfirmDecision::Quit,
+                other if other.starts_with("e ") => {
+                    return ConfirmDecision::Edit(other[2..].to_string());
+                }
+                other if !other.is_empty() => return ConfirmDecision::Reject(other.into()),
+                _ => return ConfirmDecision::Run,
+            }
         }
     }
 
@@ -316,10 +341,10 @@ impl UiSink for PlainUi {
         loop {
             print!("human> ");
             let _ = io::stdout().flush();
-            let mut line = String::new();
-            if io::stdin().read_line(&mut line).is_err() {
-                return HumanCommandResult::Quit;
-            }
+            let line = match read_user_line_maybe_multiline() {
+                None => return HumanCommandResult::Quit,
+                Some(l) => l,
+            };
             let line = line.trim();
             match line {
                 "" => continue,
@@ -341,7 +366,7 @@ impl UiSink for PlainUi {
                 "/h" => {
                     println!(
                         "Current mode: human\n\
-                         /y yolo · /c confirm · /u human · /q quit · type a bash command otherwise"
+                         /y yolo · /c confirm · /u human · /m multiline · /q quit"
                     );
                     continue;
                 }
@@ -349,4 +374,38 @@ impl UiSink for PlainUi {
             }
         }
     }
+
+    async fn prompt_interrupt_comment(&mut self) -> String {
+        if !self.stdout_is_tty {
+            return String::new();
+        }
+        println!("Interrupted. Type a comment/command (/h for commands, /m multiline)");
+        print!("> ");
+        let _ = io::stdout().flush();
+        read_user_line_maybe_multiline().unwrap_or_default()
+    }
+}
+
+fn read_user_line_maybe_multiline() -> Option<String> {
+    let mut line = String::new();
+    if io::stdin().read_line(&mut line).is_err() {
+        return None;
+    }
+    let trimmed = line.trim();
+    if trimmed == "/m" {
+        println!("multiline (empty line to finish):");
+        let mut lines = Vec::new();
+        loop {
+            let mut l = String::new();
+            if io::stdin().read_line(&mut l).is_err() {
+                break;
+            }
+            if l.trim().is_empty() {
+                break;
+            }
+            lines.push(l.trim_end_matches(['\r', '\n']).to_string());
+        }
+        return Some(lines.join("\n"));
+    }
+    Some(trimmed.to_string())
 }

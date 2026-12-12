@@ -15,12 +15,15 @@ pub mod trajectory;
 pub mod tui;
 
 pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
-pub use config::AppConfig;
+pub use config::{get_config_path, resolve_model_name, validate_class_flags, AppConfig};
 pub use env::{DockerEnvironment, Environment, LocalEnvironment};
 pub use error::{AgentFlowError, BashcrabError};
-pub use global_config::{global_config_dir, global_config_file, load_global_dotenv};
+pub use global_config::{
+    global_config_dir, global_config_file, load_global_dotenv, reload_global_dotenv,
+    KNOWN_GLOBAL_ENV_KEYS,
+};
 pub use inspector::{discover_trajectory_files, load_trajectory_messages, messages_to_steps};
-pub use model::{Message, Model, OpenRouterModel};
+pub use model::{global_model_stats, CostTracking, Message, Model, OpenRouterModel};
 pub use trajectory::Trajectory;
 
 /// Crate version string (also written into trajectories).

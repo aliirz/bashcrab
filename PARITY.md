@@ -16,10 +16,11 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | Models / providers | litellm + openrouter + portkey + requesty + test | OpenRouter/OpenAI-compat only | full |
 | Environments | local, docker, singularity, bwrap, swerex_*, contree | local, docker | local/docker/singularity/bwrap + remote HTTP |
 | SWE-bench batch / single | `mini-extra swebench{,-single}` | stub `batch.rs` | done |
-| ProgramBench | `mini-extra programbench` | **missing** | done |
+| ProgramBench | `mini-extra programbench` | **partial** (JSONL stub) | done |
 | Inspector | Textual TUI | **done** (`bashcrab-extra inspect`) | ratatui TUI |
 | Config global `.env` | `mini-extra config` | **done** | done |
 | Interactive modes | human / confirm / yolo | confirm / step / yolo / human | full |
+| GlobalModelStats | yes | **done** | done |
 | Benchmarks vs mini | n/a | **missing** | BENCHMARKS.md |
 
 ---
@@ -28,11 +29,11 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 
 | mini | bashcrab | Status | Notes |
 |------|----------|--------|-------|
-| `mini` / `mini-swe-agent` | `bashcrab` | **partial** | Interactive + class flags + `key=value` `-c` overlays; model registry still pending |
+| `mini` / `mini-swe-agent` | `bashcrab` | **partial** | Class flags + `-c` resolution (G15/G16); model registry still on toolcall/models PRs |
 | `mini run` (implicit) | `bashcrab run -t` | **done** | Non-interactive |
-| `mini-extra` / `mini-e` | `bashcrab-extra` | **done** | Subcommand dispatcher |
-| `mini-extra config {setup,set,unset,edit}` | `bashcrab-extra config …` | **done** | Global `~/.config/bashcrab/.env` (or `BASHCRAB_GLOBAL_CONFIG_DIR`) |
-| `mini-extra inspect` / `i` / `inspector` | `bashcrab-extra inspect` | **done** | Trajectory browser (ratatui) |
+| `mini-extra` / `mini-e` | `bashcrab-extra` | **done** | Subcommand dispatcher (G24) |
+| `mini-extra config {setup,set,unset,edit}` | `bashcrab[-extra] config …` | **done** | Global `.env` + `bashcrab config` alias (G17) |
+| `mini-extra inspect` / `i` / `inspector` | `bashcrab-extra inspect` | **done** | Trajectory browser (ratatui) (G23) |
 | `mini-extra swebench` | `bashcrab-extra swebench` | **missing** | Batch |
 | `mini-extra swebench-single` | `bashcrab-extra swebench-single` | **missing** | Single instance |
 | `mini-extra programbench` | `bashcrab-extra programbench` | **partial** | JSONL dry-run / `--execute` stub |
@@ -45,15 +46,15 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |------|------|----------|--------|
 | `-t` / `--task` | yes | yes | **done** |
 | `-m` / `--model` | yes | yes | **done** |
-| `-c` / `--config` (multi, merge) | yes + `key=value` | yes + `key=value` | **done** |
+| `-c` / `--config` (multi, merge) | yes + `key=value` | yes + path/`MSWEA_CONFIG_DIR`/builtins + `key=value` JSON | **done** (G15) |
 | `-o` / `--output` | yes (default last run traj) | yes | **partial** (data-local last-run path) |
 | `-y` / `--yolo` | yes | yes | **done** |
 | `-l` / `--cost-limit` | yes | yes | **done** |
 | `--step-limit` | via config | CLI flag | **done** (bashcrab extra) |
 | `--exit-immediately` | yes | yes | **done** |
-| `--model-class` | yes | **done** (stored; registry pending) | |
-| `--agent-class` | yes | **done** (stored; registry pending) | |
-| `--environment-class` | yes | **done** | |
+| `--model-class` | yes | **done** (validated; full registry on models PR) | G16 |
+| `--agent-class` | yes | **done** (`default` \| `interactive`) | G16 |
+| `--environment-class` | yes | **done** (validated) | G16 |
 | `--env` / `--image` | via config | yes | **done** (bashcrab convenience) |
 | `--no-tui` | n/a (rich CLI) | yes | **n/a** / Ledger-specific |
 | `--base-url` | via model kwargs | yes | **done** |
@@ -68,8 +69,9 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |---------|------|----------|--------|
 | `DefaultAgent` loop | yes | yes | **done** |
 | `InteractiveAgent` (human/confirm/yolo) | yes | Ledger + PlainUi | **done** — human mode in PlainUi + Ledger |
-| Slash commands `/y` `/c` `/u` `/h` | yes | Ledger keys + human `/y` `/c` `/h` | **partial** — different UX, same jobs |
-| `whitelist_actions` | yes | enforced in confirm path | **done** |
+| Slash commands `/y` `/c` `/u` `/h` | yes | PlainUi + human `/y` `/c` `/u` `/h` `/m`; Ledger keys | **done** (G19) |
+| `whitelist_actions` | yes | `re.match` start-anchored in confirm path | **done** (G19) |
+| Ctrl-C interrupt → comment / second quit+save | yes | **done** | G19 |
 | `confirm_exit` | yes | yes | **done** |
 | Step / cost / wall-time limits | yes | yes | **done** |
 | Limit re-prompt on exceed | yes | Ledger LimitDecision | **partial** |
@@ -99,10 +101,10 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `DeterministicModel` / toolcall test models | **missing** | |
 | `RouletteModel` (extra) | **missing** | optional |
 | Cost tracking `default` / `ignore_errors` | ignore_errors default | **partial** |
-| `GLOBAL_MODEL_STATS` + env limits | **missing** | |
+| `GLOBAL_MODEL_STATS` + env limits | **done** (`MSWEA_GLOBAL_*_LIMIT`, exact error string) | G18 |
 | `set_cache_control: default_end` | **missing** | |
 | Multimodal content expansion | **missing** | optional / later |
-| Model name from `MSWEA_MODEL_NAME` | `BASHCRAB_MODEL` / `MSWEA_MODEL` | **partial** |
+| Model name from `MSWEA_MODEL_NAME` | **done** (+ `No default model set…` error) | G17 |
 
 ---
 
@@ -150,12 +152,24 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 
 | Feature | mini | bashcrab | Status |
 |---------|------|----------|--------|
-| Builtin YAML configs | `mini.yaml`, `mini_textbased.yaml`, `default.yaml`, benchmarks/* | `config/default.yaml` (textbased) | **partial** |
-| Recursive merge + `key=value` overlays | yes | **done** | |
-| Global `.env` + setup | yes | **done** | |
+| Builtin YAML configs | `mini.yaml`, `mini_textbased.yaml`, `default.yaml`, benchmarks/* | embedded + `config/` (same stems) | **done** (G15) |
+| Recursive merge + `key=value` overlays | yes | JSON-decoded; empty key rejected; UTF-8 | **done** (G15) |
+| Global `.env` + setup (no override real env on load) | yes | **done** | G17 |
 | Trajectory format `mini-swe-agent-1.1` | yes | **done** | |
-| Inspector TUI | Textual | **done** (ratatui) | |
+| Inspector TUI | Textual | **done** (ratatui) | G23 |
 | Serialize / UNSET merge semantics | yes | partial | **partial** |
+
+### Gap IDs (this PR)
+
+| ID | Item | Status |
+|----|------|--------|
+| G15 | Config resolution (`-c` path / `MSWEA_CONFIG_DIR` / builtins / overlays) | **done** |
+| G16 | Class flags + multiline task + unknown YAML reject | **done** |
+| G17 | Global config dir / `.env` / `bashcrab config` / first-run / no-default-model text | **done** |
+| G18 | `GlobalModelStats` + exact limit error + concurrent test | **done** |
+| G19 | Human mode format, slash cmds, whitelist `re.match`, Ctrl-C | **done** |
+| G23 | Inspector | **done** |
+| G24 | `bashcrab-extra` | **done** |
 
 ---
 
@@ -190,8 +204,8 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 3. **parity-toolcall** — native tool-calling agent path (v2 default) selectable by config; keep textbased
 4. **parity-envs** — singularity, bubblewrap, remote (SWE-ReX-shaped HTTP); tests/mocks
 5. **parity-swebench** — `bashcrab-extra swebench` / `swebench-single`, preds.json, progress, CI mock fixture
-6. **parity-extras** — inspector, config setup/set/unset/edit, programbench (no github — n/a)
-7. **parity-interactive** — largely landed with parity-extras (human, class flags, `-c` overlays, whitelist, multiline); remaining polish only
+6. **parity-extras** — G15–G19 + G23/G24 (no github / no `-v` — n/a)
+7. **parity-interactive** — folded into extras (G19); remaining polish only if any
 8. **parity-benchmarks** — harness vs mini, `BENCHMARKS.md`, README; optimise if needed
 
 Each PR must keep CI green (fmt, clippy `-D warnings`, MSRV 1.89, existing tests unweakened).

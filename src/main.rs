@@ -2,12 +2,15 @@
 
 use anyhow::{bail, Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi};
-use bashcrab::config::AppConfig;
+use bashcrab::config::{resolve_model_name, validate_class_flags, AppConfig};
 use bashcrab::env::{
     DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
 };
-use bashcrab::global_config::{configure_if_first_time, load_global_dotenv};
-use bashcrab::model::{OpenRouterConfig, OpenRouterModel};
+use bashcrab::global_config::{
+    configure_if_first_time, ensure_global_config_dir, global_config_file, load_global_dotenv,
+    reload_global_dotenv, set_key, setup_interactive, unset_key,
+};
+use bashcrab::model::OpenRouterModel;
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{Parser, Subcommand};
@@ -95,6 +98,25 @@ enum Commands {
         #[arg(short = 't', long = "task")]
         task: String,
     },
+    /// Manage the global config file (alias of `bashcrab-extra config`)
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ConfigCmd {
+    Setup,
+    Set {
+        key: Option<String>,
+        value: Option<String>,
+    },
+    Unset {
+        key: Option<String>,
+    },
+    Edit,
+    Path,
 }
 
 #[tokio::main]
@@ -107,31 +129,49 @@ async fn main() -> Result<()> {
         .init();
 
     let _ = load_global_dotenv();
+    // Touch global stats early so limit banner prints once (mini parity).
+    let _ = bashcrab::model::global_model_stats();
     let cli = Cli::parse();
+
+    if let Some(Commands::Config { action }) = &cli.command {
+        return run_config_cmd(action);
+    }
 
     // First-run global config setup (interactive TTYs only).
     if cli.command.is_none() && std::io::stdin().is_terminal() {
         let _ = configure_if_first_time();
     }
 
+    validate_class_flags(
+        cli.model_class.as_deref(),
+        cli.agent_class.as_deref(),
+        cli.environment_class.as_deref(),
+    )?;
+
+    // Explicit `-c` does NOT auto-load default.yaml (mini parity). Empty → default_for_cli.
     let mut config = if cli.config.is_empty() {
-        AppConfig::builtin_default()
+        AppConfig::default_for_cli()?
     } else {
         AppConfig::load_from_specs(&cli.config)?
     };
 
-    if let Some(m) = &cli.model {
-        config.model.model_name = Some(m.clone());
-    }
     if let Some(c) = &cli.model_class {
         config.model.model_class = Some(c.clone());
     }
     if let Some(c) = &cli.agent_class {
         config.agent.agent_class = Some(c.clone());
+        if c.eq_ignore_ascii_case("default") {
+            // Non-interactive default agent: yolo + no exit confirm.
+            config.agent.mode = "yolo".into();
+            config.agent.confirm_exit = false;
+        }
     }
     if let Some(c) = &cli.environment_class {
         config.environment.environment_class = Some(c.clone());
     }
+    // Resolve model (CLI / config / env) — exact mini error when unset.
+    let model_name = resolve_model_name(cli.model.as_deref(), &config)?;
+    config.model.model_name = Some(model_name);
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
     }
@@ -160,6 +200,7 @@ async fn main() -> Result<()> {
 
     let task = match &cli.command {
         Some(Commands::Run { task }) => task.clone(),
+        Some(Commands::Config { .. }) => unreachable!("config handled earlier"),
         None => {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
@@ -319,17 +360,90 @@ async fn run_with_tui(
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
     let mut or = config.to_openrouter_config();
-    if or.model_name.is_empty() || or.model_name == OpenRouterConfig::default().model_name {
-        if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
-            or.model_name = m;
-        } else if let Ok(m) = std::env::var("MSWEA_MODEL") {
-            or.model_name = m;
-        } else if let Ok(m) = std::env::var("MSWEA_MODEL_NAME") {
-            or.model_name = m;
+    if or.model_name.is_empty() {
+        or.model_name = resolve_model_name(None, config)?;
+    }
+    if let Ok(ct) = std::env::var("MSWEA_COST_TRACKING") {
+        or.cost_tracking = match ct.as_str() {
+            "ignore_errors" => bashcrab::model::CostTracking::IgnoreErrors,
+            _ => bashcrab::model::CostTracking::Default,
+        };
+    }
+    if let Ok(n) = std::env::var("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT") {
+        if let Ok(n) = n.parse() {
+            or.max_retries = n;
         }
     }
     let model = OpenRouterModel::new(or).context("create OpenRouter model")?;
     Ok(Arc::new(model))
+}
+
+fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {
+    match action {
+        ConfigCmd::Setup => {
+            ensure_global_config_dir()?;
+            setup_interactive(std::io::stdin().is_terminal())?;
+        }
+        ConfigCmd::Set { key, value } => {
+            ensure_global_config_dir()?;
+            let key = match key {
+                Some(k) => k.clone(),
+                None => {
+                    eprint!("Enter the key to set: ");
+                    let _ = io::stderr().flush();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            let value = match value {
+                Some(v) => v.clone(),
+                None => {
+                    eprint!("Enter the value for {key}: ");
+                    let _ = io::stderr().flush();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            set_key(&key, &value)?;
+            let _ = reload_global_dotenv();
+            println!("set {key} in {}", global_config_file().display());
+        }
+        ConfigCmd::Unset { key } => {
+            let key = match key {
+                Some(k) => k.clone(),
+                None => {
+                    eprint!("Enter the key to unset: ");
+                    let _ = io::stderr().flush();
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line)?;
+                    line.trim().to_string()
+                }
+            };
+            unset_key(&key)?;
+            let _ = reload_global_dotenv();
+            println!("unset {key} in {}", global_config_file().display());
+        }
+        ConfigCmd::Edit => {
+            ensure_global_config_dir()?;
+            let path = global_config_file();
+            if !path.exists() {
+                std::fs::write(&path, "")?;
+            }
+            let editor = std::env::var("EDITOR").unwrap_or_else(|_| "nano".into());
+            let status = std::process::Command::new(&editor).arg(&path).status()?;
+            if !status.success() {
+                bail!("{editor} exited with {status}");
+            }
+            let _ = reload_global_dotenv();
+            println!("reloaded {}", path.display());
+        }
+        ConfigCmd::Path => {
+            println!("{}", global_config_file().display());
+        }
+    }
+    Ok(())
 }
 
 async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {

@@ -2,12 +2,14 @@
 
 mod hooks;
 mod interactive;
+mod interrupt;
 mod risk;
 
 pub use hooks::{
     AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
 };
 pub use interactive::{InteractiveAgent, InteractiveMode};
+pub use interrupt::{ctrl_c_count, install_ctrl_c_handler, take_ctrl_c_delta};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
 
 use crate::config::AgentSection;
@@ -71,6 +73,7 @@ pub struct DefaultAgent {
     start: Instant,
     extra_template_vars: Map<String, Value>,
     ui: Box<dyn UiSink>,
+    ctrl_c_seen: u32,
 }
 
 impl DefaultAgent {
@@ -91,6 +94,7 @@ impl DefaultAgent {
             start: Instant::now(),
             extra_template_vars: Map::new(),
             ui,
+            ctrl_c_seen: 0,
         }
     }
 
@@ -141,6 +145,8 @@ impl DefaultAgent {
 
     /// Run until an exit message appears. Returns exit_status / submission extras.
     pub async fn run(&mut self, task: &str) -> Result<HashMap<String, String>> {
+        install_ctrl_c_handler();
+        self.ctrl_c_seen = ctrl_c_count();
         self.extra_template_vars
             .insert("task".into(), Value::String(task.into()));
         self.messages.clear();
@@ -225,6 +231,26 @@ impl DefaultAgent {
     }
 
     async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
+        // First Ctrl-C → prompt for comment and continue (UserInterruption).
+        // Second Ctrl-C → quit and save trajectory (UserQuit).
+        if take_ctrl_c_delta(&mut self.ctrl_c_seen) > 0 {
+            if ctrl_c_count() >= 2 || self.ctrl_c_seen >= 2 {
+                let _ = self.save_trajectory();
+                return Err(AgentFlowError::submitted(Message::exit(
+                    "UserQuit", "", "UserQuit",
+                )));
+            }
+            let note = self.ui.prompt_interrupt_comment().await;
+            let note = if note.trim().is_empty() {
+                "Temporary interruption caught.".to_string()
+            } else {
+                note
+            };
+            return Err(AgentFlowError::user_interruption(
+                format!("Interrupted by user: {note}"),
+                "UserInterruption",
+            ));
+        }
         let message = self.query().await?;
         self.execute_actions(message).await
     }
@@ -239,6 +265,7 @@ impl DefaultAgent {
                         step: self.n_calls,
                         cost: self.cost,
                     });
+                    // Exact mini interactive human-mode format (space after colon).
                     let content = format!("User command: \n```bash\n{command}\n```");
                     let message = Message {
                         role: "user".into(),
@@ -322,11 +349,11 @@ impl DefaultAgent {
             InteractiveMode::Human => false,
             // Step always asks; Yolo still goes through UI (Ledger gates destructive).
             InteractiveMode::Step | InteractiveMode::Yolo => true,
-            InteractiveMode::Confirm => !self.config.whitelist_actions.iter().any(|pat| {
-                Regex::new(pat)
-                    .map(|re| re.is_match(command))
-                    .unwrap_or(false)
-            }),
+            InteractiveMode::Confirm => !self
+                .config
+                .whitelist_actions
+                .iter()
+                .any(|pat| whitelist_matches(pat, command)),
         }
     }
 
@@ -469,6 +496,17 @@ impl DefaultAgent {
     }
 }
 
+/// Emulate Python `re.match(pat, command)` — match only at the start of the string.
+pub fn whitelist_matches(pat: &str, command: &str) -> bool {
+    let Ok(re) = Regex::new(pat) else {
+        return false;
+    };
+    match re.find(command) {
+        Some(m) => m.start() == 0,
+        None => false,
+    }
+}
+
 /// Pull a short thought summary from the assistant message (text before the fence).
 pub fn extract_thought(content: &str) -> String {
     let before = content.split("```").next().unwrap_or(content).trim();
@@ -515,17 +553,21 @@ mod tests {
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Confirm,
-            whitelist_actions: vec![r"^ls\b".into(), r"^pwd$".into()],
+            // Mini-style patterns without explicit ^ — re.match is start-anchored.
+            whitelist_actions: vec![r"ls\b.*".into(), r"pwd$".into(), r"echo.*".into()],
             confirm_exit: true,
         };
-        // Replicate should_ask_confirmation logic for Confirm + whitelist.
         let ask = |cmd: &str| {
             !cfg.whitelist_actions
                 .iter()
-                .any(|pat| Regex::new(pat).map(|re| re.is_match(cmd)).unwrap_or(false))
+                .any(|pat| whitelist_matches(pat, cmd))
         };
         assert!(!ask("ls -la"));
         assert!(!ask("pwd"));
+        assert!(!ask("echo hi"));
         assert!(ask("rm -rf /"));
+        assert!(ask("prefix ls -la")); // not at start → still ask
+        assert!(whitelist_matches(r"echo.*", "echo hi"));
+        assert!(!whitelist_matches(r"echo.*", "xecho hi"));
     }
 }

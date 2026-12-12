@@ -29,12 +29,53 @@ pub fn ensure_global_config_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// Load the global `.env` into the process environment (override existing).
+/// MSWEA_* / BASHCRAB_* keys recognized in docs and first-run setup (G17).
+pub const KNOWN_GLOBAL_ENV_KEYS: &[&str] = &[
+    "MSWEA_GLOBAL_CONFIG_DIR",
+    "BASHCRAB_GLOBAL_CONFIG_DIR",
+    "MSWEA_CONFIGURED",
+    "BASHCRAB_CONFIGURED",
+    "MSWEA_MODEL_NAME",
+    "BASHCRAB_MODEL",
+    "MSWEA_MODEL",
+    "MSWEA_COST_TRACKING",
+    "MSWEA_GLOBAL_COST_LIMIT",
+    "BASHCRAB_GLOBAL_COST_LIMIT",
+    "MSWEA_GLOBAL_CALL_LIMIT",
+    "BASHCRAB_GLOBAL_CALL_LIMIT",
+    "MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT",
+    "MSWEA_CONFIG_DIR",
+    "BASHCRAB_CONFIG_DIR",
+    "MSWEA_MINI_CONFIG_PATH",
+    "BASHCRAB_MINI_CONFIG_PATH",
+    "MSWEA_SILENT_STARTUP",
+    "BASHCRAB_SILENT_STARTUP",
+    "MSWEA_DOCKER_EXECUTABLE",
+    "MSWEA_SINGULARITY_EXECUTABLE",
+    "MSWEA_BUBBLEWRAP_EXECUTABLE",
+    "MSWEA_INSPECTOR_STYLE_PATH",
+];
+
+/// Load the global `.env` into the process environment.
+///
+/// Does **not** override variables already present in the real environment
+/// (mini package-import parity). Use [`reload_global_dotenv`] after `set`/`unset`.
 pub fn load_global_dotenv() -> Result<()> {
     let path = global_config_file();
     if path.exists() {
-        dotenvy::from_path_override(&path).map_err(|e| {
+        dotenvy::from_path(&path).map_err(|e| {
             BashcrabError::Config(format!("failed to load {}: {e}", path.display()))
+        })?;
+    }
+    Ok(())
+}
+
+/// Reload `.env` with override=true (after config set/unset/edit/setup).
+pub fn reload_global_dotenv() -> Result<()> {
+    let path = global_config_file();
+    if path.exists() {
+        dotenvy::from_path_override(&path).map_err(|e| {
+            BashcrabError::Config(format!("failed to reload {}: {e}", path.display()))
         })?;
     }
     Ok(())
@@ -164,8 +205,8 @@ pub fn setup_interactive(stdin_is_tty: bool) -> Result<()> {
 
     set_key("BASHCRAB_CONFIGURED", "true")?;
     set_key("MSWEA_CONFIGURED", "true")?;
-    load_global_dotenv()?;
-    eprintln!("Config finished. Re-run `bashcrab-extra config setup` to revisit.");
+    reload_global_dotenv()?;
+    eprintln!("Config finished. Re-run `bashcrab-extra config setup` (or `bashcrab config setup`) to revisit.");
     Ok(())
 }
 

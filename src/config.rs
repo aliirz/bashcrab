@@ -133,21 +133,58 @@ pub struct RunSection {
     pub task: Option<String>,
 }
 
+/// Known top-level YAML keys (reject others — G16).
+const KNOWN_TOP_LEVEL: &[&str] = &["agent", "model", "environment", "run"];
+
 impl AppConfig {
-    /// Load from a YAML file.
+    /// Load from a YAML file (always UTF-8, locale-independent).
     pub fn from_yaml_file(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path)?;
+        let bytes = std::fs::read(path)?;
+        let text = String::from_utf8(bytes).map_err(|e| {
+            BashcrabError::Config(format!("config {} is not UTF-8: {e}", path.display()))
+        })?;
         Self::from_yaml_str(&text)
     }
 
     pub fn from_yaml_str(text: &str) -> Result<Self> {
-        serde_yaml::from_str(text).map_err(Into::into)
+        let value: serde_yaml::Value = serde_yaml::from_str(text)?;
+        if let serde_yaml::Value::Mapping(map) = &value {
+            for key in map.keys() {
+                let Some(name) = key.as_str() else {
+                    return Err(BashcrabError::Config(
+                        "config top-level keys must be strings".into(),
+                    ));
+                };
+                if !KNOWN_TOP_LEVEL.contains(&name) {
+                    return Err(BashcrabError::Config(format!(
+                        "unknown config key `{name}` (allowed: {})",
+                        KNOWN_TOP_LEVEL.join(", ")
+                    )));
+                }
+            }
+        }
+        serde_yaml::from_value(value).map_err(Into::into)
     }
 
     /// Builtin default config (textbased / bash-fence style, like mini_textbased.yaml).
     pub fn builtin_default() -> Self {
         Self::from_yaml_str(include_str!("../config/default.yaml"))
             .expect("builtin default.yaml must parse")
+    }
+
+    /// Default config when no `-c` is given: `MSWEA_MINI_CONFIG_PATH` /
+    /// `BASHCRAB_MINI_CONFIG_PATH`, else embedded `default.yaml`.
+    ///
+    /// **Important:** when the user passes any explicit `-c`, this default is
+    /// **not** auto-loaded (mini parity) — include `-c default` / `-c mini_textbased`
+    /// yourself if you need the builtin base under overlays.
+    pub fn default_for_cli() -> Result<Self> {
+        if let Ok(path) = std::env::var("BASHCRAB_MINI_CONFIG_PATH")
+            .or_else(|_| std::env::var("MSWEA_MINI_CONFIG_PATH"))
+        {
+            return Self::from_spec(&path);
+        }
+        Ok(Self::builtin_default())
     }
 
     /// Deep-merge another config on top (CLI overrides, extra -c files).
@@ -288,10 +325,11 @@ impl AppConfig {
 
     /// Load and merge config specs: YAML paths **or** `key=value` overlays (mini parity).
     ///
-    /// Examples: `default.yaml`, `model.model_name=openai/gpt-4o`, `agent.mode=yolo`.
+    /// When `specs` is empty, loads [`Self::default_for_cli`]. When non-empty, the
+    /// implicit default is **not** loaded — pass `-c default` (or similar) first.
     pub fn load_from_specs(specs: &[String]) -> Result<Self> {
         if specs.is_empty() {
-            return Ok(Self::builtin_default());
+            return Self::default_for_cli();
         }
         let mut base = Self::default();
         let mut first = true;
@@ -307,52 +345,199 @@ impl AppConfig {
         Ok(base)
     }
 
-    /// Interpret one `-c` argument as a path or dotted `key=value` overlay.
+    /// Interpret one `-c` argument as a path/name **or** dotted `key=value` overlay.
     pub fn from_spec(spec: &str) -> Result<Self> {
-        if let Some((key, value)) = spec.split_once('=') {
-            // Paths rarely contain `=`; treat as overlay when left side looks like a dotted key.
-            if !key.contains('/') && !key.contains('\\') && !key.ends_with(".yaml") {
-                return Self::from_key_value_overlay(key, value);
-            }
+        if spec.contains('=') {
+            let (key, value) = spec.split_once('=').unwrap();
+            return Self::from_key_value_overlay(key, value);
         }
-        let path = PathBuf::from(spec);
-        if path.as_os_str() == "default.yaml" || path.as_os_str() == "default" || spec == "builtin"
-        {
-            return Ok(Self::builtin_default());
-        }
-        if path.exists() {
-            return Self::from_yaml_file(&path);
-        }
-        let alt = PathBuf::from("config").join(&path);
-        if alt.exists() {
-            return Self::from_yaml_file(&alt);
-        }
-        Err(BashcrabError::Config(format!("config not found: {spec}")))
+        let path = get_config_path(spec)?;
+        Self::from_yaml_file(&path)
     }
 
     /// Build a partial config from `agent.mode=yolo`-style CLI overlays.
     pub fn from_key_value_overlay(key: &str, value: &str) -> Result<Self> {
+        let keys: Vec<&str> = key.split('.').collect();
+        if keys.is_empty() || keys.iter().any(|k| k.is_empty()) {
+            return Err(BashcrabError::Config(format!(
+                "Invalid config spec `{key}={value}`: empty config key"
+            )));
+        }
         let parsed_value: Value = match serde_json::from_str(value) {
             Ok(v) => v,
             Err(_) => Value::String(value.to_string()),
         };
-        let keys: Vec<&str> = key.split('.').collect();
-        if keys.is_empty() || keys.iter().any(|k| k.is_empty()) {
-            return Err(BashcrabError::Config(format!(
-                "invalid config spec `{key}={value}`: empty key segment"
-            )));
-        }
         let mut nested = parsed_value;
         for k in keys.iter().rev() {
             let mut map = serde_json::Map::new();
             map.insert((*k).to_string(), nested);
             nested = Value::Object(map);
         }
-        // Round-trip via JSON → YAML-compatible deserialize into AppConfig.
-        // Unknown keys land in flatten maps where defined; others are ignored by serde default.
         let yaml = serde_yaml::to_string(&nested)?;
-        Self::from_yaml_str(&yaml)
+        // Overlays may introduce unknown nested keys under known sections — allow via serde.
+        serde_yaml::from_str(&yaml).map_err(Into::into)
     }
+}
+
+/// Resolve a config name/path the way mini's `get_config_path` does.
+///
+/// Search order (auto-appends `.yaml` when missing):
+/// 1. as given path
+/// 2. `$MSWEA_CONFIG_DIR` / `$BASHCRAB_CONFIG_DIR` (default `.`)
+/// 3. embedded builtins next to this crate's `config/` (also `benchmarks/`)
+pub fn get_config_path(config_spec: &str) -> Result<PathBuf> {
+    let mut spec = PathBuf::from(config_spec);
+    if spec.extension().and_then(|e| e.to_str()) != Some("yaml") {
+        spec.set_extension("yaml");
+    }
+    let config_dir = std::env::var("BASHCRAB_CONFIG_DIR")
+        .or_else(|_| std::env::var("MSWEA_CONFIG_DIR"))
+        .unwrap_or_else(|_| ".".into());
+
+    let mut candidates = vec![
+        spec.clone(),
+        PathBuf::from(&config_dir).join(&spec),
+        PathBuf::from("config").join(&spec),
+        PathBuf::from("config/benchmarks").join(
+            spec.file_name()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| spec.clone()),
+        ),
+    ];
+
+    // Embedded builtins written beside the binary aren't enough for CI — also
+    // resolve well-known stems from include-friendly paths under CARGO_MANIFEST_DIR
+    // when present (dev), and from the process current directory `config/`.
+    if let Ok(manifest) = std::env::var("CARGO_MANIFEST_DIR") {
+        let root = PathBuf::from(manifest).join("config");
+        candidates.push(root.join(&spec));
+        candidates.push(
+            root.join("benchmarks").join(
+                spec.file_name()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| spec.clone()),
+            ),
+        );
+    }
+
+    // Try stem-only matches against known embedded names via include fallbacks.
+    let stem = spec
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(config_spec);
+    if let Some(embedded) = embedded_builtin_path(stem) {
+        return Ok(embedded);
+    }
+
+    let mut tried = Vec::new();
+    for candidate in &candidates {
+        tried.push(candidate.display().to_string());
+        if candidate.exists() {
+            return Ok(candidate.clone());
+        }
+    }
+    Err(BashcrabError::Config(format!(
+        "Could not find config file for {config_spec} (tried: {tried:?})"
+    )))
+}
+
+/// Materialize well-known builtins from `include_str!` into a temp-stable path
+/// under the process temp dir (so `from_yaml_file` works uniformly).
+fn embedded_builtin_path(stem: &str) -> Option<PathBuf> {
+    let text: Option<&str> = match stem {
+        "default" | "builtin" => Some(include_str!("../config/default.yaml")),
+        "mini" => Some(include_str!("../config/mini.yaml")),
+        "mini_textbased" => Some(include_str!("../config/mini_textbased.yaml")),
+        "swebench" => Some(include_str!("../config/benchmarks/swebench.yaml")),
+        "swebench_backticks" => Some(include_str!("../config/benchmarks/swebench_backticks.yaml")),
+        "swebench_modal" => Some(include_str!("../config/benchmarks/swebench_modal.yaml")),
+        "swebench_xml" => Some(include_str!("../config/benchmarks/swebench_xml.yaml")),
+        "programbench" => Some(include_str!("../config/benchmarks/programbench.yaml")),
+        _ => None,
+    };
+    let text = text?;
+    let dir = std::env::temp_dir().join("bashcrab-builtins");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{stem}.yaml"));
+    // Always rewrite so tests see current embeds.
+    let _ = std::fs::write(&path, text);
+    Some(path)
+}
+
+/// Resolve model name: CLI → config → `MSWEA_MODEL_NAME` / `BASHCRAB_MODEL`.
+pub fn resolve_model_name(cli_model: Option<&str>, config: &AppConfig) -> Result<String> {
+    if let Some(m) = cli_model {
+        if !m.is_empty() {
+            return Ok(m.to_string());
+        }
+    }
+    if let Some(m) = &config.model.model_name {
+        if !m.is_empty() {
+            return Ok(m.clone());
+        }
+    }
+    for key in ["BASHCRAB_MODEL", "MSWEA_MODEL_NAME", "MSWEA_MODEL"] {
+        if let Ok(m) = std::env::var(key) {
+            if !m.is_empty() {
+                return Ok(m);
+            }
+        }
+    }
+    Err(BashcrabError::Config(
+        "No default model set. Please run `bashcrab-extra config setup` to set one.".into(),
+    ))
+}
+
+/// Validate `--model-class` / `--agent-class` / `--environment-class` (G16).
+pub fn validate_class_flags(
+    model_class: Option<&str>,
+    agent_class: Option<&str>,
+    environment_class: Option<&str>,
+) -> Result<()> {
+    if let Some(c) = model_class {
+        const OK: &[&str] = &[
+            "openrouter",
+            "openai",
+            "openai-compat",
+            "litellm",
+            "litellm_textbased",
+            "deterministic",
+        ];
+        if !OK
+            .iter()
+            .any(|k| c.eq_ignore_ascii_case(k) || c.contains(*k))
+        {
+            // Allow fully-qualified / unknown-but-documented passthrough names that
+            // look like module paths; reject empty / nonsense tokens.
+            if c.is_empty() || c.contains(' ') {
+                return Err(BashcrabError::Config(format!(
+                    "unknown --model-class `{c}` (try: {})",
+                    OK.join(", ")
+                )));
+            }
+        }
+    }
+    if let Some(c) = agent_class {
+        match c.to_ascii_lowercase().as_str() {
+            "default" | "interactive" => {}
+            other => {
+                return Err(BashcrabError::Config(format!(
+                    "unknown --agent-class `{other}` (expected: default | interactive)"
+                )));
+            }
+        }
+    }
+    if let Some(c) = environment_class {
+        match c.to_ascii_lowercase().as_str() {
+            "local" | "docker" | "singularity" | "bubblewrap" | "bwrap" | "remote" => {}
+            other => {
+                return Err(BashcrabError::Config(format!(
+                    "unknown --environment-class `{other}` (expected: local | docker | singularity | bubblewrap | remote)"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn default_system_template() -> String {
@@ -518,12 +703,64 @@ mod tests {
     #[test]
     fn load_from_specs_merges_path_and_overlay() {
         let cfg = AppConfig::load_from_specs(&[
-            "builtin".into(),
+            "default".into(),
             "agent.cost_limit=1.5".into(),
             "environment.environment_class=docker".into(),
         ])
         .unwrap();
         assert_eq!(cfg.agent.cost_limit, 1.5);
         assert_eq!(cfg.environment.environment_class.as_deref(), Some("docker"));
+    }
+
+    #[test]
+    fn key_value_json_types_and_empty_key() {
+        let v = AppConfig::from_key_value_overlay("agent.cost_limit", "1.25").unwrap();
+        assert!((v.agent.cost_limit - 1.25).abs() < f64::EPSILON);
+        let err = AppConfig::from_key_value_overlay("model..name", "x").unwrap_err();
+        assert!(err.to_string().contains("empty config key"));
+    }
+
+    #[test]
+    fn resolves_builtin_stems() {
+        for stem in [
+            "default",
+            "mini",
+            "mini_textbased",
+            "swebench",
+            "programbench",
+            "swebench_xml",
+        ] {
+            let p = get_config_path(stem).unwrap();
+            assert!(p.exists(), "{stem} -> {}", p.display());
+            AppConfig::from_yaml_file(&p).unwrap_or_else(|e| panic!("parse {stem}: {e}"));
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_top_level_yaml_key() {
+        let err = AppConfig::from_yaml_str("foo: 1\nagent:\n  mode: yolo\n").unwrap_err();
+        assert!(err.to_string().contains("unknown config key `foo`"));
+    }
+
+    #[test]
+    fn resolve_model_name_cli_wins() {
+        let cfg = AppConfig::default();
+        assert_eq!(
+            resolve_model_name(Some("cli-model"), &cfg).unwrap(),
+            "cli-model"
+        );
+    }
+
+    #[test]
+    fn validate_class_flags_rejects_bad_agent() {
+        let err = validate_class_flags(None, Some("wizard"), None).unwrap_err();
+        assert!(err.to_string().contains("agent-class"));
+        validate_class_flags(Some("openrouter"), Some("interactive"), Some("local")).unwrap();
+    }
+
+    #[test]
+    fn overlay_only_first_spec_skips_implicit_default() {
+        let cfg = AppConfig::load_from_specs(&["agent.mode=yolo".into()]).unwrap();
+        assert_eq!(cfg.agent.mode, "yolo");
     }
 }

@@ -309,6 +309,9 @@ impl Model for OpenRouterModel {
             *c += cost;
         }
         self.n_calls.fetch_add(1, Ordering::Relaxed);
+        if let Err(msg) = crate::model::stats::global_model_stats().add(cost) {
+            return Err(AgentFlowError::limits_exceeded_msg(msg));
+        }
 
         let choice = response
             .pointer("/choices/0")

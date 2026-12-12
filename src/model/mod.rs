@@ -2,10 +2,12 @@
 
 mod openrouter;
 mod parse;
+pub mod stats;
 
 pub use openrouter::{CostTracking, OpenRouterConfig, OpenRouterModel};
 // Re-export for callers / tests.
 pub use parse::{parse_actions, DEFAULT_ACTION_REGEX};
+pub use stats::{global_model_stats, GlobalModelStats, GLOBAL_LIMIT_EXCEEDED_PREFIX};
 
 use crate::error::{AgentFlowError, Result};
 use async_trait::async_trait;

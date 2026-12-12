@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 use bashcrab::global_config::{
-    ensure_global_config_dir, global_config_file, load_global_dotenv, set_key, setup_interactive,
-    unset_key,
+    ensure_global_config_dir, global_config_file, load_global_dotenv, reload_global_dotenv,
+    set_key, setup_interactive, unset_key,
 };
 use bashcrab::inspector::run_inspector;
 use clap::{Parser, Subcommand};
@@ -134,7 +134,7 @@ fn run_config(action: ConfigAction) -> Result<()> {
                 None => prompt(&format!("Enter the value for {key}: "))?,
             };
             set_key(&key, &value)?;
-            let _ = load_global_dotenv();
+            let _ = reload_global_dotenv();
             println!("set {key} in {}", global_config_file().display());
             Ok(())
         }
@@ -144,6 +144,7 @@ fn run_config(action: ConfigAction) -> Result<()> {
                 None => prompt("Enter the key to unset: ")?,
             };
             unset_key(&key)?;
+            let _ = reload_global_dotenv();
             println!("unset {key} in {}", global_config_file().display());
             Ok(())
         }
@@ -161,7 +162,7 @@ fn run_config(action: ConfigAction) -> Result<()> {
             if !status.success() {
                 anyhow::bail!("{editor} exited with {status}");
             }
-            let _ = load_global_dotenv();
+            let _ = reload_global_dotenv();
             println!("reloaded {}", path.display());
             Ok(())
         }
