@@ -274,10 +274,8 @@ fn build_config(args_paths: &[PathBuf], args: &SwebenchBatchArgs) -> Result<AppC
             Some(std::env::var("OPENROUTER_API_KEY").unwrap_or_else(|_| "test-key".into()));
     }
     // Batch / mock runs: prefer ignore_errors so free/mock cost=0 responses don't abort.
-    if config.model.cost_tracking.is_none()
-        || args.base_url.is_some()
-        || config.model.cost_tracking.as_deref() == Some("default")
-    {
+    // (base_url / unset only — leave explicit `default` alone so cost enforcement stays on.)
+    if args.base_url.is_some() || config.model.cost_tracking.is_none() {
         config.model.cost_tracking = Some("ignore_errors".into());
     }
     Ok(config)
