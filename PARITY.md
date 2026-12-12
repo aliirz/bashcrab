@@ -19,10 +19,11 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 | Status | Count |
 |--------|------:|
-| Done | G01–G11, G12–G14, G18, G32–G35 (see table) |
-| Partial | G15–G17, G19, G25, G31, G36–G37 |
-| Missing / in flight | G20–G24, G26–G29, G30, G38, BENCHMARKS |
+| Done | G01–G14, G18, G25 (oracle table), G32–G38 + BENCHMARKS (union of models+#12) |
+| Partial | G15–G17, G19, G31 (extras #3 has Done claims — pending integ verify) |
+| Missing / in flight | G20–G24, G26–G30 (swebench #5 — pending integ); docs D001–D470 gaps |
 | Intentionally different | GitHub issue mode, visual `-v` only |
+| Integration | **`cursor/parity-integ-54c8`** — single linear line for stacks A+B |
 
 ## P0 — correctness in claimed behaviour
 
@@ -51,13 +52,13 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G16 | CLI flag parity | **Partial** |
 | G17 | Global config / `.env` / MSWEA_* | **Partial** (`MSWEA_COST_TRACKING`, retry env) |
 | G18 | Global model stats | **Done** |
-| G19 | Interactive-agent parity (human/whitelist/Ctrl-C) | **Partial** |
+| G19 | Interactive-agent parity (human/whitelist/Ctrl-C) | **Partial** (whitelist + modes wired; human REPL thinner) |
 | G20 | SWE-bench batch | **Missing** |
 | G21 | Dataset loading without Python `datasets` | **Missing** |
 | G22 | swebench-single | **Missing** |
 | G23 | Trajectory inspector | **Missing** |
 | G24 | `mini-extra` dispatcher | **Missing** |
-| G25 | Port mini tests as oracle | **Partial** (P0 + models wiremock/unit) |
+| G25 | Port mini tests as oracle | **Done** — [`TEST_ORACLE.md`](TEST_ORACLE.md) + `tests/oracle_*.rs` (expand Partials→Done on integ) |
 
 ## P2 / P3
 
@@ -73,20 +74,48 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G33 | Roulette / Interleaving / Deterministic | **Done** (`model_class` deterministic / roulette / interleaving) |
 | G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential; abort 400/401/403/404/422; retry only 408/429/5xx+transport — aligned with live #10) |
 | G35 | StrictUndefined | **Done** |
-| G36–G37 | Template vars / traj save merge | **Partial** |
-| G38 | Docs/examples | **Partial** (`examples/hello_world.rs`) |
+| G36 | Extra template vars; mode / whitelist / confirm_exit; macOS uname | **Done** |
+| G37 | Trajectory save deep-merge; exception_str/traceback; save on early error | **Done** |
+| G38 | Docs/examples | **Done** — `examples/hello_world.rs`, `docs/cookbook.md` |
+
+### Trajectory `info.config.*_type` naming (G37)
+
+Mini writes `agent_type` / `model_type` / `environment_type` under `info.config`.
+bashcrab matches (`bashcrab::agent::DefaultAgent`,
+`bashcrab::model::OpenRouterModel` | `OpenRouterTextbasedModel`,
+`bashcrab::env::LocalEnvironment` | `DockerEnvironment`). `api_key` never
+serialised (G06).
 
 ## PR merge order (Ali merges — agents do not merge)
 
-1. **#6** `parity-p0` — G01–G09 — CI green https://github.com/aliirz/bashcrab/actions/runs/48951099655
-2. **#7** `parity-toolcall` — G10 — CI green https://github.com/aliirz/bashcrab/actions/runs/48951535816
-3. **#9** `parity-agent` — G13/G14 helpers, G18, G35, G36–G37 — stacks on #7
-4. **parity-models** — G11–G12 finish, G14 e2e, G32–G34 — stacks on agent / #9
-5. **#5** `parity-swebench` — G20–G22, G21, G26–G31 (incl. Contree) — rebase after #6/#7
-6. **#3** `parity-extras` — G15–G19, G23–G24 — rebase after #6/#7
-7. **parity-benchmarks** — G25 remainder, G38, BENCHMARKS.md
-8. **#2** `parity-audit` — superseded living doc; fold/close when ready
+**Preferred (single line):** merge **`cursor/parity-integ-54c8`** only (absorbs below). Do not merge diverging stack tips separately once integ is green.
+
+Historical stack (for reference / cherry-picks):
+1. **#13** `parity-portmap` — PORT_MAP + CI gate
+2. **#6** `parity-p0` — G01–G09
+3. **#10** `parity-live` — live OpenRouter fixes (on #6)
+4. **#7** `parity-toolcall` — G10
+5. **#9** `parity-agent` — G13/G14/G18/G35–G37
+6. **#11** `parity-models` — G11–G12/G32–G34 (+ liter-llm follow-up)
+7. **#12** `parity-benchmarks` — G25/G38/BENCHMARKS
+8. **#3** `parity-extras` — G15–G19/G23–G24 (resolve `sh -c`, not `bash -lc`)
+9. **#5** `parity-swebench` — G20–G22/G26–G31
+10. **#2** `parity-audit` — fold/close when ready
 
 ## Benchmarks
 
-See `BENCHMARKS.md` (added when G-benchmarks PR lands).
+See [`BENCHMARKS.md`](BENCHMARKS.md). Headline (measurement VM): bashcrab `--help`
+**~2 ms** median vs mini **~252 ms**; mock per-step **~1.55 ms**; release binary
+**~7.56 MiB**.
+
+## CI checks
+
+| Check | Required? |
+|-------|-----------|
+| `cargo fmt --check` | **Yes** |
+| `cargo clippy --all-targets -- -D warnings` | **Yes** |
+| Unit / mock / fixture tests | **Yes** |
+| Docker e2e | **Yes** (workflow) |
+| Live OpenRouter smoke | **Optional** |
+| Coverage artifact | **Optional** |
+| Regenerate BENCHMARKS.md | **Optional** / docs |

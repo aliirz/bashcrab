@@ -1,0 +1,99 @@
+# Benchmarks — bashcrab vs mini-swe-agent
+
+Same machine / VM, same wall clock window. Numbers below were collected on
+**2026-12-12** in the Cursor Cloud Agent VM used for this PR.
+
+## Environment
+
+| Item | Value |
+|------|-------|
+| Host | Linux `6.12.115+` x86_64 (`uname -a`) |
+| CPU / mem | Shared cloud VM (do not treat as laptop baseline) |
+| bashcrab | `cursor/parity-benchmarks-54c8` @ this commit; `cargo build --release` (LTO + strip) |
+| Rust | `rustc` / `cargo` **1.89.0** |
+| mini-swe-agent | **2.4.6** via `pip install mini-swe-agent` (`~/.local/bin/mini`) |
+| Tools | Python `time.perf_counter` (hyperfine / GNU `time` not installed) |
+
+Reproduce:
+
+```bash
+cargo build --release
+# cold start
+python3 -c '...'  # see scripts/bench.sh / methodology below
+BENCH_STEPS=20 cargo test --release --test bench_mock_steps mock_n_steps_overhead -- --nocapture --ignored
+BENCH_PARALLEL=4 cargo test --release --test bench_mock_steps mock_parallel_agents -- --nocapture --ignored
+```
+
+## Results (this VM)
+
+### Cold startup (`--help`)
+
+Spawn process, print help, exit. 25 samples bashcrab / 15 samples mini.
+
+| Binary | mean | median | p95 | min | max |
+|--------|-----:|-------:|----:|----:|----:|
+| **bashcrab** `target/release/bashcrab --help` | **2.05 ms** | **1.97 ms** | 2.43 ms | 1.58 ms | 2.70 ms |
+| **mini** `mini --help` | **254.1 ms** | **251.7 ms** | 272.3 ms | 245.7 ms | 272.6 ms |
+
+≈ **127×** faster cold CLI start for bashcrab on this host (interpreter + import cost dominates mini).
+
+### Per-step overhead (mock model, N=20)
+
+bashcrab in-process agent loop with **wiremock** OpenRouter stub (textbased fences),
+local `sh -c` env, yolo UI. Measured by `tests/bench_mock_steps.rs`.
+
+| Metric | bashcrab |
+|--------|---------:|
+| Steps | 20 |
+| Total wall | 31.1 ms |
+| **Per-step** | **1.55 ms** |
+| Exit | `Submitted` |
+| Process VmHWM | 9.6 MiB |
+
+mini: no DeterministicModel harness run in this VM for an apples-to-apples
+in-process loop (would require a separate Python driver). Expect mini per-step
+to be dominated by Python + subprocess spawn similarly on the env side; the
+large gap above is CLI cold-start, not shell exec.
+
+### Peak RSS / memory
+
+| Scenario | RSS / HWM |
+|----------|----------:|
+| bashcrab `--help` (`wait4` `ru_maxrss`) | **8.5 MiB** |
+| bashcrab 20-step mock agent (`/proc/self/status` VmHWM) | **9.6 MiB** |
+
+### Batch throughput (parallel mock agents)
+
+Four concurrent 1-step mock agents sharing one wiremock server
+(`mock_parallel_agents`):
+
+| Metric | Value |
+|--------|------:|
+| Parallel agents | 4 |
+| Elapsed | 0.004 s |
+| **Throughput** | **≈ 982 agents/s** |
+
+(Synthetic upper bound — mock HTTP + single echo/submit. Real LLM-bound runs
+will be model-latency limited.)
+
+### Release binary size
+
+| Artifact | Size |
+|----------|-----:|
+| `target/release/bashcrab` (LTO, `strip = true`) | **7,921,200 bytes (~7.56 MiB)** |
+| `liter-llm` (litellm replacement; models worker / PR #11) | **TBD** — placeholder until binary/crate size is measured after integration |
+| mini-swe-agent installed package tree (`.py`/data under site-packages, not a single binary) | ~0.55 MiB sources; runtime needs CPython |
+
+## Methodology notes
+
+1. **Cold start** — `subprocess.run([bin, "--help"])` timed with `perf_counter`; no disk-cache drop (not permitted on this VM).
+2. **Per-step** — one `DefaultAgent::run` with N mocked chat completions; includes JSON parse, template render (Strict), local shell, observation template.
+3. **RSS** — Linux `/proc/self/status` VmHWM inside the test process; `--help` uses `os.wait4` `ru_maxrss`.
+4. **Parallel** — `tokio::spawn` of independent agents; not multi-process batch.
+5. **Fairness** — same VM, consecutive runs; mini installed just-in-time for CLI cold-start only.
+
+## CI check (optional)
+
+Required CI remains `fmt` / `clippy -D warnings` / tests. Regenerating this file
+is **optional** (manual or `workflow_dispatch`); see `PARITY.md` and
+`docs/cookbook.md`.

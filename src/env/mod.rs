@@ -60,42 +60,31 @@ pub fn check_finished(output: &CommandOutput) -> std::result::Result<(), AgentFl
 }
 
 /// Merge platform uname-like fields into a template-vars map.
+///
+/// Field names match mini's `platform.uname()._asdict()` (`system`, `node`,
+/// `release`, `version`, `machine`). On macOS, `release`/`version` come from
+/// the real `uname` command (G36) — `/proc` is Linux-only.
 pub fn uname_vars() -> Map<String, Value> {
     let mut map = Map::new();
-    map.insert("system".into(), Value::String(std::env::consts::OS.into()));
-    // Keep mini's field names from platform.uname()._asdict()
+    // Darwin alias for mini templates that check `system == "Darwin"`
+    let system = if cfg!(target_os = "macos") {
+        "Darwin".to_string()
+    } else if cfg!(target_os = "linux") {
+        "Linux".to_string()
+    } else {
+        std::env::consts::OS.to_string()
+    };
+    map.insert("system".into(), Value::String(system));
     map.insert(
         "node".into(),
         Value::String(hostname().unwrap_or_else(|| "unknown".into())),
     );
-    map.insert(
-        "release".into(),
-        Value::String(
-            std::fs::read_to_string("/proc/sys/kernel/osrelease")
-                .unwrap_or_else(|_| "unknown".into())
-                .trim()
-                .to_string(),
-        ),
-    );
-    map.insert(
-        "version".into(),
-        Value::String(
-            std::fs::read_to_string("/proc/version")
-                .unwrap_or_else(|_| "unknown".into())
-                .trim()
-                .to_string(),
-        ),
-    );
+    map.insert("release".into(), Value::String(os_release()));
+    map.insert("version".into(), Value::String(os_version()));
     map.insert(
         "machine".into(),
         Value::String(std::env::consts::ARCH.into()),
     );
-    // Darwin alias for mini templates that check `system == "Darwin"`
-    if cfg!(target_os = "macos") {
-        map.insert("system".into(), Value::String("Darwin".into()));
-    } else if cfg!(target_os = "linux") {
-        map.insert("system".into(), Value::String("Linux".into()));
-    }
     map
 }
 
@@ -104,6 +93,34 @@ fn hostname() -> Option<String> {
         .ok()
         .map(|s| s.trim().to_string())
         .or_else(|| std::env::var("HOSTNAME").ok())
+        .or_else(|| uname_flag("-n"))
+}
+
+fn os_release() -> String {
+    read_proc_or_uname("/proc/sys/kernel/osrelease", "-r")
+}
+
+fn os_version() -> String {
+    read_proc_or_uname("/proc/version", "-v")
+}
+
+fn read_proc_or_uname(proc_path: &str, uname_arg: &str) -> String {
+    std::fs::read_to_string(proc_path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| uname_flag(uname_arg))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn uname_flag(flag: &str) -> Option<String> {
+    std::process::Command::new("uname")
+        .arg(flag)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]

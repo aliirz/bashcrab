@@ -48,6 +48,9 @@ async fn nonexistent_template_var_is_fatal() {
             wall_time_limit_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: Some(dir.path().join("t.traj.json")),
+            mode: "yolo".into(),
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
         },
         Box::new(PlainUi::yolo()),
     );

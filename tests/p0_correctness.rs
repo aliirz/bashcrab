@@ -95,6 +95,9 @@ async fn g02_auth_401_aborts_quickly() {
             wall_time_limit_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: Some(traj.clone()),
+            mode: "yolo".into(),
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
         },
         Box::new(PlainUi::yolo()),
     );
