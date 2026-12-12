@@ -45,7 +45,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 |----|------|--------|
 | G10 | Native tool-calling (v2 **DEFAULT**) | **Done** (`openrouter` / `ActionMode::ToolCalling`; `openrouter_textbased` kept) |
 | G11 | Responses API model classes | **Missing** |
-| G12 | Full provider message round-trip | **Partial** (`rest` keeps provider fields; content still string — list-of-blocks in flight) |
+| G12 | Full provider message round-trip | **Partial** (`rest` + Anthropic thinking reorder; content still string — list-of-blocks in flight) |
 | G13 | Prompt-cache control | **Done** (`set_cache_control` + Claude auto-default) |
 | G14 | Multimodal content | **Partial** (expand helper + config wired; Message.content list I/O pending) |
 | G15 | Config resolution & builtins | **Partial** (key=value + layered) |
@@ -73,7 +73,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G32–G34 | Extra models / meta / retry | **Missing** (models PR in flight) |
 | G35 | StrictUndefined | **Done** |
 | G36–G37 | Template vars / traj save merge | **Partial** |
-| G38 | Docs/examples | **Missing** |
+| G38 | Docs/examples | **Partial** (`examples/hello_world.rs`) |
 
 ## PR merge order (Ali merges — agents do not merge)
 

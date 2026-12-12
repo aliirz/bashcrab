@@ -1,11 +1,14 @@
 //! Model layer: chat completions clients and action parsing.
 
+mod anthropic_utils;
 mod cache_control;
 mod global_stats;
 mod multimodal;
 mod openrouter;
 mod parse;
 mod toolcall;
+
+pub use anthropic_utils::reorder_anthropic_thinking_blocks;
 
 pub use cache_control::{auto_cache_control_for_model, set_cache_control};
 pub use global_stats::{global_model_stats, GlobalModelStats};

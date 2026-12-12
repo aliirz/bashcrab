@@ -1,6 +1,7 @@
 //! OpenAI-compatible chat completions client (OpenRouter-first).
 
 use crate::error::{AgentFlowError, BashcrabError, Result};
+use crate::model::anthropic_utils::reorder_anthropic_thinking_blocks;
 use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
 use crate::model::global_stats::global_model_stats;
 use crate::model::multimodal::expand_multimodal_content;
@@ -246,6 +247,7 @@ impl OpenRouterModel {
             }
             prepared.push(obj);
         }
+        let prepared = reorder_anthropic_thinking_blocks(prepared);
         // G13: auto cache control for Claude-family when unset.
         let mode = auto_cache_control_for_model(
             &self.config.model_name,
