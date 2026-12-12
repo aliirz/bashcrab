@@ -10,9 +10,9 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
-| Covered | 326 | ~400+ | + D436 unknown-cmd list, D278 api_base, D210 import paths, D393/D420/D465 |
-| Partial | 70 | ~12 | Remaining: D385 liter-llm cost **calculator price table** UX; Ctrl+R polish optional (D030) |
-| Missing | 31 | ~1 | Remaining: D258 config_class N/A (exception candidate) |
+| Covered | 326 | ~400+ | + D436/D278/D210/D443/D444 + owned Unverified |
+| Partial | 70 | ~2 intentional | **D385** liter-llm cost calculator price-table UX; **D030** Ctrl+R polish optional |
+| Missing | 31 | **0** | **D258** → Documented exception (no Rust `config_class`) |
 | Unverified | 25 | ~0 owned | Owned Unverified closed via `tests/docs_owned_parity.rs` |
 
 ### Test oracle (`PORT_MAP.md` § Test oracle — 41 mini modules)
@@ -79,13 +79,18 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 - **D426** human commands → observation role `user`
 - **D433** `-c` help: *If you set this option, the default config file will not be used.*
 
-### Still open (concrete reasons)
+### Still open (intentional leftovers)
 
 | IDs | Why still open |
 |-----|----------------|
 | D030 | Ctrl+R search UX is basic reverse-i-search (works; polish optional) |
 | D385 | liter-llm **cost calculator price table** UI / calculator surface (registry load closed under D187+) |
-| D258 | custom config_class extension N/A in Rust (documented exception candidate) |
+
+### Documented exceptions
+
+| IDs | Reason |
+|-----|--------|
+| D258 | Python `config_class=` injectable subclass on agent/model/env `__init__` — **no Rust equivalent**; typed `*Config` structs + YAML/JSON/`-c` overlays. See `PORT_MAP.md` row `minisweagent.*.config_class`. |
 
 ### Unverified → checked on this tip
 
