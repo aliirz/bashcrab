@@ -13,7 +13,7 @@
 [![CI](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml/badge.svg)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/badge/coverage-lcov%20artifact-informational)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 
-A minimal, bash-only coding agent harness in Rust — inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). OpenRouter-native, production-minded, and built for daily work.
+A **100% Rust port** of [mini-swe-agent](https://mini-swe-agent.com/latest/) v2.4.6. The only intentional UI exception is bashcrab’s Ledger TUI (plus risk line / typed-`y` destructive gate); interactive **behaviour** still matches mini’s modes, slash commands, messages, and Ctrl+C. See [`PORT_MAP.md`](PORT_MAP.md).
 
 The model’s only tool is **bash**. There is no tool-calling API: the model replies with reasoning plus exactly one fenced bash block, the harness parses it, runs it, and feeds the output back. History is linear. Every step is an independent subprocess.
 
@@ -25,19 +25,30 @@ cargo install --path .
 # cargo install bashcrab
 ```
 
-Requires Rust **1.89+** (MSRV declared in `Cargo.toml`).
+Requires Rust **1.89 or newer** (MSRV in `Cargo.toml`). System packages older than 1.89 (for example Ubuntu's 1.85) will fail to build — install via [rustup](https://rustup.rs/).
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | Normal agent-flow exit: `Submitted`, `LimitsExceeded`, `TimeExceeded`, or `RepeatedFormatError` |
+| 1 | Uncaught exception; the trajectory is saved before the error propagates |
+| 130 | Ctrl+C escapes the interrupt prompt; saves without an exit message |
+
+Exit status names in trajectories preserve the exception class name.
 
 ## Quickstart (OpenRouter)
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...
-bashcrab -m anthropic/claude-sonnet-4 -t "Add a README section about install"
+bashcrab -m anthropic/claude-sonnet-4.5 -t "Add a README section about install"
 ```
 
 Non-interactive / CI:
 
 ```bash
-bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4 -y -o out.traj.json
+# `run` uses plain output; -y skips per-command confirmation.
+bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4.5 -y -o out.traj.json
 ```
 
 Any OpenAI-compatible endpoint works:
@@ -50,11 +61,16 @@ bashcrab --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
 
 | Flag / key | Behavior |
 |---|---|
-| (default) | **Ledger TUI** — confirm each command |
+| (default) | Plain output in terminal scrollback; confirm each command |
 | `-y` / `--yolo` | Run without confirmation |
-| `--no-tui` | Plain line output (also used by `run`) |
-| TUI `m` | Cycle CONFIRM → STEP → YOLO |
+| `--tui` | Opt into Ledger command approval cards when stdin and stdout are terminals |
+| `--no-tui` | Explicit plain output (retained for compatibility; also used by `run`) |
 | TUI `Shift-Y` | Run this command and switch to YOLO |
+
+Assistant replies appear as they arrive in ordinary scrollback, before command approval
+and the finish prompt, and remain visible after pressing Enter to finish. An empty
+final submission does not hide earlier replies. `--tui` falls back to plain output
+for piped input or output; `run` always uses plain output.
 
 ## Config
 
@@ -76,9 +92,9 @@ agent:
   instance_template: |
     Please solve this issue: {{task}}
 model:
-  model_name: anthropic/claude-sonnet-4
+  model_name: anthropic/claude-sonnet-4.5
   base_url: https://openrouter.ai/api/v1
-  cost_tracking: ignore_errors   # or default
+  cost_tracking: default         # or ignore_errors / MSWEA_COST_TRACKING=ignore_errors for free/local
   action_regex: "```mswea_bash_command\\s*\\n(.*?)\\n```"
 environment:
   timeout: 30
@@ -88,6 +104,17 @@ environment:
 ```
 
 Trajectories are written as JSON with `trajectory_format: "mini-swe-agent-1.1"` so mini’s inspector still works (`-o path.traj.json`).
+
+## Cookbook / library bindings (G38)
+
+Minimal bindings example (no TUI):
+
+```bash
+export OPENROUTER_API_KEY=sk-or-...
+cargo run --example hello_world -- -t "Write hello.txt"
+```
+
+See [`docs/cookbook.md`](docs/cookbook.md) for mix-and-match patterns (tool-calling vs text fences, extra template vars, docker, trajectory extras). Test oracle vs mini: [`TEST_ORACLE.md`](TEST_ORACLE.md). Perf notes: [`BENCHMARKS.md`](BENCHMARKS.md).
 
 ## Architecture
 
@@ -124,27 +151,32 @@ One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.exe
 
 ## Ledger TUI
 
-Interactive mode opens a scrolling **Ledger**:
+Use `bashcrab --tui -t "…"` to open a scrolling **Ledger** for command approval:
 
 - Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds after 3 lines (`o` toggles).
 - Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, `[Enter] run` / `[e] edit` / `[r] reject` / `[i] instruct`. Destructive commands get a red border and need typed `y`.
-- Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits pause the run (`r` raise / `q` stop) — never silent death.
-- `v` is reserved for a future Cockpit view; only Ledger ships today.
+- Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits and finish use the shared line prompts after leaving the alternate screen.
+- Ledger is the only TUI (no visual/`-v` UI — mini v2 removed it).
+- If Ledger cannot initialize or read/draw an approval card, the run stops without executing the pending command. Terminal settings are restored when the card closes, including on initialization errors.
 
 ## Comparison with mini-swe-agent
+
+bashcrab is a line-by-line behavioural **port** of mini (see `PORT_MAP.md`). The table below is the UI/runtime delta only.
 
 | | mini-swe-agent | bashcrab |
 |---|---|---|
 | Language | Python | Rust |
-| Default action style (v2 `mini`) | Native tool calls | Text fences (v1 / textbased philosophy) |
-| Model routing | litellm / OpenRouter / Portkey | OpenRouter-first OpenAI-compatible HTTP |
-| Interactive UI | Rich REPL | ratatui Ledger TUI |
+| Default action style (v2 `mini`) | Native tool calls | Native tool calls (default `litellm`); text fences via `litellm_textbased` / `openrouter_textbased` |
+| Model routing | litellm / OpenRouter / Portkey | **Default `litellm`** via liter-llm 3.0.4; `openrouter/<model>` uses its OpenRouter route; `--model-class openrouter` selects the native client |
+| Interactive UI | Rich REPL | Plain scrollback by default; ratatui Ledger via `--tui` |
 | Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
 | Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
 | Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |
 
-We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. We intentionally default to the textbased fence path (no tool-calling API) as described in mini’s original design notes and `mini_textbased.yaml`, even though mini v2’s default `mini` CLI prefers tool calls.
+We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. Default action mode matches mini v2 (`litellm` tool-calling via liter-llm); keep `*_textbased` for fence-only workflows. The default OpenRouter route and the explicit native client both replay the provider’s opaque `reasoning_details` on subsequent tool turns.
 
 ## License
 
 MIT. Built with respect for [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (Princeton / Stanford SWE-agent team). Logo assets in `assets/`.
+
+Custom configuration classes: see [runtime config providers](docs/CONFIG_PROVIDERS.md).

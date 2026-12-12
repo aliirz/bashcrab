@@ -158,14 +158,14 @@ fn contains_word(hay: &str, needle: &str) -> bool {
 }
 
 fn has_rm_delete(lower: &str) -> bool {
-    // Match rm / rm -rf / rm -f etc. as a command token.
-    let tokens: Vec<&str> = lower.split_whitespace().collect();
+    // Ignore rm tokens that appear only inside quotes (e.g. echo "... rm b.txt").
+    let unquoted = strip_quoted_regions(lower);
+    let tokens: Vec<&str> = unquoted.split_whitespace().collect();
     for (i, t) in tokens.iter().enumerate() {
         let base = t.rsplit('/').next().unwrap_or(t);
         if base == "rm" || base == "rmdir" || base == "unlink" || base == "shred" {
             return true;
         }
-        // `rm -rf` as first tokens
         if *t == "rm" {
             return true;
         }
@@ -173,7 +173,37 @@ fn has_rm_delete(lower: &str) -> bool {
             return true;
         }
     }
-    lower.contains("rm -rf") || lower.contains("rm -fr") || lower.contains("rm -r ")
+    unquoted.contains("rm -rf") || unquoted.contains("rm -fr") || unquoted.contains("rm -r ")
+}
+
+/// Replace single- and double-quoted spans with spaces so keyword scans ignore literals.
+fn strip_quoted_regions(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            out.push(' ');
+            let _ = chars.next();
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            let quote = c;
+            while let Some(n) = chars.next() {
+                if n == '\\' {
+                    let _ = chars.next();
+                    out.push(' ');
+                    continue;
+                }
+                if n == quote {
+                    break;
+                }
+                out.push(' ');
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn writes_files(lower: &str) -> bool {
@@ -260,5 +290,20 @@ mod tests {
         let r = assess_risk("sudo rm -rf /");
         assert!(r.summary.contains("deletes"));
         assert!(r.summary.contains("sudo"));
+    }
+
+    #[test]
+    fn rm_inside_quotes_is_not_delete() {
+        let r = assess_risk(r#"echo "... rm b.txt""#);
+        assert!(
+            !r.kinds.contains(&RiskKind::Deletes),
+            "quoted rm must not flag deletes: {r:?}"
+        );
+    }
+
+    #[test]
+    fn rm_outside_quotes_still_flags() {
+        let r = assess_risk(r#"echo "keep"; rm b.txt"#);
+        assert!(r.kinds.contains(&RiskKind::Deletes));
     }
 }

@@ -2,7 +2,8 @@
 
 use crate::error::AgentFlowError;
 use crate::model::{Action, Message, MessageExtra};
-use minijinja::{context, Environment};
+use crate::template::strict_env;
+use minijinja::context;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -10,7 +11,13 @@ use std::sync::OnceLock;
 pub const DEFAULT_ACTION_REGEX: &str = r"(?s)```mswea_bash_command\s*\n(.*?)\n```";
 
 fn action_regex(pattern: &str) -> Result<Regex, regex::Error> {
-    Regex::new(pattern)
+    // G05: mini uses re.DOTALL; always enable dot-matches-newline.
+    let pat = if pattern.contains("(?s)") {
+        pattern.to_string()
+    } else {
+        format!("(?s){pattern}")
+    };
+    Regex::new(&pat)
 }
 
 /// Parse exactly one bash action from model content.
@@ -53,6 +60,7 @@ pub fn parse_actions(
 
     Ok(vec![Action {
         command: actions.into_iter().next().unwrap(),
+        tool_call_id: None,
     }])
 }
 
@@ -62,7 +70,7 @@ fn render_format_error(
     error: &str,
     finish_reason: Option<&str>,
 ) -> Result<String, minijinja::Error> {
-    let mut env = Environment::new();
+    let mut env = strict_env();
     env.add_template("format_error", template)?;
     let tmpl = env.get_template("format_error")?;
     let ctx = context! {
@@ -189,5 +197,32 @@ mod tests {
         )
         .unwrap();
         assert!(actions[0].command.contains("hello"));
+    }
+
+    #[test]
+    fn g05_xml_regex_matches_multiline_without_inline_dotall() {
+        // mini swebench_xml.yaml pattern — no (?s) in the YAML itself.
+        let pattern = r"<mswea_bash_command>(.*?)</mswea_bash_command>";
+        let content = "<mswea_bash_command>cat <<'EOF' > f.txt\nline1\nline2\nline3\nline4\nline5\nEOF</mswea_bash_command>";
+        let actions =
+            parse_actions(content, pattern, default_format_error_template(), None, 0.0).unwrap();
+        assert!(actions[0].command.contains("line5"));
+    }
+
+    #[test]
+    fn g05_unsupported_lookaround_is_clear_error() {
+        let err = parse_actions(
+            "x",
+            r"(?<=foo)bar",
+            default_format_error_template(),
+            None,
+            0.0,
+        )
+        .unwrap_err();
+        let msg = err.messages()[0].content_str().to_string();
+        assert!(
+            msg.contains("Invalid action_regex") || msg.contains("regex"),
+            "got: {msg}"
+        );
     }
 }

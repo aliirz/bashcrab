@@ -98,8 +98,14 @@ impl DockerEnvironment {
         &self.config
     }
 
+    /// Running container id (for `docker cp` / ProgramBench submission export).
+    pub async fn container_id(&self) -> Option<String> {
+        self.container_id.lock().await.clone()
+    }
+
     async fn start_container(&self) -> Result<()> {
-        let name = format!("bashcrab-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        // mini: minisweagent-<8hex> (docs D348) — keep exact prefix for tooling parity.
+        let name = format!("minisweagent-{}", &Uuid::new_v4().simple().to_string()[..8]);
         let mut cmd = Command::new(&self.config.executable);
         cmd.arg("run")
             .arg("-d")
@@ -140,13 +146,23 @@ impl DockerEnvironment {
 
 #[async_trait]
 impl Environment for DockerEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
+    async fn execute(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
         let id = self.container_id.lock().await.clone().ok_or_else(|| {
             AgentFlowError::user_interruption("Container not started", "EnvironmentError")
         })?;
 
         let mut cmd = Command::new(&self.config.executable);
-        cmd.arg("exec").arg("-w").arg(&self.config.cwd);
+        let workdir = cwd
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.cwd.as_str());
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        cmd.arg("exec").arg("-w").arg(workdir);
 
         for key in &self.config.forward_env {
             if let Ok(val) = std::env::var(key) {
@@ -168,8 +184,7 @@ impl Environment for DockerEnvironment {
 
         debug!(%command, %id, "docker exec");
 
-        let result =
-            tokio::time::timeout(Duration::from_secs(self.config.timeout), cmd.output()).await;
+        let result = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
 
         let output = match result {
             Ok(Ok(out)) => {
@@ -200,8 +215,7 @@ impl Environment for DockerEnvironment {
                     output: String::new(),
                     returncode: -1,
                     exception_info: format!(
-                        "An error occurred while executing the command: TimeoutExpired after {}s",
-                        self.config.timeout
+                        "An error occurred while executing the command: TimeoutExpired after {timeout_secs}s"
                     ),
                     extra: HashMap::from([(
                         "exception_type".into(),
@@ -226,9 +240,11 @@ impl Environment for DockerEnvironment {
     }
 
     fn serialize_info(&self) -> Value {
+        let container_id = self.container_id.try_lock().ok().and_then(|g| g.clone());
         json!({
             "environment": self.config,
-            "environment_type": "bashcrab::env::DockerEnvironment",
+            "environment_type": "minisweagent.environments.docker.DockerEnvironment",
+            "container_id": container_id,
         })
     }
 

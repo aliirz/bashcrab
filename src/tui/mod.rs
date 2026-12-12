@@ -1,7 +1,6 @@
 //! Ledger TUI — scrolling transcript + pinned confirm card.
 //!
-//! Cleanly separated from the agent core. The step-list + detail "Cockpit"
-//! view (`v`) is a planned seam; only Ledger is implemented now.
+//! Opt-in terminal frontend, separate from the agent core and default PlainUi.
 
 mod app;
 mod render;
@@ -11,9 +10,11 @@ pub use app::{LedgerUi, ViewMode};
 pub use render::draw_ledger;
 
 use crate::agent::{
-    AgentEvent, ConfirmDecision, InteractiveMode, LimitDecision, RiskAssessment, UiSink,
+    AgentEvent, ConfirmDecision, HumanCommandResult, InteractiveMode, LimitDecision,
+    RiskAssessment, UiSink,
 };
 use async_trait::async_trait;
+use crossterm::cursor::Show;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -28,16 +29,24 @@ use std::time::Duration;
 /// RAII terminal restore.
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<Stdout>>,
+    _restore: TerminalRestore,
 }
+
+struct TerminalRestore;
 
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
+        // Install restoration before any subsequent fallible initialization.
+        let restore = TerminalRestore;
         let mut stdout = io::stdout();
         execute!(stdout, EnterAlternateScreen)?;
         let backend = CrosstermBackend::new(stdout);
         let terminal = Terminal::new(backend)?;
-        Ok(Self { terminal })
+        Ok(Self {
+            terminal,
+            _restore: restore,
+        })
     }
 
     fn draw(&mut self, state: &app::LedgerState) -> io::Result<()> {
@@ -47,11 +56,10 @@ impl TerminalGuard {
     }
 }
 
-impl Drop for TerminalGuard {
+impl Drop for TerminalRestore {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
-        let _ = self.terminal.show_cursor();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
     }
 }
 
@@ -80,6 +88,7 @@ impl UiSink for LedgerUi {
         self.state
             .begin_confirm(thought.to_string(), command.to_string(), risk.clone());
 
+        self.prompt_error = None;
         self.event_loop_until_decision().await
     }
 
@@ -90,46 +99,23 @@ impl UiSink for LedgerUi {
         cost: f64,
         cost_limit: f64,
     ) -> LimitDecision {
-        self.state
-            .begin_limits_prompt(steps, step_limit, cost, cost_limit);
-        match self.event_loop_until_decision().await {
-            ConfirmDecision::Run => {
-                // interpret as raise: double limits
-                let new_steps = if step_limit == 0 {
-                    (steps as u32 + 20).max(20)
-                } else {
-                    step_limit.saturating_mul(2).max(step_limit + 10)
-                };
-                let new_cost = if cost_limit <= 0.0 {
-                    (cost * 2.0).max(5.0)
-                } else {
-                    (cost_limit * 2.0).max(cost_limit + 1.0)
-                };
-                self.state.clear_prompt();
-                LimitDecision::Raise {
-                    step_limit: new_steps,
-                    cost_limit: new_cost,
-                }
-            }
-            _ => {
-                self.state.clear_prompt();
-                LimitDecision::Stop
-            }
-        }
+        let mut prompt = self.line_prompt();
+        let result = prompt
+            .on_limits_exceeded(steps, step_limit, cost, cost_limit)
+            .await;
+        self.finish_line_prompt(&prompt);
+        result
     }
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
-        if !self.state.confirm_exit {
-            return ConfirmDecision::Quit;
-        }
-        self.state.begin_finish_prompt(submission.to_string());
-        let d = self.event_loop_until_decision().await;
-        self.state.clear_prompt();
-        d
+        let mut prompt = self.line_prompt();
+        let result = prompt.on_agent_wants_to_finish(submission).await;
+        self.finish_line_prompt(&prompt);
+        result
     }
 
-    fn take_queued_instruction(&mut self) -> Option<String> {
-        self.state.queued_instructions.pop_front()
+    fn input_error(&self) -> Option<&str> {
+        self.prompt_error.as_deref()
     }
 
     fn set_mode(&mut self, mode: InteractiveMode) {
@@ -139,45 +125,75 @@ impl UiSink for LedgerUi {
     fn mode(&self) -> InteractiveMode {
         self.state.mode
     }
+
+    async fn prompt_human_command(&mut self) -> HumanCommandResult {
+        let mut prompt = self.line_prompt();
+        let result = prompt.prompt_human_command().await;
+        self.finish_line_prompt(&prompt);
+        result
+    }
+
+    async fn prompt_interrupt_comment(&mut self) -> String {
+        let mut prompt = self.line_prompt();
+        let result = prompt.prompt_interrupt_comment().await;
+        self.finish_line_prompt(&prompt);
+        result
+    }
 }
 
 impl LedgerUi {
+    // Leave the alternate screen before text prompts so slash commands, history,
+    // EOF and signals have one implementation in both frontends.
+    fn line_prompt(&mut self) -> crate::agent::PlainUi {
+        self.prompt_error = None;
+        self.state.clear_prompt();
+        let mut prompt = crate::agent::PlainUi::confirm();
+        prompt.set_mode(self.state.mode);
+        prompt
+    }
+
+    fn finish_line_prompt(&mut self, prompt: &crate::agent::PlainUi) {
+        self.prompt_error = prompt.input_error().map(str::to_string);
+        self.state.mode = prompt.mode();
+    }
+
     /// Drive the TUI until the user makes a confirm-card decision.
     async fn event_loop_until_decision(&mut self) -> ConfirmDecision {
         let mut guard = match TerminalGuard::enter() {
             Ok(g) => g,
-            Err(_) => return ConfirmDecision::Run, // fallback
+            Err(error) => return self.approval_failed(error),
         };
 
-        let mut ctrl_c_count = 0u8;
         let deadline_tick = Duration::from_millis(100);
 
         loop {
             self.state.tick_elapsed();
-            let _ = guard.draw(&self.state);
+            if let Err(error) = guard.draw(&self.state) {
+                return self.approval_failed(error);
+            }
 
-            if event::poll(deadline_tick).unwrap_or(false) {
+            let ready = match event::poll(deadline_tick) {
+                Ok(ready) => ready,
+                Err(error) => return self.approval_failed(error),
+            };
+            if ready {
                 match event::read() {
                     Ok(Event::Key(key)) if key.kind == KeyEventKind::Press => {
                         // Ctrl-C: once interrupt, twice quit
                         if key.modifiers.contains(KeyModifiers::CONTROL)
                             && key.code == KeyCode::Char('c')
                         {
-                            ctrl_c_count += 1;
-                            if ctrl_c_count >= 2 {
-                                self.state.pending = None;
-                                return ConfirmDecision::Quit;
-                            }
-                            self.state.status_flash = Some("Ctrl-C again to quit".into());
-                            continue;
+                            crate::agent::record_ctrl_c();
+                            self.state.pending = None;
+                            return ConfirmDecision::Quit;
                         }
-                        ctrl_c_count = 0;
 
                         if let Some(decision) = self.state.handle_key(key) {
                             return decision;
                         }
                     }
                     Ok(Event::Resize(_, _)) => {}
+                    Err(error) => return self.approval_failed(error),
                     _ => {}
                 }
             }
@@ -187,6 +203,14 @@ impl LedgerUi {
                 return d;
             }
         }
+    }
+
+    fn approval_failed(&mut self, error: io::Error) -> ConfirmDecision {
+        let message = format!("Ledger approval failed: {error}");
+        eprintln!("{message}");
+        self.prompt_error = Some(message);
+        self.state.clear_prompt();
+        ConfirmDecision::Quit
     }
 
     /// Show the finished summary screen until the user dismisses it.

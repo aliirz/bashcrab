@@ -1,4 +1,4 @@
-//! Local subprocess environment — each command is an independent `bash -lc`.
+//! Local subprocess environment — each command is an independent `/bin/sh -c` (mini).
 
 use crate::env::{check_finished, uname_vars, Environment};
 use crate::error::AgentFlowError;
@@ -26,10 +26,17 @@ pub struct LocalEnvironmentConfig {
     /// Per-command timeout in seconds (mini default: 30).
     #[serde(default = "default_timeout")]
     pub timeout: u64,
+    /// Shell executable (mini: `/bin/sh`). Override with e.g. `bash`.
+    #[serde(default = "default_interpreter")]
+    pub interpreter: String,
 }
 
 fn default_timeout() -> u64 {
     30
+}
+
+fn default_interpreter() -> String {
+    "sh".into()
 }
 
 impl Default for LocalEnvironmentConfig {
@@ -38,6 +45,7 @@ impl Default for LocalEnvironmentConfig {
             cwd: String::new(),
             env: HashMap::new(),
             timeout: default_timeout(),
+            interpreter: default_interpreter(),
         }
     }
 }
@@ -67,12 +75,29 @@ impl LocalEnvironment {
 
 #[async_trait]
 impl Environment for LocalEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
-        let cwd = self.cwd();
-        debug!(%command, cwd = %cwd.display(), "local execute");
+    async fn execute(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
+        let cwd = if let Some(c) = cwd.filter(|s| !s.is_empty()) {
+            PathBuf::from(c)
+        } else {
+            self.cwd()
+        };
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        debug!(%command, cwd = %cwd.display(), timeout_secs, "local execute");
 
-        let output = match run_with_timeout(command, &cwd, &self.config.env, self.config.timeout)
-            .await
+        let output = match run_with_timeout(
+            &self.config.interpreter,
+            command,
+            &cwd,
+            &self.config.env,
+            timeout_secs,
+        )
+        .await
         {
             Ok(o) => o,
             Err(e) => CommandOutput {
@@ -103,7 +128,7 @@ impl Environment for LocalEnvironment {
     fn serialize_info(&self) -> Value {
         json!({
             "environment": self.config,
-            "environment_type": "bashcrab::env::LocalEnvironment",
+            "environment_type": "minisweagent.environments.local.LocalEnvironment",
         })
     }
 }
@@ -122,17 +147,20 @@ impl std::fmt::Display for ExecError {
 }
 
 async fn run_with_timeout(
+    interpreter: &str,
     command: &str,
     cwd: &std::path::Path,
     extra_env: &HashMap<String, String>,
     timeout_secs: u64,
 ) -> std::result::Result<CommandOutput, ExecError> {
-    let mut cmd = Command::new("bash");
-    cmd.arg("-lc")
-        .arg(command)
+    // Merge stderr into stdout so interleaved order matches mini (G09 / D333).
+    let wrapped = format!("{{ {command}\n}} 2>&1");
+    let mut cmd = Command::new(interpreter);
+    cmd.arg("-c")
+        .arg(wrapped)
         .current_dir(cwd)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
@@ -148,6 +176,7 @@ async fn run_with_timeout(
         cmd.env(k, v);
     }
 
+    let seen = crate::agent::ctrl_c_count();
     let mut child = cmd.spawn().map_err(|e| ExecError {
         kind: "SpawnError".into(),
         message: e.to_string(),
@@ -156,53 +185,68 @@ async fn run_with_timeout(
 
     let pid = child.id();
     let mut stdout = child.stdout.take().expect("stdout piped");
-    let mut stderr = child.stderr.take().expect("stderr piped");
 
-    let stdout_task = tokio::spawn(async move {
+    let mut stdout_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         let _ = stdout.read_to_end(&mut buf).await;
         buf
     });
-    let stderr_task = tokio::spawn(async move {
-        let mut buf = Vec::new();
-        let _ = stderr.read_to_end(&mut buf).await;
-        buf
-    });
 
-    match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
-        Ok(Ok(status)) => {
-            let out = stdout_task.await.unwrap_or_default();
-            let err = stderr_task.await.unwrap_or_default();
-            let mut combined = String::from_utf8_lossy(&out).into_owned();
-            let err_s = String::from_utf8_lossy(&err);
-            if !err_s.is_empty() {
-                if !combined.is_empty() && !combined.ends_with('\n') {
-                    combined.push('\n');
+    let mut interrupted = false;
+    let waited = tokio::select! {
+        biased;
+        _ = crate::agent::wait_for_ctrl_c(seen) => {
+            interrupted = true;
+            None
+        }
+        result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
+            let status = child.wait().await?;
+            let out = (&mut stdout_task).await.unwrap_or_default();
+            Ok::<_, std::io::Error>((status, out))
+        }) => Some(result),
+    };
+    match waited {
+        Some(Ok(Ok((status, out)))) => {
+            let combined = String::from_utf8_lossy(&out).into_owned();
+            let returncode = status.code().unwrap_or_else(|| {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::process::ExitStatusExt;
+                    status.signal().map(|s| -s).unwrap_or(-1)
                 }
-                combined.push_str(&err_s);
-            }
+                #[cfg(not(unix))]
+                {
+                    -1
+                }
+            });
             Ok(CommandOutput {
                 output: combined,
-                returncode: status.code().unwrap_or(-1),
+                returncode,
                 exception_info: String::new(),
                 extra: HashMap::new(),
             })
         }
-        Ok(Err(e)) => Err(ExecError {
+        Some(Ok(Err(e))) => Err(ExecError {
             kind: "WaitError".into(),
             message: e.to_string(),
             partial_output: None,
         }),
-        Err(_elapsed) => {
+        None | Some(Err(_)) => {
             if let Some(id) = pid {
                 let _ = killpg(Pid::from_raw(id as i32), Signal::SIGKILL);
             }
             let _ = child.start_kill();
             let _ = child.wait().await;
             let out = stdout_task.await.unwrap_or_default();
-            let err = stderr_task.await.unwrap_or_default();
-            let mut combined = String::from_utf8_lossy(&out).into_owned();
-            combined.push_str(&String::from_utf8_lossy(&err));
+            let combined = String::from_utf8_lossy(&out).into_owned();
+            if interrupted {
+                return Ok(CommandOutput {
+                    output: combined,
+                    returncode: -2,
+                    exception_info: String::new(),
+                    extra: HashMap::from([("exception_type".into(), json!("KeyboardInterrupt"))]),
+                });
+            }
             Err(ExecError {
                 kind: "TimeoutExpired".into(),
                 message: format!("Command timed out after {timeout_secs} seconds"),
@@ -222,7 +266,7 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        let out = env.execute("echo hello").await.unwrap();
+        let out = env.execute_command("echo hello").await.unwrap();
         assert_eq!(out.returncode, 0);
         assert!(out.output.contains("hello"));
     }
@@ -233,7 +277,7 @@ mod tests {
             timeout: 1,
             ..Default::default()
         });
-        let out = env.execute("sleep 30").await.unwrap();
+        let out = env.execute_command("sleep 30").await.unwrap();
         assert_eq!(out.returncode, -1);
         assert!(out.exception_info.contains("timed out") || out.exception_info.contains("Timeout"));
     }
@@ -242,7 +286,7 @@ mod tests {
     async fn submits_on_sentinel() {
         let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
         let err = env
-            .execute("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
+            .execute_command("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
             .await
             .unwrap_err();
         assert!(matches!(err, AgentFlowError::Submitted { .. }));

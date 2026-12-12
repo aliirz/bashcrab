@@ -1,0 +1,12 @@
+[
+  {
+    "instance_id": "bashcrab__demo-1",
+    "problem_statement": "Create a file named solved.txt containing the text ok, then submit.",
+    "image_name": "unused-in-local-ci"
+  },
+  {
+    "instance_id": "bashcrab__demo-2",
+    "problem_statement": "Write hi into greeting.txt then submit.",
+    "image_name": "unused-in-local-ci"
+  }
+]

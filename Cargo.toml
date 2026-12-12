@@ -3,7 +3,7 @@ name = "bashcrab"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
-description = "A minimal, bash-only coding agent harness in Rust, inspired by mini-swe-agent"
+description = "100% Rust port of mini-swe-agent (Ledger TUI is the only UI exception)"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/aliirz/bashcrab"
@@ -15,20 +15,36 @@ exclude = ["tmp/", "docs/superpowers/"]
 name = "bashcrab"
 path = "src/main.rs"
 
+[[bin]]
+name = "bashcrab-extra"
+path = "src/bin/bashcrab_extra.rs"
+
+# mini-e short alias (docs D074)
+[[bin]]
+name = "bashcrab-e"
+path = "src/bin/bashcrab_e.rs"
+
 [dependencies]
 anyhow = "1"
+arrow-array = { version = "53.4", default-features = false }
+arrow-schema = { version = "53.4", default-features = false }
 async-trait = "0.1"
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "string", "env"] }
 crossterm = "0.28"
+chrono = { version = "0.4.39", default-features = false, features = ["clock", "std"] }
 dirs = "5"
+dotenvy = "0.15"
+liter-llm = { version = "=3.0.4", default-features = true }
 minijinja = { version = "2", features = ["json", "loader"] }
-nix = { version = "0.29", features = ["process", "signal"] }
+nix = { version = "0.29", features = ["process", "signal", "term"] }
+parquet = { version = "53.4", default-features = false, features = ["arrow", "snap", "zstd"] }
 ratatui = "0.29"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
+tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
@@ -39,7 +55,6 @@ uuid = { version = "1", features = ["v4"] }
 assert_cmd = "2"
 insta = { version = "1", features = ["filters"] }
 predicates = "3"
-tempfile = "3"
 tokio = { version = "1", features = ["full", "test-util"] }
 wiremock = "0.6"
 

@@ -12,6 +12,9 @@ pub struct Trajectory {
     pub info: TrajectoryInfo,
     pub messages: Vec<Message>,
     pub trajectory_format: String,
+    /// Present on SWE-bench per-instance trajectories (mini compatibility).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,7 +56,7 @@ impl Trajectory {
 
         let mut config = json!({
             "agent": agent_config,
-            "agent_type": "bashcrab::agent::DefaultAgent",
+            "agent_type": "minisweagent.agents.default.DefaultAgent",
         });
         if let (Value::Object(cfg), Value::Object(m)) = (&mut config, model_info) {
             for (k, v) in m {
@@ -73,23 +76,55 @@ impl Trajectory {
                     api_calls,
                 },
                 config,
-                mini_version: format!("bashcrab/{VERSION}"),
+                mini_version: crate::MINI_VERSION.to_string(),
                 bashcrab_version: VERSION.to_string(),
                 exit_status,
                 submission,
             },
             messages,
             trajectory_format: TRAJECTORY_FORMAT.to_string(),
+            instance_id: None,
         }
     }
 
     pub fn save(&self, path: &Path) -> crate::error::Result<()> {
+        self.save_with_extra(path, &[])
+    }
+
+    /// Save with deep-merged extra objects into `info` (G37).
+    pub fn save_with_extra(&self, path: &Path, extra_dicts: &[Value]) -> crate::error::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = serde_json::to_string_pretty(self)?;
+        let mut doc = serde_json::to_value(self)?;
+        if let Value::Object(root) = &mut doc {
+            if let Some(Value::Object(info)) = root.get_mut("info") {
+                for extra in extra_dicts {
+                    if let Value::Object(map) = extra {
+                        for (k, v) in map {
+                            deep_merge_json(
+                                info.entry(k.clone()).or_insert(Value::Null),
+                                v.clone(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let text = serde_json::to_string_pretty(&doc)?;
         std::fs::write(path, text)?;
         Ok(())
+    }
+}
+
+fn deep_merge_json(dst: &mut Value, src: Value) {
+    match (dst, src) {
+        (Value::Object(d), Value::Object(s)) => {
+            for (k, v) in s {
+                deep_merge_json(d.entry(k).or_insert(Value::Null), v);
+            }
+        }
+        (d, s) => *d = s,
     }
 }
 

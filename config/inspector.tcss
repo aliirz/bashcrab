@@ -1,0 +1,33 @@
+/* Default mini-swe-agent inspector stylesheet (D125/D193).
+   Textual CSS; loaded via MSWEA_INSPECTOR_STYLE_PATH or this default. */
+
+Screen {
+    background: $surface;
+}
+
+#main {
+    height: 1fr;
+}
+
+.message-container {
+    margin: 1 0;
+    padding: 0 1;
+}
+
+.message-header {
+    text-style: bold;
+    color: $accent;
+}
+
+.message-content {
+    color: $text;
+}
+
+.reasoning-header {
+    text-style: bold;
+    color: $warning;
+}
+
+.reasoning-content {
+    color: $text-muted;
+}

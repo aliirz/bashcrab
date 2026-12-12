@@ -1,0 +1,352 @@
+//! G10 wiremock tests for native tool-calling (mini v2 default).
+
+mod common;
+
+use bashcrab::model::ActionMode;
+use common::*;
+use serde_json::json;
+use tempfile::tempdir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+struct CaptureTools {
+    inner: ResponseTemplate,
+}
+
+impl Respond for CaptureTools {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or(json!({}));
+        assert!(
+            body.get("tools").is_some(),
+            "tool-calling requests must include tools=[BASH_TOOL]"
+        );
+        let tools = body.get("tools").unwrap();
+        assert_eq!(tools[0]["function"]["name"], "bash");
+        self.inner.clone()
+    }
+}
+
+#[tokio::test]
+async fn valid_tool_call_runs_and_observes_tool_role() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(CaptureTools {
+            inner: toolcall_response("echo tool-ok > marker.txt", "call_1", 0.001),
+        })
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho done",
+            "call_2",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let traj = dir.path().join("tool.traj.json");
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        agent_config(Some(traj.clone())),
+    );
+    let result = agent.run("use tools").await.unwrap();
+    assert_eq!(
+        result.get("exit_status").map(String::as_str),
+        Some("Submitted")
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("marker.txt"))
+            .unwrap()
+            .trim(),
+        "tool-ok"
+    );
+
+    let traj_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&traj).unwrap()).unwrap();
+    let messages = traj_val["messages"].as_array().unwrap();
+    let tool_msgs: Vec<_> = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+        .collect();
+    assert!(!tool_msgs.is_empty());
+    assert_eq!(
+        tool_msgs[0].get("tool_call_id").and_then(|v| v.as_str()),
+        Some("call_1")
+    );
+}
+
+#[tokio::test]
+async fn no_tool_call_is_format_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "no tools here" }
+            }],
+            "usage": { "cost": 0.001 }
+        })))
+        .up_to_n_times(3)
+        .mount(&server)
+        .await;
+    // Eventually submit so the agent can exit if format errors keep happening past limit
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho x",
+            "call_x",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut cfg = agent_config(None);
+    cfg.max_consecutive_format_errors = 2;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+    // Should hit format errors then either stop or recover — ensure "No tool calls" appears in history.
+    let _ = agent.run("task").await;
+    let has_fmt = agent.messages.iter().any(|m| {
+        m.content_str()
+            .contains("No tool calls found in the response")
+    });
+    assert!(has_fmt, "expected FormatError text in history");
+}
+
+#[tokio::test]
+async fn malformed_json_args_format_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "id": "c1",
+                        "type": "function",
+                        "function": { "name": "bash", "arguments": "{not json" }
+                    }]
+                }
+            }],
+            "usage": { "cost": 0.001 }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho x",
+            "c2",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        agent_config(None),
+    );
+    let _ = agent.run("task").await;
+    assert!(agent.messages.iter().any(|m| {
+        m.content_str()
+            .contains("Error parsing tool call arguments")
+    }));
+}
+
+#[tokio::test]
+async fn unknown_tool_format_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "id": "c1",
+                        "type": "function",
+                        "function": { "name": "python", "arguments": "{\"command\":\"x\"}" }
+                    }]
+                }
+            }],
+            "usage": { "cost": 0.001 }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho x",
+            "c2",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        agent_config(None),
+    );
+    let _ = agent.run("task").await;
+    assert!(agent
+        .messages
+        .iter()
+        .any(|m| m.content_str().contains("Unknown tool 'python'")));
+}
+
+#[tokio::test]
+async fn two_parallel_tool_calls_run_in_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": "two cmds",
+                    "tool_calls": [
+                        {
+                            "id": "c1",
+                            "type": "function",
+                            "function": { "name": "bash", "arguments": "{\"command\":\"echo first > order.txt\"}" }
+                        },
+                        {
+                            "id": "c2",
+                            "type": "function",
+                            "function": { "name": "bash", "arguments": "{\"command\":\"echo second >> order.txt\"}" }
+                        }
+                    ]
+                }
+            }],
+            "usage": { "cost": 0.001 }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho ok",
+            "c3",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        agent_config(None),
+    );
+    let _ = agent.run("task").await;
+    let order = std::fs::read_to_string(dir.path().join("order.txt")).unwrap();
+    assert_eq!(order.trim(), "first\nsecond");
+}
+
+#[tokio::test]
+async fn truncation_finish_reason_length() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": { "role": "assistant", "content": "cut off mid thought" }
+            }],
+            "usage": { "cost": 0.001 }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho x",
+            "c2",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        agent_config(None),
+    );
+    let _ = agent.run("task").await;
+    assert!(agent.messages.iter().any(|m| {
+        m.content_str().contains("output token limit")
+            || m.content_str().contains("finish_reason=length")
+    }));
+}
+
+#[tokio::test]
+async fn mini_yaml_builtin_resolves_toolcalling() {
+    let cfg = bashcrab::AppConfig::load_layered(&[std::path::PathBuf::from("mini")]).unwrap();
+    // D269: empty model_class defaults to litellm (tool-calling via liter-llm).
+    assert!(cfg.model.model_class.is_none() || cfg.model.model_class.as_deref() == Some("litellm"));
+    let class = bashcrab::ModelClass::parse(cfg.model.model_class.as_deref()).unwrap();
+    assert_eq!(class, bashcrab::ModelClass::Litellm);
+    assert_eq!(class.action_mode(), ActionMode::ToolCalling);
+    let litellm = cfg.to_model_build_opts().to_litellm_config(class);
+    assert_eq!(litellm.action_mode, ActionMode::ToolCalling);
+}
+
+/// mini `DefaultAgent.run` keeps exactly one message per format error (the
+/// rendered error) and does not append the assistant reply. Three consecutive
+/// format errors with `max_consecutive_format_errors: 3` therefore produce
+/// system + user + 3 format-error messages + exit = 6 messages (verified against
+/// mini-swe-agent 04d809c with a stub model).
+#[tokio::test]
+async fn repeated_format_error_history_matches_mini_message_count() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(assistant_response("no tools here", 0.001))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut cfg = agent_config(None);
+    cfg.max_consecutive_format_errors = 3;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+    let result = agent.run("task").await.unwrap();
+    assert_eq!(
+        result.get("exit_status").map(String::as_str),
+        Some("RepeatedFormatError")
+    );
+    let roles: Vec<&str> = agent.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(
+        roles,
+        vec!["system", "user", "user", "user", "user", "exit"],
+        "format-error history must match mini (one message per format error)"
+    );
+    assert_eq!(agent.messages.len(), 6);
+}

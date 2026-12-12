@@ -219,6 +219,17 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 )),
             ],
         ),
+        Phase::HumanCommand => (
+            " human mode ",
+            BLUE,
+            vec![
+                Line::from(format!("$ {}", state.input_buf)),
+                Line::from(Span::styled(
+                    "[Enter] run   /y yolo   /c confirm   q quit",
+                    Style::default().fg(MUTED),
+                )),
+            ],
+        ),
         _ => (
             " command card ",
             MUTED,
@@ -248,12 +259,9 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             (format!("{label}> "), state.input_buf.clone())
         }
         Phase::EditCommand => ("edit> ".into(), state.input_buf.clone()),
+        Phase::HumanCommand => ("human> ".into(), state.input_buf.clone()),
         _ => {
-            let chip = if state.queued_instructions.is_empty() {
-                String::new()
-            } else {
-                format!(" ✎ {} queued", state.queued_instructions.len())
-            };
+            let chip = "";
             let flash = state.status_flash.clone().unwrap_or_default();
             (
                 "> ".into(),
@@ -302,6 +310,7 @@ fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         crate::agent::InteractiveMode::Confirm => (" CONFIRM ", AMBER),
         crate::agent::InteractiveMode::Step => (" STEP ", BLUE),
         crate::agent::InteractiveMode::Yolo => (" YOLO ", RED),
+        crate::agent::InteractiveMode::Human => (" HUMAN ", GREEN),
     };
 
     let cwd = state.cwd.display().to_string();
@@ -342,7 +351,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
  Enter run · e edit · Ctrl-E $EDITOR · r reject · i instruct
  Shift-Y run + YOLO · m cycle mode · Space pause · o fold output
  j/k or ↑↓ select step · y copy command · ? help · Ctrl-C×2 quit
- v Cockpit (later) · j on summary exports trajectory path
+ Ledger only (no visual/-v UI) · j on summary exports trajectory path
  Esc/q/? closes this help
 ";
     let block = Block::default()
@@ -429,7 +438,7 @@ mod tests {
 
     fn render_ledger_text() -> String {
         let mut ui = LedgerUi::new(
-            "anthropic/claude-sonnet-4".into(),
+            "anthropic/claude-sonnet-4.5".into(),
             PathBuf::from("/tmp/proj"),
             50,
             3.0,

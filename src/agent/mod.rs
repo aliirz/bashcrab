@@ -2,18 +2,32 @@
 
 mod hooks;
 mod interactive;
+mod interrupt;
 mod risk;
+pub mod slash;
 
-pub use hooks::{AgentEvent, ConfirmDecision, LimitDecision, PlainUi, UiHandle, UiSink};
+pub use hooks::{
+    AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
+    STEP_RULE,
+};
 pub use interactive::{InteractiveAgent, InteractiveMode};
+pub use interrupt::{
+    ctrl_c_count, install_ctrl_c_handler, record_ctrl_c, take_ctrl_c_delta, wait_for_ctrl_c,
+};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
+pub use slash::{
+    handle_slash_line, help_text, human_command_content, interpret_confirm_line,
+    interrupted_by_user, rejection_message, ConfirmLineDecision, SlashOutcome, LAST_RUN_TRAJ_NAME,
+    SWITCH_HUMAN_MESSAGE, TEMPORARY_INTERRUPTION,
+};
 
 use crate::config::AgentSection;
 use crate::env::Environment;
-use crate::error::{AgentFlowError, Result};
-use crate::model::{Message, Model};
+use crate::error::{AgentFlowError, BashcrabError, Result};
+use crate::model::{Action, Message, MessageExtra, Model};
+use crate::template::strict_env;
 use crate::trajectory::Trajectory;
-use minijinja::Environment as JinjaEnv;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -32,6 +46,11 @@ pub struct AgentConfig {
     pub wall_time_limit_seconds: u64,
     pub max_consecutive_format_errors: u32,
     pub output_path: Option<PathBuf>,
+    /// Interaction mode (confirm / step / yolo / human).
+    pub mode: InteractiveMode,
+    /// Regex patterns; matching commands skip confirmation in confirm mode.
+    pub whitelist_actions: Vec<String>,
+    pub confirm_exit: bool,
 }
 
 impl From<&AgentSection> for AgentConfig {
@@ -44,6 +63,9 @@ impl From<&AgentSection> for AgentConfig {
             wall_time_limit_seconds: s.wall_time_limit_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
             output_path: s.output_path.clone(),
+            mode: InteractiveMode::parse(&s.mode),
+            whitelist_actions: s.whitelist_actions.clone(),
+            confirm_exit: s.confirm_exit,
         }
     }
 }
@@ -60,6 +82,9 @@ pub struct DefaultAgent {
     start: Instant,
     extra_template_vars: Map<String, Value>,
     ui: Box<dyn UiSink>,
+    ctrl_c_seen: u32,
+    interactive: bool,
+    config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
 }
 
 impl DefaultAgent {
@@ -80,20 +105,52 @@ impl DefaultAgent {
             start: Instant::now(),
             extra_template_vars: Map::new(),
             ui,
+            ctrl_c_seen: 0,
+            interactive: false,
+            config_provider: None,
         }
+    }
+
+    /// Construct with runtime-selected defaults, validation and dump/template hooks.
+    pub fn with_config_provider(
+        model: Arc<dyn Model>,
+        env: Arc<dyn Environment>,
+        provider: Arc<dyn crate::ConfigProvider<AgentConfig>>,
+        input: Value,
+        ui: Box<dyn UiSink>,
+    ) -> Result<Self> {
+        let config = provider.configure(input)?;
+        provider.validate(&config)?;
+        let mut agent = Self::new(model, env, config, ui);
+        agent.config_provider = Some(provider);
+        Ok(agent)
+    }
+
+    /// Identify the CLI InteractiveAgent separately from the library/batch DefaultAgent.
+    pub fn set_interactive(&mut self, interactive: bool) {
+        self.interactive = interactive;
     }
 
     pub fn elapsed_secs(&self) -> u64 {
         self.start.elapsed().as_secs()
     }
 
-    fn get_template_vars(&self) -> HashMap<String, Value> {
-        let mut map: HashMap<String, Value> = HashMap::new();
-        if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
-            for (k, v) in obj {
-                map.insert(k, v);
-            }
-        }
+    /// Merge extra Jinja template variables (e.g. ProgramBench `instance`).
+    pub fn set_extra_template_vars(&mut self, vars: Map<String, Value>) {
+        self.extra_template_vars.extend(vars);
+    }
+
+    pub fn get_template_vars(&self) -> HashMap<String, Value> {
+        let mut map: HashMap<String, Value> = if let Some(provider) = &self.config_provider {
+            provider.template_vars(&self.config).into_iter().collect()
+        } else {
+            self.serialized_config()
+                .as_object()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        };
         for (k, v) in self.env.get_template_vars() {
             map.insert(k, v);
         }
@@ -110,7 +167,7 @@ impl DefaultAgent {
     }
 
     fn render_template(&self, template: &str) -> Result<String> {
-        let mut env = JinjaEnv::new();
+        let mut env = strict_env();
         env.add_template("t", template)?;
         let tmpl = env.get_template("t")?;
         let vars = self.get_template_vars();
@@ -122,7 +179,7 @@ impl DefaultAgent {
         for m in &msgs {
             self.ui.on_event(AgentEvent::MessageAdded {
                 role: m.role.clone(),
-                content: m.content_str().to_string(),
+                content: m.get_content_string(),
             });
         }
         self.messages.extend(msgs);
@@ -130,13 +187,21 @@ impl DefaultAgent {
 
     /// Run until an exit message appears. Returns exit_status / submission extras.
     pub async fn run(&mut self, task: &str) -> Result<HashMap<String, String>> {
+        install_ctrl_c_handler();
+        self.ctrl_c_seen = ctrl_c_count();
         self.extra_template_vars
             .insert("task".into(), Value::String(task.into()));
         self.messages.clear();
         self.start = Instant::now();
 
-        let system = self.render_template(&self.config.system_template)?;
-        let instance = self.render_template(&self.config.instance_template)?;
+        let system = match self.render_template(&self.config.system_template) {
+            Ok(s) => s,
+            Err(e) => return self.fail_uncaught(e),
+        };
+        let instance = match self.render_template(&self.config.instance_template) {
+            Ok(s) => s,
+            Err(e) => return self.fail_uncaught(e),
+        };
         self.add_messages(vec![
             self.model.format_message("system", &system),
             self.model.format_message("user", &instance),
@@ -147,13 +212,6 @@ impl DefaultAgent {
         });
 
         loop {
-            // Drain any queued user instruction before the next model call.
-            if let Some(instruction) = self.ui.take_queued_instruction() {
-                self.add_messages(vec![Message::user(format!(
-                    "The user added a new instruction: {instruction}"
-                ))]);
-            }
-
             match self.step().await {
                 Ok(()) => {
                     self.n_consecutive_format_errors = 0;
@@ -174,6 +232,29 @@ impl DefaultAgent {
                     } else {
                         self.add_messages(messages);
                     }
+                }
+                Err(AgentFlowError::Fatal { messages }) => {
+                    let detail = messages
+                        .first()
+                        .map(|m| m.content_str().to_string())
+                        .unwrap_or_default();
+                    let name = messages
+                        .first()
+                        .and_then(|m| m.extra.exit_status.clone())
+                        .unwrap_or_else(|| "RuntimeError".into());
+                    if name == "KeyboardInterrupt" {
+                        self.save_trajectory()?;
+                        return Err(BashcrabError::Uncaught {
+                            name,
+                            message: String::new(),
+                        });
+                    }
+                    self.add_messages(messages);
+                    self.save_trajectory()?;
+                    return Err(BashcrabError::Uncaught {
+                        name,
+                        message: detail,
+                    });
                 }
                 Err(e) => {
                     self.add_messages(e.into_messages());
@@ -214,11 +295,87 @@ impl DefaultAgent {
     }
 
     async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
-        let message = self.query().await?;
-        self.execute_actions(message).await
+        self.ui.on_step(self.n_calls + 1, self.cost);
+        let result = if take_ctrl_c_delta(&mut self.ctrl_c_seen) > 0 {
+            Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
+        } else {
+            match self.query().await {
+                Ok(message) => self.execute_actions(message).await,
+                Err(e) => Err(e),
+            }
+        };
+        if self.interactive
+            && result.as_ref().err().is_some_and(|e| {
+                e.messages()
+                    .iter()
+                    .any(|m| m.extra.exit_status.as_deref() == Some("KeyboardInterrupt"))
+            })
+        {
+            self.ctrl_c_seen = ctrl_c_count();
+            let note = self.ui.prompt_interrupt_comment().await;
+            if ctrl_c_count() != self.ctrl_c_seen {
+                self.ctrl_c_seen = ctrl_c_count();
+                return Err(AgentFlowError::fatal(
+                    "KeyboardInterrupt",
+                    "",
+                    "KeyboardInterrupt",
+                ));
+            }
+            if let Some(error) = self.ui.input_error() {
+                return Err(AgentFlowError::fatal(error, "", error));
+            }
+            self.config.mode = self.ui.mode();
+            let note = slash::finalize_interrupt_note(&note);
+            return Err(AgentFlowError::user_interruption(
+                interrupted_by_user(&note),
+                "UserInterruption",
+            ));
+        }
+        result
+    }
+
+    fn input_failure(&self) -> AgentFlowError {
+        let kind = if ctrl_c_count() != self.ctrl_c_seen {
+            "KeyboardInterrupt"
+        } else {
+            "EOFError"
+        };
+        AgentFlowError::fatal(kind, "", kind)
     }
 
     async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
+        // Human mode: user types bash; model is skipped until mode switches.
+        if self.config.mode == InteractiveMode::Human || self.ui.mode() == InteractiveMode::Human {
+            match self.ui.prompt_human_command().await {
+                HumanCommandResult::Command(command) => {
+                    // Exact mini interactive human-mode format (space after colon).
+                    let content = human_command_content(&command);
+                    let message = Message {
+                        role: "user".into(),
+                        content: Some(content.into()),
+                        extra: MessageExtra {
+                            actions: Some(vec![Action {
+                                command,
+                                tool_call_id: None,
+                            }]),
+                            ..MessageExtra::default()
+                        },
+                        rest: HashMap::new(),
+                    };
+                    self.add_messages(vec![message.clone()]);
+                    return Ok(message);
+                }
+                HumanCommandResult::SwitchMode(mode) => {
+                    self.config.mode = mode;
+                    self.ui.set_mode(mode);
+                    // Fall through to model query after leaving human mode.
+                }
+                HumanCommandResult::Quit => {
+                    return Err(self.input_failure());
+                }
+            }
+        }
+
         // Limits
         loop {
             let steps_hit =
@@ -244,6 +401,9 @@ impl DefaultAgent {
                         continue;
                     }
                     LimitDecision::Stop => return Err(AgentFlowError::limits_exceeded()),
+                    LimitDecision::Error { kind, message } => {
+                        return Err(AgentFlowError::fatal(kind, &message, &message))
+                    }
                 }
             }
             break;
@@ -261,7 +421,27 @@ impl DefaultAgent {
             cost: self.cost,
         });
 
-        let message = self.model.query(&self.messages).await?;
+        let result = tokio::select! {
+            biased;
+            _ = wait_for_ctrl_c(self.ctrl_c_seen) => {
+                Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
+            }
+            result = self.model.query(&self.messages) => result,
+        };
+        // A model's Tokio SIGINT subscriber can wake before our counter listener.
+        // Consume that same signal before opening the interruption prompt; otherwise
+        // it can be mistaken for a second Ctrl+C inside the prompt.
+        if result.as_ref().err().is_some_and(|e| {
+            e.messages()
+                .iter()
+                .any(|m| m.extra.exit_status.as_deref() == Some("KeyboardInterrupt"))
+        }) {
+            tokio::select! {
+                _ = wait_for_ctrl_c(self.ctrl_c_seen) => {},
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {},
+            }
+        }
+        let message = result?;
         if let Some(c) = message.extra.cost {
             self.cost += c;
         }
@@ -269,65 +449,195 @@ impl DefaultAgent {
         Ok(message)
     }
 
+    /// Exact mini `_should_ask_confirmation`: confirm mode and not whitelisted.
+    fn should_ask_confirmation(&self, command: &str) -> bool {
+        let mode = self.ui.mode();
+        match mode {
+            InteractiveMode::Confirm => !self
+                .config
+                .whitelist_actions
+                .iter()
+                .any(|pat| whitelist_matches(pat, command)),
+            // bashcrab Ledger "STEP" always confirms (beyond mini's three modes).
+            InteractiveMode::Step => true,
+            // mini yolo/human: never confirm. Typed-`y` for destructive is a
+            // bashcrab UI extra applied separately in [`Self::needs_typed_y_gate`].
+            InteractiveMode::Yolo | InteractiveMode::Human => false,
+        }
+    }
+
+    /// bashcrab extra ON TOP of mini: typed-`y` for destructive commands.
+    fn needs_typed_y_gate(&self, command: &str) -> bool {
+        if self.ui.mode() == InteractiveMode::Human {
+            return false;
+        }
+        assess_risk(command).requires_typed_confirm
+    }
+
+    async fn apply_confirm_decision(
+        &mut self,
+        decision: ConfirmDecision,
+        _original_command: &str,
+        command: &mut String,
+    ) -> std::result::Result<(), AgentFlowError> {
+        match decision {
+            ConfirmDecision::Run => Ok(()),
+            ConfirmDecision::RunAndYolo => {
+                self.config.mode = InteractiveMode::Yolo;
+                self.ui.set_mode(InteractiveMode::Yolo);
+                Ok(())
+            }
+            ConfirmDecision::Edit(edited) => {
+                *command = edited;
+                Ok(())
+            }
+            ConfirmDecision::SwitchToHuman => {
+                self.config.mode = InteractiveMode::Human;
+                self.ui.set_mode(InteractiveMode::Human);
+                Err(AgentFlowError::user_interruption(
+                    SWITCH_HUMAN_MESSAGE.to_string(),
+                    "UserRejection",
+                ))
+            }
+            ConfirmDecision::Reject(note) => Err(AgentFlowError::user_interruption(
+                rejection_message(&note),
+                "UserRejection",
+            )),
+            ConfirmDecision::Instruct(note) => Err(AgentFlowError::user_interruption(
+                format!("The user added a new task: {note}"),
+                "UserNewTask",
+            )),
+            ConfirmDecision::Quit => Err(self.input_failure()),
+        }
+    }
+
     async fn execute_actions(
         &mut self,
         message: Message,
     ) -> std::result::Result<(), AgentFlowError> {
-        let actions = message.extra.actions.clone().unwrap_or_default();
+        let mut actions = message.extra.actions.clone().unwrap_or_default();
         if actions.is_empty() {
             return Ok(());
         }
 
-        let thought = extract_thought(message.content_str());
+        let thought = extract_thought(message.content_str().as_ref());
+
+        // mini `_ask_confirmation_or_interrupt`: one prompt for the whole batch
+        // when any command needs confirm-mode confirmation.
+        let mini_confirm = actions
+            .iter()
+            .any(|a| self.should_ask_confirmation(&a.command));
+        if mini_confirm {
+            // Prefer a non-whitelisted command for the prompt; fall back to first.
+            let (prompt_cmd, risk) = actions
+                .iter()
+                .find(|a| self.should_ask_confirmation(&a.command))
+                .map(|a| {
+                    let mut r = assess_risk(&a.command);
+                    // If any sibling is destructive, surface typed-y on the batch prompt.
+                    if actions
+                        .iter()
+                        .any(|x| assess_risk(&x.command).requires_typed_confirm)
+                    {
+                        r.requires_typed_confirm = true;
+                        if r.summary.is_empty() {
+                            r.summary = "destructive command in batch".into();
+                        }
+                    }
+                    (a.command.clone(), r)
+                })
+                .unwrap_or_else(|| {
+                    let c = actions[0].command.clone();
+                    (c.clone(), assess_risk(&c))
+                });
+            let display = if actions.len() == 1 {
+                prompt_cmd
+            } else {
+                format!(
+                    "{} action(s): {}",
+                    actions.len(),
+                    actions
+                        .iter()
+                        .map(|a| a.command.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ; ")
+                )
+            };
+            let decision = self.ui.confirm_command(&thought, &display, &risk).await;
+            // Batch confirm never edits a single command string; ignore Edit body.
+            let mut scratch = display.clone();
+            if let Err(e) = self
+                .apply_confirm_decision(decision, &display, &mut scratch)
+                .await
+            {
+                // D059: still emit observation placeholders (mini try/finally).
+                self.add_observation_messages(&actions, &[])?;
+                return Err(e);
+            }
+            if actions.len() == 1 {
+                self.record_edited_action(&actions[0], &scratch);
+                actions[0].command = scratch;
+            }
+        }
+
         let mut outputs = Vec::new();
+        // D059 — mini `execute_actions` try/finally: always add observations for
+        // whatever ran before Submitted / interruption / other error.
+        let mut pending_err: Option<AgentFlowError> = None;
 
         for action in &actions {
+            if ctrl_c_count() != self.ctrl_c_seen {
+                pending_err = Some(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
+                break;
+            }
             let mut command = action.command.clone();
             let risk = assess_risk(&command);
 
-            let decision = self.ui.confirm_command(&thought, &command, &risk).await;
+            // Typed-`y` gate ON TOP of mini (yolo + confirm already approved).
+            // Skip if we already went through the batch confirm above for confirm mode
+            // and that prompt included typed-y — still re-check per command when the
+            // batch prompt was non-destructive but this command is destructive, or
+            // when mode is yolo (mini never confirms; we still gate destructive).
+            let need_typed =
+                self.needs_typed_y_gate(&command) && (!mini_confirm || risk.requires_typed_confirm);
+            // If mini_confirm already ran with typed-y on the batch, PlainUi/Ledger
+            // already required `y`. Re-prompting every sibling is noisy; only gate
+            // when we did not already mini-confirm, or when this is a yolo path.
+            let decision = if need_typed && !mini_confirm {
+                self.ui.confirm_command(&thought, &command, &risk).await
+            } else if need_typed && mini_confirm && self.ui.mode() == InteractiveMode::Yolo {
+                // Switched to yolo mid-batch via /y on confirm — still gate destructive.
+                self.ui.confirm_command(&thought, &command, &risk).await
+            } else {
+                ConfirmDecision::Run
+            };
 
-            match decision {
-                ConfirmDecision::Run => {}
-                ConfirmDecision::RunAndYolo => {
-                    self.ui.set_mode(InteractiveMode::Yolo);
-                }
-                ConfirmDecision::Edit(edited) => {
-                    // History the model sees is marked as user-edited.
-                    self.add_messages(vec![Message::user(format!(
-                        "Note: the user edited your command before execution (edited by you).\nOriginal:\n```\n{}\n```\nExecuted:\n```\n{edited}\n```",
-                        action.command
-                    ))]);
-                    command = edited;
-                }
-                ConfirmDecision::Reject(note) => {
-                    return Err(AgentFlowError::user_interruption(
-                        format!(
-                            "Commands not executed. The user rejected your commands with the following message: {note}"
-                        ),
-                        "UserRejection",
-                    ));
-                }
-                ConfirmDecision::Instruct(note) => {
-                    return Err(AgentFlowError::user_interruption(
-                        format!("The user added a new task: {note}"),
-                        "UserNewTask",
-                    ));
-                }
-                ConfirmDecision::Quit => {
-                    return Err(AgentFlowError::submitted(Message::exit(
-                        "UserQuit", "", "UserQuit",
-                    )));
-                }
+            if let Err(e) = self
+                .apply_confirm_decision(decision, &action.command, &mut command)
+                .await
+            {
+                pending_err = Some(e);
+                break;
             }
 
+            self.record_edited_action(action, &command);
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk: risk.clone(),
             });
 
             let started = Instant::now();
-            let result = self.env.execute(&command).await;
+            let result = self
+                .env
+                .execute(
+                    &crate::model::Action {
+                        command: command.clone(),
+                        tool_call_id: action.tool_call_id.clone(),
+                    },
+                    None,
+                    None,
+                )
+                .await;
             let duration_ms = started.elapsed().as_millis() as u64;
 
             match result {
@@ -339,6 +649,12 @@ impl DefaultAgent {
                         duration_ms,
                         timed_out: output.exception_info.contains("Timeout"),
                     });
+                    let interrupted = output.extra.get("exception_type").and_then(Value::as_str)
+                        == Some("KeyboardInterrupt");
+                    if interrupted {
+                        pending_err = Some(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
+                        break;
+                    }
                     outputs.push(output);
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
@@ -346,45 +662,132 @@ impl DefaultAgent {
                         .first()
                         .and_then(|m| m.extra.submission.clone())
                         .unwrap_or_default();
-                    match self.ui.on_agent_wants_to_finish(&submission).await {
+                    if !self.config.confirm_exit {
+                        pending_err = Some(AgentFlowError::Submitted { messages });
+                        break;
+                    }
+                    let decision = self.ui.on_agent_wants_to_finish(&submission).await;
+                    if self.ui.input_error().is_some() || ctrl_c_count() != self.ctrl_c_seen {
+                        pending_err = Some(self.input_failure());
+                        break;
+                    }
+                    pending_err = Some(match decision {
                         ConfirmDecision::Instruct(task)
                         | ConfirmDecision::Reject(task)
-                        | ConfirmDecision::Edit(task) => {
-                            return Err(AgentFlowError::user_interruption(
-                                format!("The user added a new task: {task}"),
-                                "UserNewTask",
-                            ));
+                        | ConfirmDecision::Edit(task) => AgentFlowError::user_interruption(
+                            format!("The user added a new task: {task}"),
+                            "UserNewTask",
+                        ),
+                        ConfirmDecision::SwitchToHuman => {
+                            self.config.mode = InteractiveMode::Human;
+                            self.ui.set_mode(InteractiveMode::Human);
+                            AgentFlowError::user_interruption(
+                                "Switched to human mode.",
+                                "UserInterruption",
+                            )
                         }
                         ConfirmDecision::Quit
                         | ConfirmDecision::Run
-                        | ConfirmDecision::RunAndYolo => {
-                            return Err(AgentFlowError::Submitted { messages });
-                        }
-                    }
+                        | ConfirmDecision::RunAndYolo => AgentFlowError::Submitted { messages },
+                    });
+                    break;
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    pending_err = Some(e);
+                    break;
+                }
             }
         }
 
+        if self.interactive || pending_err.is_none() {
+            self.add_observation_messages(&actions, &outputs)?;
+        }
+        if let Some(e) = pending_err {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn record_edited_action(&mut self, original: &Action, command: &str) {
+        if original.command == command {
+            return;
+        }
+        if let Some(message) = self
+            .messages
+            .iter_mut()
+            .rev()
+            .find(|m| m.extra.actions.is_some())
+        {
+            if let Some(actions) = &mut message.extra.actions {
+                if let Some(action) = actions.iter_mut().find(|a| {
+                    a.command == original.command && a.tool_call_id == original.tool_call_id
+                }) {
+                    action.command = command.to_string();
+                }
+            }
+            if let Some(crate::model::MessageContent::Text(text)) = &mut message.content {
+                *text = text.replace(&original.command, command);
+            }
+            if let Some(crate::model::MessageContent::Blocks(blocks)) = &mut message.content {
+                for block in blocks {
+                    update_command_value(block, original, command);
+                }
+            }
+            if let Some(response) = &mut message.extra.response {
+                update_command_value(response, original, command);
+            }
+            if let Some(output) = message.rest.get_mut("output") {
+                update_command_value(output, original, command);
+            }
+            if let Some(calls) = message
+                .rest
+                .get_mut("tool_calls")
+                .and_then(Value::as_array_mut)
+            {
+                for call in calls {
+                    if call["id"].as_str() == original.tool_call_id.as_deref() {
+                        if let Some(args) = call["function"]["arguments"].as_str() {
+                            if let Ok(mut args) = serde_json::from_str::<Value>(args) {
+                                args["command"] = json!(command);
+                                call["function"]["arguments"] = json!(args.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Format + append observation messages (D059 finally path).
+    fn add_observation_messages(
+        &mut self,
+        actions: &[crate::model::Action],
+        outputs: &[crate::model::CommandOutput],
+    ) -> std::result::Result<(), AgentFlowError> {
+        // Let each model formatter decide how to represent unexecuted actions:
+        // tool-call models pad them; text models emit only completed outputs.
         let vars = self.get_template_vars();
         let obs = self
             .model
-            .format_observation_messages(&outputs, &vars)
+            .format_observation_messages(actions, outputs, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         self.add_messages(obs);
         Ok(())
     }
 
+    /// D243: record exit message with exception_str/traceback, save, re-raise.
+    fn fail_uncaught(&mut self, err: BashcrabError) -> Result<HashMap<String, String>> {
+        let msg = err.to_string();
+        let mut exit = Message::exit(msg.as_str(), "", err.exception_name());
+        exit.extra.exception_str = Some(msg.clone());
+        exit.extra.traceback = Some(format!("{err:?}"));
+        self.add_messages(vec![exit]);
+        let _ = self.save_trajectory();
+        Err(err)
+    }
+
     pub fn save_trajectory(&self) -> Result<()> {
-        let agent_cfg = serde_json::to_value(&self.config)?;
-        let traj = Trajectory::new(
-            self.messages.clone(),
-            self.cost,
-            self.n_calls,
-            agent_cfg,
-            self.model.serialize_info(),
-            self.env.serialize_info(),
-        );
+        let traj = self.trajectory();
         if let Some(path) = &self.config.output_path {
             traj.save(path)?;
             debug!(path = %path.display(), "saved trajectory");
@@ -392,15 +795,75 @@ impl DefaultAgent {
         Ok(())
     }
 
+    fn serialized_config(&self) -> Value {
+        if let Some(provider) = &self.config_provider {
+            return provider.serialize(&self.config);
+        }
+        let mut value = serde_json::to_value(&self.config).unwrap_or(json!({}));
+        if !self.interactive {
+            if let Some(obj) = value.as_object_mut() {
+                for key in ["mode", "whitelist_actions", "confirm_exit"] {
+                    obj.remove(key);
+                }
+            }
+        }
+        value
+    }
+
     pub fn trajectory(&self) -> Trajectory {
-        Trajectory::new(
+        let mut trajectory = Trajectory::new(
             self.messages.clone(),
             self.cost,
             self.n_calls,
-            serde_json::to_value(&self.config).unwrap_or(json!({})),
+            self.serialized_config(),
             self.model.serialize_info(),
             self.env.serialize_info(),
-        )
+        );
+        if self.interactive {
+            trajectory.info.config["agent_type"] =
+                json!("minisweagent.agents.interactive.InteractiveAgent");
+        }
+        trajectory
+    }
+}
+
+fn update_command_value(value: &mut Value, original: &Action, command: &str) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                update_command_value(item, original, command);
+            }
+        }
+        Value::Object(obj) => {
+            for (key, value) in obj.iter_mut() {
+                if let Value::String(text) = value {
+                    if key == "command" && text == &original.command {
+                        *text = command.to_string();
+                    } else if key == "text" || key == "content" {
+                        *text = text.replace(&original.command, command);
+                    } else if key == "arguments" {
+                        if let Ok(mut args) = serde_json::from_str::<Value>(text) {
+                            update_command_value(&mut args, original, command);
+                            *text = args.to_string();
+                        }
+                    }
+                } else {
+                    update_command_value(value, original, command);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Emulate Python `re.match(pat, command)` — match only at the start of the string.
+pub fn whitelist_matches(pat: &str, command: &str) -> bool {
+    let Ok(re) = Regex::new(pat) else {
+        return false;
+    };
+    match re.find(command) {
+        Some(m) => m.start() == 0,
+        None => false,
     }
 }
 
@@ -436,5 +899,35 @@ mod tests {
         let t = extract_thought(&long);
         assert!(t.chars().count() <= 100);
         assert!(t.ends_with("..."));
+    }
+
+    #[test]
+    fn whitelist_skips_confirm_for_matching_commands() {
+        // Build a minimal agent-shaped check via a stub config.
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Confirm,
+            // Mini-style patterns without explicit ^ — re.match is start-anchored.
+            whitelist_actions: vec![r"ls\b.*".into(), r"pwd$".into(), r"echo.*".into()],
+            confirm_exit: true,
+        };
+        let ask = |cmd: &str| {
+            !cfg.whitelist_actions
+                .iter()
+                .any(|pat| whitelist_matches(pat, cmd))
+        };
+        assert!(!ask("ls -la"));
+        assert!(!ask("pwd"));
+        assert!(!ask("echo hi"));
+        assert!(ask("rm -rf /"));
+        assert!(ask("prefix ls -la")); // not at start → still ask
+        assert!(whitelist_matches(r"echo.*", "echo hi"));
+        assert!(!whitelist_matches(r"echo.*", "xecho hi"));
     }
 }

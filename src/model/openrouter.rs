@@ -1,10 +1,26 @@
-//! OpenAI-compatible chat completions client (OpenRouter-first).
+//! OpenAI-compatible chat completions + Responses API clients (OpenRouter-first).
 
 use crate::error::{AgentFlowError, BashcrabError, Result};
-use crate::model::parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REGEX};
-use crate::model::{CommandOutput, Message, MessageExtra, Model};
+use crate::model::anthropic_utils::reorder_anthropic_thinking_blocks;
+use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
+use crate::model::cost_registry::{lookup_registry_prices, register_model_registry_file};
+use crate::model::format_chat_message;
+use crate::model::global_stats::global_model_stats;
+use crate::model::multimodal::expand_multimodal_content;
+use crate::model::parse::{parse_actions, DEFAULT_ACTION_REGEX};
+use crate::model::response_api::{
+    bash_tool_response_api, finish_reason_from_responses_api, format_response_message,
+    format_response_observation_messages, message_from_responses_body,
+    parse_toolcall_actions_response, prepare_responses_input,
+};
+use crate::model::retry::{retry_model_request, retry_stop_after_attempt};
+use crate::model::toolcall::{
+    bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
+    parse_toolcall_actions, ToolCallRef,
+};
+use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra, Model};
+use crate::template::strict_env;
 use async_trait::async_trait;
-use minijinja::Environment as JinjaEnv;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -12,10 +28,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
-use tracing::{debug, warn};
+use tracing::debug;
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const PORTKEY_BASE_URL: &str = "https://api.portkey.ai/v1";
+const REQUESTY_BASE_URL: &str = "https://router.requesty.ai/v1";
 const DEFAULT_MAX_RETRIES: u32 = 10;
+
+/// Python `str(float)` for the cost values mini interpolates.
+fn py_float(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value}")
+    }
+}
+
+/// Python `repr()` for JSON values (single quotes, `None`/`True`/`False`),
+/// so the OpenRouter cost error matches mini byte-for-byte.
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => crate::utils::python_repr(s),
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(python_repr).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::Object(map) => {
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{}: {}", crate::utils::python_repr(k), python_repr(v)))
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+    }
+}
 
 /// How to handle missing / zero cost from the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -26,13 +76,84 @@ pub enum CostTracking {
     IgnoreErrors,
 }
 
-/// Configuration for [`OpenRouterModel`].
+/// Chat Completions vs Responses API (G11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiStyle {
+    #[default]
+    ChatCompletions,
+    Responses,
+}
+
+/// HTTP auth / header flavour (G32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderKind {
+    #[default]
+    OpenRouter,
+    Portkey,
+    Requesty,
+    /// Generic OpenAI-compatible (LiteLLM proxy, hosted_vllm, etc.).
+    Generic,
+}
+
+/// How actions are extracted from model responses (G10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionMode {
+    /// Send `tools=[BASH_TOOL]` and parse `message.tool_calls` (mini default).
+    #[default]
+    ToolCalling,
+    /// Parse fenced bash blocks via `action_regex`.
+    TextBased,
+}
+
+impl ActionMode {
+    /// Map chat-style model classes to action mode. Prefer [`crate::model::ModelClass`] for full routing.
+    pub fn from_model_class(class: Option<&str>) -> std::result::Result<Self, String> {
+        match class.map(str::trim).filter(|s| !s.is_empty()) {
+            None
+            | Some("openrouter")
+            | Some("OpenRouterModel")
+            | Some("litellm")
+            | Some("LitellmModel")
+            | Some("portkey")
+            | Some("PortkeyModel")
+            | Some("requesty")
+            | Some("RequestyModel")
+            | Some("openrouter_response")
+            | Some("OpenRouterResponseModel")
+            | Some("litellm_response")
+            | Some("LitellmResponseModel")
+            | Some("portkey_response")
+            | Some("PortkeyResponseAPIModel") => Ok(Self::ToolCalling),
+            Some("openrouter_textbased")
+            | Some("OpenRouterTextbasedModel")
+            | Some("litellm_textbased")
+            | Some("LitellmTextbasedModel")
+            | Some("deterministic")
+            | Some("DeterministicModel")
+            | Some("roulette")
+            | Some("RouletteModel")
+            | Some("interleaving")
+            | Some("InterleavingModel") => Ok(Self::TextBased),
+            Some(other) => Err(format!(
+                "unknown model_class '{other}' (available: openrouter, openrouter_textbased, \
+                 openrouter_response, litellm, litellm_textbased, litellm_response, \
+                 portkey, portkey_response, requesty, deterministic, roulette, interleaving)"
+            )),
+        }
+    }
+}
+
+/// Configuration for [`OpenRouterModel`] and provider siblings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenRouterConfig {
     pub model_name: String,
     #[serde(default = "default_base_url")]
     pub base_url: String,
-    #[serde(default)]
+    /// Never serialised into trajectories (G06).
+    #[serde(default, skip_serializing)]
     pub api_key: Option<String>,
     #[serde(default)]
     pub model_kwargs: HashMap<String, Value>,
@@ -42,15 +163,48 @@ pub struct OpenRouterConfig {
     pub format_error_template: String,
     #[serde(default = "default_observation")]
     pub observation_template: String,
-    #[serde(default)]
+    #[serde(default = "default_cost_tracking")]
     pub cost_tracking: CostTracking,
     #[serde(default = "default_max_retries")]
     pub max_retries: u32,
     #[serde(default = "default_timeout_secs")]
     pub timeout_secs: u64,
-    /// Base backoff between retries in milliseconds (doubles each attempt, capped).
+    /// Base backoff between retries in milliseconds (tests may set low; prod uses G34).
     #[serde(default = "default_initial_backoff_ms")]
     pub initial_backoff_ms: u64,
+    #[serde(default)]
+    pub input_cost_per_token: Option<f64>,
+    #[serde(default)]
+    pub output_cost_per_token: Option<f64>,
+    #[serde(default)]
+    pub action_mode: ActionMode,
+    #[serde(default)]
+    pub set_cache_control: Option<String>,
+    #[serde(default)]
+    pub multimodal_regex: String,
+    #[serde(default)]
+    pub api_style: ApiStyle,
+    #[serde(default)]
+    pub provider: ProviderKind,
+    /// Portkey provider hint when no virtual key (e.g. `openai`, `anthropic`).
+    #[serde(default)]
+    pub portkey_provider: Option<String>,
+    /// LiteLLM-compatible cost registry path (Portkey / local models).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub litellm_model_registry: Option<std::path::PathBuf>,
+    /// Override model id used only for cost lookup.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub litellm_model_name_override: String,
+}
+
+fn default_cost_tracking() -> CostTracking {
+    match std::env::var("MSWEA_COST_TRACKING")
+        .or_else(|_| std::env::var("BASHCRAB_COST_TRACKING"))
+        .as_deref()
+    {
+        Ok("ignore_errors") => CostTracking::IgnoreErrors,
+        _ => CostTracking::Default,
+    }
 }
 
 fn default_base_url() -> String {
@@ -60,7 +214,7 @@ fn default_action_regex() -> String {
     DEFAULT_ACTION_REGEX.to_string()
 }
 fn default_format_error() -> String {
-    default_format_error_template().to_string()
+    default_toolcall_format_error_template().to_string()
 }
 fn default_max_retries() -> u32 {
     DEFAULT_MAX_RETRIES
@@ -105,22 +259,35 @@ If you really need to see something from the full command's output, you can redi
 impl Default for OpenRouterConfig {
     fn default() -> Self {
         Self {
-            model_name: "anthropic/claude-sonnet-4".into(),
+            model_name: "anthropic/claude-sonnet-4.5".into(),
             base_url: default_base_url(),
             api_key: None,
             model_kwargs: HashMap::new(),
             action_regex: default_action_regex(),
-            format_error_template: default_format_error(),
+            format_error_template: default_toolcall_format_error_template().to_string(),
             observation_template: default_observation(),
-            cost_tracking: CostTracking::Default,
+            cost_tracking: default_cost_tracking(),
             max_retries: default_max_retries(),
             timeout_secs: default_timeout_secs(),
             initial_backoff_ms: default_initial_backoff_ms(),
+            input_cost_per_token: None,
+            output_cost_per_token: None,
+            action_mode: ActionMode::ToolCalling,
+            set_cache_control: None,
+            multimodal_regex: String::new(),
+            api_style: ApiStyle::ChatCompletions,
+            provider: ProviderKind::OpenRouter,
+            portkey_provider: None,
+            litellm_model_registry: std::env::var("LITELLM_MODEL_REGISTRY_PATH")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
+            litellm_model_name_override: String::new(),
         }
     }
 }
 
-/// OpenRouter / OpenAI-compatible chat completions model (text-based actions).
+/// OpenRouter / OpenAI-compatible / Portkey / Requesty model client.
 pub struct OpenRouterModel {
     config: OpenRouterConfig,
     client: reqwest::Client,
@@ -129,7 +296,24 @@ pub struct OpenRouterModel {
 }
 
 impl OpenRouterModel {
-    pub fn new(config: OpenRouterConfig) -> Result<Self> {
+    pub fn new(mut config: OpenRouterConfig) -> Result<Self> {
+        if config.api_key.as_deref().unwrap_or_default().is_empty() {
+            let env_key = match config.provider {
+                ProviderKind::Portkey => "PORTKEY_API_KEY",
+                ProviderKind::Requesty => "REQUESTY_API_KEY",
+                ProviderKind::OpenRouter => "OPENROUTER_API_KEY",
+                ProviderKind::Generic => "OPENAI_API_KEY",
+            };
+            config.api_key = std::env::var(env_key).ok().filter(|key| !key.is_empty());
+            if config.provider == ProviderKind::Portkey && config.api_key.is_none() {
+                return Err(BashcrabError::Config("Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`.".into()));
+            }
+        }
+        if let Some(path) = config.litellm_model_registry.as_deref() {
+            if path.is_file() {
+                register_model_registry_file(path).map_err(BashcrabError::Config)?;
+            }
+        }
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             .build()
@@ -142,191 +326,394 @@ impl OpenRouterModel {
         })
     }
 
-    fn api_key(&self) -> Result<String> {
-        if let Some(k) = &self.config.api_key {
-            if !k.is_empty() {
-                return Ok(k.clone());
-            }
+    pub fn config(&self) -> &OpenRouterConfig {
+        &self.config
+    }
+
+    fn endpoint_url(&self) -> String {
+        // D278: model_kwargs.api_base overrides configured base_url.
+        let base = self
+            .config
+            .model_kwargs
+            .get("api_base")
+            .and_then(|v| v.as_str())
+            .unwrap_or(self.config.base_url.as_str())
+            .trim_end_matches('/');
+        if base.ends_with("/chat/completions") || base.ends_with("/responses") {
+            return base.to_string();
         }
-        std::env::var("OPENROUTER_API_KEY").map_err(|_| {
-            BashcrabError::Auth(
-                "OPENROUTER_API_KEY not set. Export it or put api_key in the model config.".into(),
-            )
-        })
+        match self.config.api_style {
+            ApiStyle::ChatCompletions => format!("{base}/chat/completions"),
+            ApiStyle::Responses => format!("{base}/responses"),
+        }
     }
 
-    fn chat_url(&self) -> String {
-        let base = self.config.base_url.trim_end_matches('/');
-        format!("{base}/chat/completions")
+    /// Effective OpenAI-compatible base after `model_kwargs.api_base` (D278).
+    pub fn effective_base_url(&self) -> String {
+        self.config
+            .model_kwargs
+            .get("api_base")
+            .and_then(|v| v.as_str())
+            .unwrap_or(self.config.base_url.as_str())
+            .trim_end_matches('/')
+            .to_string()
     }
 
-    /// Strip `extra` before sending to the API (mini does the same).
-    fn prepare_messages(messages: &[Message]) -> Vec<Value> {
-        messages
-            .iter()
-            .filter(|m| m.role != "exit")
-            .map(|m| {
-                let mut obj = json!({
-                    "role": m.role,
-                    "content": m.content_str(),
+    /// `custom_llm_provider` from model_kwargs when present (D278).
+    pub fn custom_llm_provider(&self) -> Option<&str> {
+        self.config
+            .model_kwargs
+            .get("custom_llm_provider")
+            .and_then(|v| v.as_str())
+    }
+
+    fn apply_auth_headers(
+        &self,
+        mut req: reqwest::RequestBuilder,
+        key: &str,
+    ) -> reqwest::RequestBuilder {
+        match self.config.provider {
+            ProviderKind::Portkey => {
+                req = req.header("x-portkey-api-key", key);
+                if let Ok(vk) = std::env::var("PORTKEY_VIRTUAL_KEY") {
+                    if !vk.is_empty() {
+                        req = req.header("x-portkey-virtual-key", vk);
+                    }
+                } else if let Some(p) = &self.config.portkey_provider {
+                    req = req.header("x-portkey-provider", p);
+                }
+                req.header("Authorization", format!("Bearer {key}"))
+            }
+            ProviderKind::Requesty => req
+                .header("Authorization", format!("Bearer {key}"))
+                .header(
+                    "HTTP-Referer",
+                    "https://github.com/SWE-agent/mini-swe-agent",
+                )
+                .header("X-Title", "mini-swe-agent"),
+            ProviderKind::OpenRouter => req
+                .header("Authorization", format!("Bearer {key}"))
+                .header(
+                    "HTTP-Referer",
+                    "https://github.com/SWE-agent/mini-swe-agent",
+                )
+                .header("X-Title", "mini-swe-agent"),
+            ProviderKind::Generic => req.header("Authorization", format!("Bearer {key}")),
+        }
+    }
+
+    /// Strip `extra`, expand multimodal on prepare path, reorder thinking, cache control.
+    fn prepare_chat_messages(&self, messages: &[Message]) -> Result<Vec<Value>> {
+        let mut prepared = Vec::new();
+        for m in messages.iter().filter(|m| m.role != "exit") {
+            let mut obj = m.to_api_value();
+            if !self.config.multimodal_regex.is_empty() {
+                obj = expand_multimodal_content(obj, &self.config.multimodal_regex)
+                    .map_err(BashcrabError::Model)?;
+            }
+            prepared.push(obj);
+        }
+        let prepared = reorder_anthropic_thinking_blocks(prepared);
+        // G13: auto cache control for Claude-family when unset.
+        let mode = auto_cache_control_for_model(
+            &self.config.model_name,
+            self.config.set_cache_control.as_deref(),
+        );
+        set_cache_control(prepared, mode.as_deref()).map_err(BashcrabError::Model)
+    }
+
+    async fn request_once(&self, input: &[Value]) -> Result<Value> {
+        let key = self.config.api_key.as_deref().unwrap_or_default();
+        let mut body = match self.config.api_style {
+            ApiStyle::ChatCompletions => {
+                let mut body = json!({
+                    "model": self.config.model_name,
+                    "messages": input,
                 });
-                if let Value::Object(map) = &mut obj {
-                    for (k, v) in &m.rest {
-                        map.insert(k.clone(), v.clone());
+                if self.config.provider == ProviderKind::OpenRouter {
+                    if let Value::Object(map) = &mut body {
+                        map.insert("usage".into(), json!({ "include": true }));
                     }
                 }
-                obj
-            })
-            .collect()
-    }
-
-    async fn request_once(&self, messages: &[Value]) -> Result<Value> {
-        let key = self.api_key()?;
-        let mut body = json!({
-            "model": self.config.model_name,
-            "messages": messages,
-            "usage": { "include": true },
-        });
+                if let Value::Object(map) = &mut body {
+                    if self.config.action_mode == ActionMode::ToolCalling {
+                        map.insert("tools".into(), json!([bash_tool()]));
+                    }
+                }
+                body
+            }
+            ApiStyle::Responses => {
+                json!({
+                    "model": self.config.model_name,
+                    "input": input,
+                    "tools": [bash_tool_response_api()],
+                })
+            }
+        };
         if let Value::Object(map) = &mut body {
             for (k, v) in &self.config.model_kwargs {
-                // drop_params is a litellm concept; skip it for raw HTTP
-                if k == "drop_params" {
+                // D278: routing knobs, not body fields.
+                if k == "drop_params" || k == "api_base" || k == "custom_llm_provider" {
                     continue;
                 }
                 map.insert(k.clone(), v.clone());
             }
         }
 
-        let resp = self
+        let req = self
             .client
-            .post(self.chat_url())
-            .header("Authorization", format!("Bearer {key}"))
-            .header("Content-Type", "application/json")
-            .header("HTTP-Referer", "https://github.com/aliirz/bashcrab")
-            .header("X-Title", "bashcrab")
-            .json(&body)
-            .send()
-            .await?;
+            .post(self.endpoint_url())
+            .header("Content-Type", "application/json");
+        let req = self.apply_auth_headers(req, key);
+        let resp = req.json(&body).send().await?;
 
         let status = resp.status();
         let text = resp.text().await?;
+        let code = status.as_u16();
 
-        if status.as_u16() == 401 {
-            return Err(BashcrabError::Auth(format!(
-                "Authentication failed ({status}): {text}"
-            )));
+        // Mini `OpenRouterModel`: only 401 aborts; every other HTTP failure
+        // (including 400/403/404/422) raises OpenRouterAPIError and is retried.
+        if code == 401 {
+            let hint = match self.config.provider {
+                ProviderKind::Portkey => {
+                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`."
+                }
+                ProviderKind::Requesty => {
+                    return Err(BashcrabError::api("RequestyAuthenticationError", "Authentication failed. You can permanently set your API key with `bashcrab-extra config set REQUESTY_API_KEY YOUR_KEY`."));
+                }
+                ProviderKind::OpenRouter => {
+                    "Authentication failed. You can permanently set your API key with `bashcrab-extra config set OPENROUTER_API_KEY YOUR_KEY`."
+                }
+                ProviderKind::Generic => {
+                    "Authentication failed. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."
+                }
+            };
+            return Err(BashcrabError::api("OpenRouterAuthenticationError", hint));
         }
-        if status.as_u16() == 429 || status.is_server_error() {
-            return Err(BashcrabError::Model(format!(
-                "retryable HTTP {status}: {text}"
-            )));
+        if code == 429 {
+            return Err(BashcrabError::api(
+                if self.config.provider == ProviderKind::Requesty {
+                    "RequestyRateLimitError"
+                } else {
+                    "OpenRouterRateLimitError"
+                },
+                "Rate limit exceeded",
+            ));
         }
         if !status.is_success() {
-            return Err(BashcrabError::Model(format!("HTTP {status}: {text}")));
+            // Exact mini `OpenRouterAPIError` text.
+            return Err(BashcrabError::api(
+                if self.config.provider == ProviderKind::Requesty {
+                    "RequestyAPIError"
+                } else {
+                    "OpenRouterAPIError"
+                },
+                format!("HTTP {code}: {text}"),
+            ));
         }
 
-        serde_json::from_str(&text)
-            .map_err(|e| BashcrabError::Model(format!("invalid JSON response: {e}; body={text}")))
+        serde_json::from_str(&text).map_err(|e| {
+            BashcrabError::api(
+                "APIError",
+                format!("invalid JSON response: {e}; body={text}"),
+            )
+        })
     }
 
     async fn request_with_retries(&self, messages: &[Value]) -> Result<Value> {
-        let mut attempt = 0u32;
-        loop {
-            // Allow Ctrl-C to abort between retries.
-            tokio::select! {
-                biased;
-                _ = tokio::signal::ctrl_c() => {
-                    return Err(BashcrabError::Other("interrupted".into()));
-                }
-                result = self.request_once(messages) => {
-                    match result {
-                        Ok(v) => return Ok(v),
-                        Err(BashcrabError::Auth(e)) => return Err(BashcrabError::Auth(e)),
-                        Err(e) if attempt + 1 >= self.config.max_retries => return Err(e),
-                        Err(e) => {
-                            attempt += 1;
-                            let backoff_ms = self
-                                .config
-                                .initial_backoff_ms
-                                .saturating_mul(1u64 << (attempt - 1).min(5))
-                                .min(60_000);
-                            warn!(attempt, backoff_ms, error = %e, "model request failed; retrying");
-                            tokio::select! {
-                                _ = tokio::signal::ctrl_c() => {
-                                    return Err(BashcrabError::Other("interrupted".into()));
-                                }
-                                _ = tokio::time::sleep(Duration::from_millis(backoff_ms)) => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let max_attempts = retry_stop_after_attempt(self.config.max_retries);
+        retry_model_request(max_attempts, self.config.initial_backoff_ms, || {
+            self.request_once(messages)
+        })
+        .await
     }
 
     fn extract_cost(&self, response: &Value) -> Result<f64> {
-        let cost = response
-            .pointer("/usage/cost")
+        let usage = response.get("usage");
+        let mut cost = usage
+            .and_then(|u| u.get("cost"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
-        if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
-            // Also accept prompt+completion tokens without dollar cost for non-OpenRouter.
-            let has_tokens = response
-                .pointer("/usage/total_tokens")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0)
-                > 0;
-            if has_tokens {
-                // OpenAI-compatible servers often omit cost; treat as zero when tokens present.
-                return Ok(0.0);
+        if self.config.provider == ProviderKind::Requesty {
+            return if cost == 0.0 {
+                Err(BashcrabError::api("RequestyAPIError", format!("No cost information available from Requesty API for model {}. Cost tracking is required but not provided by the API response.", self.config.model_name)))
+            } else {
+                Ok(cost)
+            };
+        }
+        if cost <= 0.0 && self.config.provider != ProviderKind::OpenRouter {
+            let prompt = response
+                .pointer("/usage/prompt_tokens")
+                .or_else(|| response.pointer("/usage/input_tokens"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let completion = response
+                .pointer("/usage/completion_tokens")
+                .or_else(|| response.pointer("/usage/output_tokens"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let prices = match (
+                self.config.input_cost_per_token,
+                self.config.output_cost_per_token,
+            ) {
+                (Some(i), Some(o)) => Some((i, o)),
+                _ => {
+                    let cost_model = if self.config.litellm_model_name_override.is_empty() {
+                        self.config.model_name.as_str()
+                    } else {
+                        self.config.litellm_model_name_override.as_str()
+                    };
+                    lookup_registry_prices(cost_model)
+                }
+            };
+            if let Some((in_p, out_p)) = prices {
+                cost = prompt * in_p + completion * out_p;
             }
-            return Err(BashcrabError::Model(format!(
-                "No valid cost information from API for model {}: usage={:?}. \
-                 Set cost_tracking: ignore_errors in config for free/local models.",
-                self.config.model_name,
-                response.get("usage")
-            )));
+        }
+        if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
+            // Exact mini `OpenRouterModel._calculate_cost` wording (D287);
+            // mini raises `RuntimeError`, which becomes the exit status.
+            let msg = match self.config.provider {
+                ProviderKind::OpenRouter => format!(
+                    "No valid cost information available from OpenRouter API for model {}: Usage {}, cost {}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://klieret.short.gy/mini-local-models for more details. Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    self.config.model_name,
+                    usage.map(python_repr).unwrap_or_else(|| "{}".into()),
+                    py_float(cost)
+                ),
+                _ => format!(
+                    "Error calculating cost for model {}: Cost must be > 0.0, got {}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://klieret.short.gy/mini-local-models.  Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    self.config.model_name,
+                    py_float(cost)
+                ),
+            };
+            return Err(BashcrabError::api("RuntimeError", msg));
         }
         Ok(cost.max(0.0))
     }
-}
 
-#[async_trait]
-impl Model for OpenRouterModel {
-    async fn query(&self, messages: &[Message]) -> std::result::Result<Message, AgentFlowError> {
-        let prepared = Self::prepare_messages(messages);
+    fn to_fatal(err: BashcrabError) -> AgentFlowError {
+        let (status, msg) = match &err {
+            BashcrabError::Auth(s) => ("AuthenticationError", s.clone()),
+            BashcrabError::Api { class, message } => (class.as_str(), message.clone()),
+            BashcrabError::Other(s) if s == "interrupted" => ("KeyboardInterrupt", String::new()),
+            // Mini wraps `requests.RequestException` in `OpenRouterAPIError`.
+            BashcrabError::Http(e) => ("OpenRouterAPIError", format!("Request failed: {e}")),
+            other => ("Exception", other.to_string()),
+        };
+        AgentFlowError::fatal(status, msg.clone(), msg)
+    }
+
+    async fn query_chat(
+        &self,
+        messages: &[Message],
+    ) -> std::result::Result<Message, AgentFlowError> {
+        let prepared = self
+            .prepare_chat_messages(messages)
+            .map_err(Self::to_fatal)?;
         let response = self
             .request_with_retries(&prepared)
             .await
-            .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "ModelError"))?;
-
-        let cost = self.extract_cost(&response).unwrap_or_else(|e| {
-            warn!(error = %e, "cost extraction failed; using 0");
-            0.0
-        });
-        {
-            let mut c = self.cost.lock().await;
-            *c += cost;
-        }
-        self.n_calls.fetch_add(1, Ordering::Relaxed);
-
+            .map_err(Self::to_fatal)?;
+        let cost = self.finalize_cost(&response)?;
         let choice = response
             .pointer("/choices/0")
             .cloned()
             .unwrap_or(Value::Null);
-        let content = choice
-            .pointer("/message/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let provider_message = choice.get("message").cloned().unwrap_or(Value::Null);
+        let content =
+            MessageContent::from_value(provider_message.get("content").unwrap_or(&Value::Null));
+        let content_text = content
+            .as_ref()
+            .map(|c| c.as_cow().into_owned())
+            .unwrap_or_default();
         let finish_reason = choice
             .get("finish_reason")
             .and_then(|v| v.as_str())
             .map(str::to_string);
 
-        let actions = match parse_actions(
-            &content,
-            &self.config.action_regex,
+        let actions = match self.config.action_mode {
+            ActionMode::ToolCalling => {
+                let tool_calls: Vec<ToolCallRef> = provider_message
+                    .get("tool_calls")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(ToolCallRef::from_value).collect())
+                    .unwrap_or_default();
+                parse_toolcall_actions(
+                    &tool_calls,
+                    &self.config.format_error_template,
+                    finish_reason.as_deref(),
+                    cost,
+                )
+            }
+            ActionMode::TextBased => parse_actions(
+                &content_text,
+                &self.config.action_regex,
+                &self.config.format_error_template,
+                finish_reason.as_deref(),
+                cost,
+            ),
+        };
+        let mut rest = HashMap::new();
+        if let Value::Object(map) = &provider_message {
+            for (k, v) in map {
+                if k == "role" || k == "content" {
+                    continue;
+                }
+                rest.insert(k.clone(), v.clone());
+            }
+        }
+
+        let actions = match actions {
+            Ok(a) => a,
+            Err(mut err) => {
+                // mini `LitellmModel.query`/`OpenRouterModel.query`: a format error
+                // contributes exactly one message (the rendered error); the assistant
+                // reply is NOT added to history. Cost and raw response ride on that
+                // message via `extra`, matching mini's `e.messages[0]["extra"]`.
+                if let AgentFlowError::Format { messages } = &mut err {
+                    if let Some(m) = messages.first_mut() {
+                        m.extra.response = Some(response.clone());
+                        m.extra.cost = Some(cost);
+                    }
+                }
+                return Err(err);
+            }
+        };
+
+        debug!(n_actions = actions.len(), cost, "model query ok");
+
+        Ok(Message {
+            role: "assistant".into(),
+            content,
+            extra: MessageExtra {
+                actions: Some(actions),
+                cost: Some(cost),
+                timestamp: Some(now_secs()),
+                response: Some(response),
+                ..MessageExtra::default()
+            },
+            rest,
+        })
+    }
+
+    async fn query_responses(
+        &self,
+        messages: &[Message],
+    ) -> std::result::Result<Message, AgentFlowError> {
+        let prepared = prepare_responses_input(messages);
+        let response = self
+            .request_with_retries(&prepared)
+            .await
+            .map_err(Self::to_fatal)?;
+        let cost = self.finalize_cost(&response)?;
+        let finish_reason = finish_reason_from_responses_api(&response);
+        let output = response
+            .get("output")
+            .and_then(|o| o.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let actions = match parse_toolcall_actions_response(
+            &output,
             &self.config.format_error_template,
             finish_reason.as_deref(),
             cost,
@@ -342,46 +729,87 @@ impl Model for OpenRouterModel {
                 return Err(err);
             }
         };
+        debug!(n_actions = actions.len(), cost, "responses query ok");
+        Ok(message_from_responses_body(response, actions, cost))
+    }
 
-        debug!(n_actions = actions.len(), cost, "model query ok");
+    fn finalize_cost(&self, response: &Value) -> std::result::Result<f64, AgentFlowError> {
+        self.extract_cost(response).map_err(Self::to_fatal)
+    }
+}
 
-        Ok(Message {
-            role: "assistant".into(),
-            content: Some(content),
-            extra: MessageExtra {
-                actions: Some(actions),
-                cost: Some(cost),
-                timestamp: Some(now_secs()),
-                response: Some(response),
-                ..MessageExtra::default()
-            },
-            rest: HashMap::new(),
-        })
+#[async_trait]
+impl Model for OpenRouterModel {
+    async fn query(&self, messages: &[Message]) -> std::result::Result<Message, AgentFlowError> {
+        let message = match self.config.api_style {
+            ApiStyle::ChatCompletions => self.query_chat(messages).await?,
+            ApiStyle::Responses => self.query_responses(messages).await?,
+        };
+        let cost = message.extra.cost.unwrap_or(0.0);
+        {
+            let mut c = self.cost.lock().await;
+            *c += cost;
+        }
+        self.n_calls.fetch_add(1, Ordering::Relaxed);
+        if let Err(msg) = global_model_stats().add(cost) {
+            return Err(AgentFlowError::fatal("GlobalModelStats", msg.clone(), msg));
+        }
+        Ok(message)
     }
 
     fn format_observation_messages(
         &self,
+        actions: &[Action],
         outputs: &[CommandOutput],
         template_vars: &HashMap<String, Value>,
     ) -> Result<Vec<Message>> {
-        let mut env = JinjaEnv::new();
-        // mini uses output.output[:5000] slicing — enable via custom? minijinja supports slicing on strings
+        if self.config.api_style == ApiStyle::Responses {
+            return format_response_observation_messages(
+                actions,
+                outputs,
+                &self.config.observation_template,
+                template_vars,
+            )
+            .map_err(Into::into);
+        }
+
+        if self.config.action_mode == ActionMode::ToolCalling
+            || actions.iter().any(|a| a.tool_call_id.is_some())
+        {
+            let mut msgs = format_toolcall_observation_messages(
+                actions,
+                outputs,
+                &self.config.observation_template,
+                template_vars,
+            )?;
+            if !self.config.multimodal_regex.is_empty() {
+                for m in &mut msgs {
+                    let mut v = m.to_api_value();
+                    v = expand_multimodal_content(v, &self.config.multimodal_regex)
+                        .map_err(BashcrabError::Model)?;
+                    if let Some(c) = v.get("content") {
+                        m.content = MessageContent::from_value(c);
+                    }
+                }
+            }
+            return Ok(msgs);
+        }
+
+        let mut env = strict_env();
         env.add_template("observation", &self.config.observation_template)?;
         let tmpl = env.get_template("observation")?;
 
         let mut results = Vec::with_capacity(outputs.len());
         for output in outputs {
-            // Observation templates primarily use `output.*`; merge extra vars too.
             let mut obj = serde_json::Map::new();
             for (k, v) in template_vars {
                 obj.insert(k.clone(), v.clone());
             }
             obj.insert("output".into(), serde_json::to_value(output)?);
             let content = tmpl.render(Value::Object(obj))?;
-
-            results.push(Message {
+            let mut msg = Message {
                 role: "user".into(),
-                content: Some(content),
+                content: Some(MessageContent::Text(content)),
                 extra: MessageExtra {
                     raw_output: Some(output.output.clone()),
                     returncode: Some(output.returncode),
@@ -395,9 +823,25 @@ impl Model for OpenRouterModel {
                     ..MessageExtra::default()
                 },
                 rest: HashMap::new(),
-            });
+            };
+            if !self.config.multimodal_regex.is_empty() {
+                let mut v = msg.to_api_value();
+                v = expand_multimodal_content(v, &self.config.multimodal_regex)
+                    .map_err(BashcrabError::Model)?;
+                if let Some(c) = v.get("content") {
+                    msg.content = MessageContent::from_value(c);
+                }
+            }
+            results.push(msg);
         }
         Ok(results)
+    }
+
+    fn format_message(&self, role: &str, content: &str) -> Message {
+        if self.config.api_style == ApiStyle::Responses {
+            return format_response_message(role, content);
+        }
+        format_chat_message(role, content, &self.config.multimodal_regex)
     }
 
     fn get_template_vars(&self) -> HashMap<String, Value> {
@@ -414,14 +858,38 @@ impl Model for OpenRouterModel {
     }
 
     fn serialize_info(&self) -> Value {
+        let model_type = match (
+            self.config.provider,
+            self.config.api_style,
+            self.config.action_mode,
+        ) {
+            (ProviderKind::Portkey, ApiStyle::Responses, _) => {
+                "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel"
+            }
+            (ProviderKind::Portkey, _, _) => "minisweagent.models.portkey_model.PortkeyModel",
+            (ProviderKind::Requesty, _, _) => "minisweagent.models.requesty_model.RequestyModel",
+            (ProviderKind::Generic, ApiStyle::Responses, _) => {
+                "minisweagent.models.litellm_response_model.LitellmResponseModel"
+            }
+            (ProviderKind::Generic, _, ActionMode::TextBased) => {
+                "minisweagent.models.litellm_model.LitellmTextbasedModel"
+            }
+            (ProviderKind::Generic, _, _) => "minisweagent.models.litellm_model.LitellmModel",
+            (_, ApiStyle::Responses, _) => {
+                "minisweagent.models.openrouter_response_model.OpenRouterResponseModel"
+            }
+            (_, _, ActionMode::TextBased) => {
+                "minisweagent.models.openrouter_model.OpenRouterTextbasedModel"
+            }
+            _ => "minisweagent.models.openrouter_model.OpenRouterModel",
+        };
         json!({
             "model": self.config,
-            "model_type": "bashcrab::model::OpenRouterModel",
+            "model_type": model_type,
         })
     }
 
     fn cost(&self) -> f64 {
-        // Best-effort non-async read; may be slightly stale.
         self.cost.try_lock().map(|c| *c).unwrap_or(0.0)
     }
 }
@@ -434,6 +902,16 @@ fn now_secs() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// Default base URL for a provider kind.
+pub fn default_base_url_for(provider: ProviderKind) -> &'static str {
+    match provider {
+        ProviderKind::OpenRouter => DEFAULT_BASE_URL,
+        ProviderKind::Portkey => PORTKEY_BASE_URL,
+        ProviderKind::Requesty => REQUESTY_BASE_URL,
+        ProviderKind::Generic => DEFAULT_BASE_URL,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +920,6 @@ mod tests {
     fn default_config_loads() {
         let c = OpenRouterConfig::default();
         assert!(c.action_regex.contains("mswea_bash_command"));
+        assert_eq!(c.api_style, ApiStyle::ChatCompletions);
     }
 }

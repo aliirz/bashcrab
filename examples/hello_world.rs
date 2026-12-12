@@ -1,0 +1,116 @@
+//! G38 / D443 / D444 — simplest library usage (mini `run/hello_world.py`).
+//!
+//! ```bash
+//! export OPENAI_API_KEY=...   # or ANTHROPIC_API_KEY / OPENROUTER_API_KEY
+//! cargo run --example hello_world -- -t "echo hello from bashcrab"
+//! ```
+//!
+//! Matches mini: `-t/--task` (prompt when omitted on TTY), `-m/--model` with
+//! prompt `"What model do you want to use?: "`, `LitellmModel`, agent section from
+//! `default.yaml`, DEBUG logging.
+
+use anyhow::{Context, Result};
+use bashcrab::agent::{AgentConfig, DefaultAgent, PlainUi};
+use bashcrab::config::AppConfig;
+use bashcrab::env::{LocalEnvironment, LocalEnvironmentConfig};
+use bashcrab::model::{LitellmConfig, LitellmModel};
+use bashcrab::{Environment, Model};
+use clap::Parser;
+use std::io::Write;
+use std::sync::Arc;
+
+#[derive(Parser, Debug)]
+#[command(about = "Minimal bashcrab hello-world (library bindings)")]
+struct Args {
+    /// Task / problem statement (mini: prompt=True when omitted)
+    #[arg(short = 't', long = "task")]
+    task: Option<String>,
+
+    /// Model name (defaults to MSWEA_MODEL_NAME; prompts when missing on TTY)
+    #[arg(short = 'm', long = "model")]
+    model: Option<String>,
+
+    /// Trajectory output path
+    #[arg(short = 'o', long = "output", hide = true)]
+    output: Option<std::path::PathBuf>,
+}
+
+fn prompt_line(msg: &str) -> Result<String> {
+    eprint!("{msg}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    Ok(line.trim().to_string())
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(error) = run_example().await {
+        std::process::exit(bashcrab::utils::report_cli_error(&error));
+    }
+}
+
+async fn run_example() -> Result<()> {
+    // D444: mini sets logging.DEBUG
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("debug")),
+        )
+        .init();
+
+    let args = Args::parse();
+
+    let task = match args.task {
+        Some(t) => t,
+        None => prompt_line("Task: ")?,
+    };
+
+    let model_name = match args.model {
+        Some(m) => m,
+        None => {
+            let default = std::env::var("MSWEA_MODEL_NAME").unwrap_or_default();
+            let prompt = if default.is_empty() {
+                "What model do you want to use?: ".to_string()
+            } else {
+                format!("What model do you want to use? [{default}]: ")
+            };
+            let answer = prompt_line(&prompt)?;
+            if answer.is_empty() {
+                default
+            } else {
+                answer
+            }
+        }
+    };
+
+    // D444: LitellmModel + agent section from default.yaml
+    let builtin = AppConfig::builtin_default();
+    let model = LitellmModel::new(LitellmConfig {
+        model_name,
+        api_key: std::env::var("OPENROUTER_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .or_else(|_| std::env::var("ANTHROPIC_API_KEY"))
+            .ok(),
+        ..Default::default()
+    })
+    .context("build LitellmModel")?;
+
+    let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
+    let mut cfg = AgentConfig::from(&builtin.agent);
+    cfg.output_path = args.output;
+    cfg.mode = bashcrab::agent::InteractiveMode::Yolo;
+    cfg.confirm_exit = false;
+
+    let mut agent = DefaultAgent::new(
+        Arc::new(model) as Arc<dyn Model>,
+        Arc::new(env) as Arc<dyn Environment>,
+        cfg,
+        Box::new(PlainUi::yolo()),
+    );
+
+    agent.run(&task).await.context("agent run")?;
+    Ok(())
+}
