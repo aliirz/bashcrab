@@ -6,10 +6,12 @@ use bashcrab::config::AppConfig;
 use bashcrab::env::{
     DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
 };
+use bashcrab::global_config::{configure_if_first_time, load_global_dotenv};
 use bashcrab::model::{OpenRouterConfig, OpenRouterModel};
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{Parser, Subcommand};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -32,9 +34,22 @@ struct Cli {
     #[arg(short = 'm', long = "model", global = true)]
     model: Option<String>,
 
-    /// YAML config file(s), merged left-to-right. Default: builtin default.yaml
+    /// Model class hint (e.g. openrouter, openai-compat) — stored for future registry
+    #[arg(long = "model-class", global = true)]
+    model_class: Option<String>,
+
+    /// Agent class hint (e.g. interactive, default)
+    #[arg(long = "agent-class", global = true)]
+    agent_class: Option<String>,
+
+    /// Environment class (local | docker | …)
+    #[arg(long = "environment-class", global = true)]
+    environment_class: Option<String>,
+
+    /// YAML config path(s) and/or `key=value` overlays, merged left-to-right.
+    /// Default: builtin default.yaml when omitted.
     #[arg(short = 'c', long = "config", global = true)]
-    config: Vec<PathBuf>,
+    config: Vec<String>,
 
     /// Output trajectory path (.traj.json)
     #[arg(short = 'o', long = "output", global = true)]
@@ -56,7 +71,7 @@ struct Cli {
     #[arg(long = "base-url", global = true)]
     base_url: Option<String>,
 
-    /// Environment: local | docker
+    /// Environment: local | docker (shorthand for --environment-class)
     #[arg(long = "env", global = true, default_value = "local")]
     env_kind: String,
 
@@ -91,16 +106,31 @@ async fn main() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let _ = load_global_dotenv();
     let cli = Cli::parse();
+
+    // First-run global config setup (interactive TTYs only).
+    if cli.command.is_none() && std::io::stdin().is_terminal() {
+        let _ = configure_if_first_time();
+    }
 
     let mut config = if cli.config.is_empty() {
         AppConfig::builtin_default()
     } else {
-        AppConfig::load_layered(&cli.config)?
+        AppConfig::load_from_specs(&cli.config)?
     };
 
     if let Some(m) = &cli.model {
         config.model.model_name = Some(m.clone());
+    }
+    if let Some(c) = &cli.model_class {
+        config.model.model_class = Some(c.clone());
+    }
+    if let Some(c) = &cli.agent_class {
+        config.agent.agent_class = Some(c.clone());
+    }
+    if let Some(c) = &cli.environment_class {
+        config.environment.environment_class = Some(c.clone());
     }
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
@@ -134,14 +164,7 @@ async fn main() -> Result<()> {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
             } else {
-                eprint!("What do you want to do?\n> ");
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                let t = line.trim().to_string();
-                if t.is_empty() {
-                    bail!("no task provided");
-                }
-                t
+                read_multiline_task()?
             }
         }
     };
@@ -171,7 +194,8 @@ async fn main() -> Result<()> {
         InteractiveMode::parse(&config.agent.mode)
     };
 
-    let agent_cfg = AgentConfig::from(&config.agent);
+    let mut agent_cfg = AgentConfig::from(&config.agent);
+    agent_cfg.mode = mode;
     let output_path = agent_cfg.output_path.clone();
 
     if use_tui && !noninteractive {
@@ -214,6 +238,45 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// Multiline task prompt (mini parity). Blank line finishes; single-line Enter also works.
+fn read_multiline_task() -> Result<String> {
+    eprintln!("What do you want to do?");
+    eprintln!("(Enter a blank line to finish multiline input)");
+    eprint!("> ");
+    let _ = io::stderr().flush();
+
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        // EOF
+        if line.is_empty() && lines.is_empty() {
+            bail!("no task provided");
+        }
+        if line.is_empty() {
+            break;
+        }
+        let trimmed_end = line.trim_end_matches(['\r', '\n']);
+        if trimmed_end.is_empty() {
+            break;
+        }
+        lines.push(trimmed_end.to_string());
+        // If stdin is not a TTY, read until EOF rather than requiring a blank line.
+        if !io::stdin().is_terminal() {
+            continue;
+        }
+        // After the first line on a TTY, keep reading until blank line.
+        eprint!("> ");
+        let _ = io::stderr().flush();
+    }
+    let task = lines.join("\n").trim().to_string();
+    if task.is_empty() {
+        bail!("no task provided");
+    }
+    eprintln!("Got that, thanks!");
+    Ok(task)
+}
+
 async fn run_with_tui(
     model: Arc<dyn Model>,
     env: Arc<dyn Environment>,
@@ -235,13 +298,10 @@ async fn run_with_tui(
 
     let ledger = create_ledger_ui(model_name, cwd, step_limit, cost_limit, mode, confirm_exit);
 
-    // Safety: we need the LedgerUi after run for summary. Use a wrapper channel approach —
-    // for v0.1, run with ledger boxed and print summary from agent result + traj path.
     let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
     let result = agent.run(task).await?;
 
-    // Summary outside TUI (terminal restored after confirm loops).
     eprintln!(
         "\nbashcrab summary: status={} steps={} cost=${:.4}",
         result.get("exit_status").map(|s| s.as_str()).unwrap_or(""),
@@ -249,7 +309,10 @@ async fn run_with_tui(
         agent.cost
     );
     if let Some(path) = output_path {
-        eprintln!("trajectory: {}  (open with mini inspector)", path.display());
+        eprintln!(
+            "trajectory: {}  (open with bashcrab-extra inspect)",
+            path.display()
+        );
     }
     Ok(result)
 }
@@ -260,6 +323,8 @@ fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
         if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
             or.model_name = m;
         } else if let Ok(m) = std::env::var("MSWEA_MODEL") {
+            or.model_name = m;
+        } else if let Ok(m) = std::env::var("MSWEA_MODEL_NAME") {
             or.model_name = m;
         }
     }

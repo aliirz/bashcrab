@@ -4,16 +4,19 @@ mod hooks;
 mod interactive;
 mod risk;
 
-pub use hooks::{AgentEvent, ConfirmDecision, LimitDecision, PlainUi, UiHandle, UiSink};
+pub use hooks::{
+    AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
+};
 pub use interactive::{InteractiveAgent, InteractiveMode};
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
 
 use crate::config::AgentSection;
 use crate::env::Environment;
 use crate::error::{AgentFlowError, Result};
-use crate::model::{Message, Model};
+use crate::model::{Action, Message, MessageExtra, Model};
 use crate::trajectory::Trajectory;
 use minijinja::Environment as JinjaEnv;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -32,6 +35,11 @@ pub struct AgentConfig {
     pub wall_time_limit_seconds: u64,
     pub max_consecutive_format_errors: u32,
     pub output_path: Option<PathBuf>,
+    /// Interaction mode (confirm / step / yolo / human).
+    pub mode: InteractiveMode,
+    /// Regex patterns; matching commands skip confirmation in confirm mode.
+    pub whitelist_actions: Vec<String>,
+    pub confirm_exit: bool,
 }
 
 impl From<&AgentSection> for AgentConfig {
@@ -44,6 +52,9 @@ impl From<&AgentSection> for AgentConfig {
             wall_time_limit_seconds: s.wall_time_limit_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
             output_path: s.output_path.clone(),
+            mode: InteractiveMode::parse(&s.mode),
+            whitelist_actions: s.whitelist_actions.clone(),
+            confirm_exit: s.confirm_exit,
         }
     }
 }
@@ -219,6 +230,41 @@ impl DefaultAgent {
     }
 
     async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
+        // Human mode: user types bash; model is skipped until mode switches.
+        if self.config.mode == InteractiveMode::Human || self.ui.mode() == InteractiveMode::Human {
+            match self.ui.prompt_human_command().await {
+                HumanCommandResult::Command(command) => {
+                    self.n_calls += 1;
+                    self.ui.on_event(AgentEvent::QueryStarted {
+                        step: self.n_calls,
+                        cost: self.cost,
+                    });
+                    let content = format!("User command: \n```bash\n{command}\n```");
+                    let message = Message {
+                        role: "user".into(),
+                        content: Some(content),
+                        extra: MessageExtra {
+                            actions: Some(vec![Action { command }]),
+                            ..MessageExtra::default()
+                        },
+                        rest: HashMap::new(),
+                    };
+                    self.add_messages(vec![message.clone()]);
+                    return Ok(message);
+                }
+                HumanCommandResult::SwitchMode(mode) => {
+                    self.config.mode = mode;
+                    self.ui.set_mode(mode);
+                    // Fall through to model query after leaving human mode.
+                }
+                HumanCommandResult::Quit => {
+                    return Err(AgentFlowError::submitted(Message::exit(
+                        "UserQuit", "", "UserQuit",
+                    )));
+                }
+            }
+        }
+
         // Limits
         loop {
             let steps_hit =
@@ -269,6 +315,21 @@ impl DefaultAgent {
         Ok(message)
     }
 
+    fn should_ask_confirmation(&self, command: &str) -> bool {
+        let mode = self.ui.mode();
+        match mode {
+            // Human already typed the command.
+            InteractiveMode::Human => false,
+            // Step always asks; Yolo still goes through UI (Ledger gates destructive).
+            InteractiveMode::Step | InteractiveMode::Yolo => true,
+            InteractiveMode::Confirm => !self.config.whitelist_actions.iter().any(|pat| {
+                Regex::new(pat)
+                    .map(|re| re.is_match(command))
+                    .unwrap_or(false)
+            }),
+        }
+    }
+
     async fn execute_actions(
         &mut self,
         message: Message,
@@ -285,7 +346,11 @@ impl DefaultAgent {
             let mut command = action.command.clone();
             let risk = assess_risk(&command);
 
-            let decision = self.ui.confirm_command(&thought, &command, &risk).await;
+            let decision = if self.should_ask_confirmation(&command) {
+                self.ui.confirm_command(&thought, &command, &risk).await
+            } else {
+                ConfirmDecision::Run
+            };
 
             match decision {
                 ConfirmDecision::Run => {}
@@ -436,5 +501,31 @@ mod tests {
         let t = extract_thought(&long);
         assert!(t.chars().count() <= 100);
         assert!(t.ends_with("..."));
+    }
+
+    #[test]
+    fn whitelist_skips_confirm_for_matching_commands() {
+        // Build a minimal agent-shaped check via a stub config.
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Confirm,
+            whitelist_actions: vec![r"^ls\b".into(), r"^pwd$".into()],
+            confirm_exit: true,
+        };
+        // Replicate should_ask_confirmation logic for Confirm + whitelist.
+        let ask = |cmd: &str| {
+            !cfg.whitelist_actions
+                .iter()
+                .any(|pat| Regex::new(pat).map(|re| re.is_match(cmd)).unwrap_or(false))
+        };
+        assert!(!ask("ls -la"));
+        assert!(!ask("pwd"));
+        assert!(ask("rm -rf /"));
     }
 }

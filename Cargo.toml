@@ -15,12 +15,17 @@ exclude = ["tmp/", "docs/superpowers/"]
 name = "bashcrab"
 path = "src/main.rs"
 
+[[bin]]
+name = "bashcrab-extra"
+path = "src/bin/bashcrab_extra.rs"
+
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = "0.28"
 dirs = "5"
+dotenvy = "0.15"
 minijinja = { version = "2", features = ["json", "loader"] }
 nix = { version = "0.29", features = ["process", "signal"] }
 ratatui = "0.29"

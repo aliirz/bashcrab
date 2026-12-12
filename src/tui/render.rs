@@ -219,6 +219,17 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 )),
             ],
         ),
+        Phase::HumanCommand => (
+            " human mode ",
+            BLUE,
+            vec![
+                Line::from(format!("$ {}", state.input_buf)),
+                Line::from(Span::styled(
+                    "[Enter] run   /y yolo   /c confirm   q quit",
+                    Style::default().fg(MUTED),
+                )),
+            ],
+        ),
         _ => (
             " command card ",
             MUTED,
@@ -248,6 +259,7 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             (format!("{label}> "), state.input_buf.clone())
         }
         Phase::EditCommand => ("edit> ".into(), state.input_buf.clone()),
+        Phase::HumanCommand => ("human> ".into(), state.input_buf.clone()),
         _ => {
             let chip = if state.queued_instructions.is_empty() {
                 String::new()
@@ -302,6 +314,7 @@ fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         crate::agent::InteractiveMode::Confirm => (" CONFIRM ", AMBER),
         crate::agent::InteractiveMode::Step => (" STEP ", BLUE),
         crate::agent::InteractiveMode::Yolo => (" YOLO ", RED),
+        crate::agent::InteractiveMode::Human => (" HUMAN ", GREEN),
     };
 
     let cwd = state.cwd.display().to_string();

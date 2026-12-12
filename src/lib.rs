@@ -8,6 +8,8 @@ pub mod batch;
 pub mod config;
 pub mod env;
 pub mod error;
+pub mod global_config;
+pub mod inspector;
 pub mod model;
 pub mod trajectory;
 pub mod tui;
@@ -16,6 +18,8 @@ pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
 pub use config::AppConfig;
 pub use env::{DockerEnvironment, Environment, LocalEnvironment};
 pub use error::{AgentFlowError, BashcrabError};
+pub use global_config::{global_config_dir, global_config_file, load_global_dotenv};
+pub use inspector::{discover_trajectory_files, load_trajectory_messages, messages_to_steps};
 pub use model::{Message, Model, OpenRouterModel};
 pub use trajectory::Trajectory;
 

@@ -22,10 +22,16 @@ pub enum Phase {
     Confirm,
     Limits,
     Finish,
-    Summary { traj_path: Option<PathBuf> },
+    Summary {
+        traj_path: Option<PathBuf>,
+    },
     Help,
-    InputNote { kind: NoteKind },
+    InputNote {
+        kind: NoteKind,
+    },
     EditCommand,
+    /// User types a bash command (human mode).
+    HumanCommand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +88,8 @@ pub struct LedgerState {
     pub help_visible: bool,
     decision: Option<ConfirmDecision>,
     pub limits_snapshot: Option<(u64, u32, f64, f64)>,
+    /// Completed human-mode command waiting to be taken by the UI loop.
+    human_line: Option<String>,
 }
 
 pub struct LedgerUi {
@@ -125,6 +133,7 @@ impl LedgerUi {
                 help_visible: false,
                 decision: None,
                 limits_snapshot: None,
+                human_line: None,
             },
         }
     }
@@ -244,11 +253,23 @@ impl LedgerState {
         self.input_buf.clear();
     }
 
+    pub fn begin_human_prompt(&mut self) {
+        self.phase = Phase::HumanCommand;
+        self.decision = None;
+        self.human_line = None;
+        self.input_buf.clear();
+        self.status_flash = Some("HUMAN mode — type bash, Enter to run (/y /c to leave)".into());
+    }
+
     pub fn clear_prompt(&mut self) {
         self.pending = None;
         self.phase = Phase::Idle;
         self.input_buf.clear();
         self.limits_snapshot = None;
+    }
+
+    pub fn take_human_line(&mut self) -> Option<String> {
+        self.human_line.take()
     }
 
     pub fn take_decision(&mut self) -> Option<ConfirmDecision> {
@@ -304,6 +325,9 @@ impl LedgerState {
                     _ => {}
                 }
                 return None;
+            }
+            Phase::HumanCommand => {
+                return self.handle_human_input(key);
             }
             Phase::Summary { .. } => return None,
             _ => {}
@@ -564,6 +588,58 @@ impl LedgerState {
                     self.input_buf = edited;
                 }
                 None
+            }
+            KeyCode::Backspace => {
+                self.input_buf.pop();
+                None
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.input_buf.push(c);
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Human-mode input. Sets `human_line` / mode and returns `Some(Quit)` only to quit.
+    fn handle_human_input(&mut self, key: KeyEvent) -> Option<ConfirmDecision> {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') if self.input_buf.is_empty() => {
+                Some(ConfirmDecision::Quit)
+            }
+            KeyCode::Enter => {
+                let text = self.input_buf.trim().to_string();
+                self.input_buf.clear();
+                match text.as_str() {
+                    "" => None,
+                    "/y" => {
+                        self.mode = InteractiveMode::Yolo;
+                        self.human_line = Some("__switch_yolo__".into());
+                        self.phase = Phase::Idle;
+                        // Use Run as "done" sentinel for the human event loop.
+                        Some(ConfirmDecision::Run)
+                    }
+                    "/c" => {
+                        self.mode = InteractiveMode::Confirm;
+                        self.human_line = Some("__switch_confirm__".into());
+                        self.phase = Phase::Idle;
+                        Some(ConfirmDecision::Run)
+                    }
+                    "/u" => {
+                        self.status_flash = Some("already in human mode".into());
+                        None
+                    }
+                    "/h" | "?" => {
+                        self.status_flash =
+                            Some("/y yolo · /c confirm · type bash + Enter · q quit".into());
+                        None
+                    }
+                    other => {
+                        self.human_line = Some(other.to_string());
+                        self.phase = Phase::Idle;
+                        Some(ConfirmDecision::Run)
+                    }
+                }
             }
             KeyCode::Backspace => {
                 self.input_buf.pop();

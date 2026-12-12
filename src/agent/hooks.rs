@@ -24,6 +24,14 @@ pub enum LimitDecision {
     Stop,
 }
 
+/// Result of prompting the user for a bash command in human mode.
+#[derive(Debug, Clone)]
+pub enum HumanCommandResult {
+    Command(String),
+    SwitchMode(InteractiveMode),
+    Quit,
+}
+
 /// Events the agent emits for UIs to render.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
@@ -87,6 +95,11 @@ pub trait UiSink: Send {
 
     fn mode(&self) -> InteractiveMode {
         InteractiveMode::Yolo
+    }
+
+    /// Prompt for a user-typed bash command (human mode).
+    async fn prompt_human_command(&mut self) -> HumanCommandResult {
+        HumanCommandResult::SwitchMode(InteractiveMode::Confirm)
     }
 }
 
@@ -294,5 +307,46 @@ impl UiSink for PlainUi {
 
     fn mode(&self) -> InteractiveMode {
         self.mode
+    }
+
+    async fn prompt_human_command(&mut self) -> HumanCommandResult {
+        if !self.stdout_is_tty {
+            return HumanCommandResult::Quit;
+        }
+        loop {
+            print!("human> ");
+            let _ = io::stdout().flush();
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line).is_err() {
+                return HumanCommandResult::Quit;
+            }
+            let line = line.trim();
+            match line {
+                "" => continue,
+                "/q" | "q" => return HumanCommandResult::Quit,
+                "/y" => {
+                    println!("Switched to yolo mode.");
+                    self.set_mode(InteractiveMode::Yolo);
+                    return HumanCommandResult::SwitchMode(InteractiveMode::Yolo);
+                }
+                "/c" => {
+                    println!("Switched to confirm mode.");
+                    self.set_mode(InteractiveMode::Confirm);
+                    return HumanCommandResult::SwitchMode(InteractiveMode::Confirm);
+                }
+                "/u" => {
+                    println!("Already in human mode.");
+                    continue;
+                }
+                "/h" => {
+                    println!(
+                        "Current mode: human\n\
+                         /y yolo · /c confirm · /u human · /q quit · type a bash command otherwise"
+                    );
+                    continue;
+                }
+                other => return HumanCommandResult::Command(other.to_string()),
+            }
+        }
     }
 }

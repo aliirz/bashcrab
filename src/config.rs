@@ -43,6 +43,9 @@ pub struct AgentSection {
     pub whitelist_actions: Vec<String>,
     #[serde(default = "default_true")]
     pub confirm_exit: bool,
+    /// Agent class hint (mini `--agent-class`); currently informational / future registry.
+    #[serde(default)]
+    pub agent_class: Option<String>,
 }
 
 fn default_cost_limit() -> f64 {
@@ -71,6 +74,7 @@ impl Default for AgentSection {
             mode: default_mode(),
             whitelist_actions: Vec::new(),
             confirm_exit: true,
+            agent_class: None,
         }
     }
 }
@@ -181,8 +185,15 @@ impl AppConfig {
             self.agent.whitelist_actions = other.agent.whitelist_actions;
         }
 
+        if let Some(c) = other.agent.agent_class {
+            self.agent.agent_class = Some(c);
+        }
+
         if let Some(m) = other.model.model_name {
             self.model.model_name = Some(m);
+        }
+        if let Some(c) = other.model.model_class {
+            self.model.model_class = Some(c);
         }
         if let Some(u) = other.model.base_url {
             self.model.base_url = Some(u);
@@ -268,31 +279,24 @@ impl AppConfig {
 
     /// Resolve config path: explicit, else bundled default.
     pub fn load_layered(paths: &[PathBuf]) -> Result<Self> {
-        if paths.is_empty() {
+        let specs: Vec<String> = paths
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        Self::load_from_specs(&specs)
+    }
+
+    /// Load and merge config specs: YAML paths **or** `key=value` overlays (mini parity).
+    ///
+    /// Examples: `default.yaml`, `model.model_name=openai/gpt-4o`, `agent.mode=yolo`.
+    pub fn load_from_specs(specs: &[String]) -> Result<Self> {
+        if specs.is_empty() {
             return Ok(Self::builtin_default());
         }
         let mut base = Self::default();
         let mut first = true;
-        for path in paths {
-            let cfg = if path.as_os_str() == "default.yaml"
-                || path.as_os_str() == "default"
-                || path.to_string_lossy() == "builtin"
-            {
-                Self::builtin_default()
-            } else if path.exists() {
-                Self::from_yaml_file(path)?
-            } else {
-                // Try relative to config/ next to the binary / cwd
-                let alt = PathBuf::from("config").join(path);
-                if alt.exists() {
-                    Self::from_yaml_file(&alt)?
-                } else {
-                    return Err(BashcrabError::Config(format!(
-                        "config not found: {}",
-                        path.display()
-                    )));
-                }
-            };
+        for spec in specs {
+            let cfg = Self::from_spec(spec)?;
             if first {
                 base = cfg;
                 first = false;
@@ -301,6 +305,53 @@ impl AppConfig {
             }
         }
         Ok(base)
+    }
+
+    /// Interpret one `-c` argument as a path or dotted `key=value` overlay.
+    pub fn from_spec(spec: &str) -> Result<Self> {
+        if let Some((key, value)) = spec.split_once('=') {
+            // Paths rarely contain `=`; treat as overlay when left side looks like a dotted key.
+            if !key.contains('/') && !key.contains('\\') && !key.ends_with(".yaml") {
+                return Self::from_key_value_overlay(key, value);
+            }
+        }
+        let path = PathBuf::from(spec);
+        if path.as_os_str() == "default.yaml" || path.as_os_str() == "default" || spec == "builtin"
+        {
+            return Ok(Self::builtin_default());
+        }
+        if path.exists() {
+            return Self::from_yaml_file(&path);
+        }
+        let alt = PathBuf::from("config").join(&path);
+        if alt.exists() {
+            return Self::from_yaml_file(&alt);
+        }
+        Err(BashcrabError::Config(format!("config not found: {spec}")))
+    }
+
+    /// Build a partial config from `agent.mode=yolo`-style CLI overlays.
+    pub fn from_key_value_overlay(key: &str, value: &str) -> Result<Self> {
+        let parsed_value: Value = match serde_json::from_str(value) {
+            Ok(v) => v,
+            Err(_) => Value::String(value.to_string()),
+        };
+        let keys: Vec<&str> = key.split('.').collect();
+        if keys.is_empty() || keys.iter().any(|k| k.is_empty()) {
+            return Err(BashcrabError::Config(format!(
+                "invalid config spec `{key}={value}`: empty key segment"
+            )));
+        }
+        let mut nested = parsed_value;
+        for k in keys.iter().rev() {
+            let mut map = serde_json::Map::new();
+            map.insert((*k).to_string(), nested);
+            nested = Value::Object(map);
+        }
+        // Round-trip via JSON → YAML-compatible deserialize into AppConfig.
+        // Unknown keys land in flatten maps where defined; others are ignored by serde default.
+        let yaml = serde_yaml::to_string(&nested)?;
+        Self::from_yaml_str(&yaml)
     }
 }
 
@@ -438,5 +489,41 @@ mod tests {
         };
         base.merge_with(overlay);
         assert_eq!(base.model.model_name.as_deref(), Some("openai/gpt-4o"));
+    }
+
+    #[test]
+    fn key_value_overlay_sets_nested_fields() {
+        let mut cfg = AppConfig::builtin_default();
+        let overlay = AppConfig::from_key_value_overlay("agent.mode", "yolo").unwrap();
+        cfg.merge_with(overlay);
+        assert_eq!(cfg.agent.mode, "yolo");
+
+        let overlay =
+            AppConfig::from_key_value_overlay("model.model_name", "openai/gpt-4o").unwrap();
+        cfg.merge_with(overlay);
+        assert_eq!(cfg.model.model_name.as_deref(), Some("openai/gpt-4o"));
+
+        let overlay =
+            AppConfig::from_key_value_overlay("model.model_kwargs.temperature", "0").unwrap();
+        cfg.merge_with(overlay);
+        assert_eq!(
+            cfg.model
+                .model_kwargs
+                .get("temperature")
+                .and_then(|v| v.as_i64()),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn load_from_specs_merges_path_and_overlay() {
+        let cfg = AppConfig::load_from_specs(&[
+            "builtin".into(),
+            "agent.cost_limit=1.5".into(),
+            "environment.environment_class=docker".into(),
+        ])
+        .unwrap();
+        assert_eq!(cfg.agent.cost_limit, 1.5);
+        assert_eq!(cfg.environment.environment_class.as_deref(), Some("docker"));
     }
 }

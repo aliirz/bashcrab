@@ -11,7 +11,8 @@ pub use app::{LedgerUi, ViewMode};
 pub use render::draw_ledger;
 
 use crate::agent::{
-    AgentEvent, ConfirmDecision, InteractiveMode, LimitDecision, RiskAssessment, UiSink,
+    AgentEvent, ConfirmDecision, HumanCommandResult, InteractiveMode, LimitDecision,
+    RiskAssessment, UiSink,
 };
 use async_trait::async_trait;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
@@ -138,6 +139,23 @@ impl UiSink for LedgerUi {
 
     fn mode(&self) -> InteractiveMode {
         self.state.mode
+    }
+
+    async fn prompt_human_command(&mut self) -> HumanCommandResult {
+        self.state.begin_human_prompt();
+        match self.event_loop_until_decision().await {
+            ConfirmDecision::Quit => HumanCommandResult::Quit,
+            _ => match self.state.take_human_line() {
+                Some(line) if line == "__switch_yolo__" => {
+                    HumanCommandResult::SwitchMode(InteractiveMode::Yolo)
+                }
+                Some(line) if line == "__switch_confirm__" => {
+                    HumanCommandResult::SwitchMode(InteractiveMode::Confirm)
+                }
+                Some(cmd) => HumanCommandResult::Command(cmd),
+                None => HumanCommandResult::Quit,
+            },
+        }
     }
 }
 
