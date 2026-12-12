@@ -207,8 +207,8 @@ async fn main() -> Result<()> {
                     .unwrap_or_else(|| "(none)".into())
             );
         }
-            result
-        } else {
+        result
+    } else {
         // G04: `bashcrab run` is unattended (yolo) but must warn unless -y was explicit.
         if is_run_cmd && !cli.yolo {
             eprintln!(
