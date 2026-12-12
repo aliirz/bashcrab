@@ -1,0 +1,119 @@
+//! Trajectory serialization compatible with mini-swe-agent-1.1.
+
+use crate::model::Message;
+use crate::{TRAJECTORY_FORMAT, VERSION};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// Full trajectory document saved as `.traj.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Trajectory {
+    pub info: TrajectoryInfo,
+    pub messages: Vec<Message>,
+    pub trajectory_format: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrajectoryInfo {
+    pub model_stats: ModelStats,
+    pub config: Value,
+    #[serde(default)]
+    pub mini_version: String,
+    #[serde(default)]
+    pub shellfish_version: String,
+    #[serde(default)]
+    pub exit_status: String,
+    #[serde(default)]
+    pub submission: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ModelStats {
+    pub instance_cost: f64,
+    pub api_calls: u64,
+}
+
+impl Trajectory {
+    pub fn new(
+        messages: Vec<Message>,
+        cost: f64,
+        api_calls: u64,
+        agent_config: Value,
+        model_info: Value,
+        env_info: Value,
+    ) -> Self {
+        let last_extra = messages.last().map(|m| &m.extra);
+        let exit_status = last_extra
+            .and_then(|e| e.exit_status.clone())
+            .unwrap_or_default();
+        let submission = last_extra
+            .and_then(|e| e.submission.clone())
+            .unwrap_or_default();
+
+        let mut config = json!({
+            "agent": agent_config,
+            "agent_type": "shellfish::agent::DefaultAgent",
+        });
+        if let (Value::Object(cfg), Value::Object(m)) = (&mut config, model_info) {
+            for (k, v) in m {
+                cfg.insert(k, v);
+            }
+        }
+        if let (Value::Object(cfg), Value::Object(e)) = (&mut config, env_info) {
+            for (k, v) in e {
+                cfg.insert(k, v);
+            }
+        }
+
+        Self {
+            info: TrajectoryInfo {
+                model_stats: ModelStats {
+                    instance_cost: cost,
+                    api_calls,
+                },
+                config,
+                mini_version: format!("shellfish/{VERSION}"),
+                shellfish_version: VERSION.to_string(),
+                exit_status,
+                submission,
+            },
+            messages,
+            trajectory_format: TRAJECTORY_FORMAT.to_string(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> crate::error::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Message;
+
+    #[test]
+    fn roundtrip_format_tag() {
+        let t = Trajectory::new(
+            vec![
+                Message::system("hi"),
+                Message::exit("done", "done", "Submitted"),
+            ],
+            0.05,
+            2,
+            json!({"step_limit": 0}),
+            json!({"model": {}, "model_type": "x"}),
+            json!({"environment": {}, "environment_type": "y"}),
+        );
+        assert_eq!(t.trajectory_format, "mini-swe-agent-1.1");
+        assert_eq!(t.info.exit_status, "Submitted");
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["trajectory_format"], "mini-swe-agent-1.1");
+    }
+}

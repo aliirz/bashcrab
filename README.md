@@ -1,2 +1,147 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/shellfish-banner.svg" type="image/svg+xml" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/shellfish-banner.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/shellfish-banner-light.svg" type="image/svg+xml" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/shellfish-banner-light.png" />
+    <img src="assets/shellfish-banner.png" alt="shellfish" width="100%" />
+  </picture>
+</p>
+
 # shellfish
-A minimal, bash-only coding agent harness in Rust, inspired by mini-swe-agent. OpenRouter-native.
+
+A minimal, bash-only coding agent harness in Rust — inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). OpenRouter-native, production-minded, and built for daily work.
+
+The model’s only tool is **bash**. There is no tool-calling API: the model replies with reasoning plus exactly one fenced bash block, the harness parses it, runs it, and feeds the output back. History is linear. Every step is an independent subprocess.
+
+## Install
+
+```bash
+cargo install --path .
+# or, once published:
+# cargo install shellfish
+```
+
+Requires a recent Rust toolchain (1.75+).
+
+## Quickstart (OpenRouter)
+
+```bash
+export OPENROUTER_API_KEY=sk-or-...
+shellfish -m anthropic/claude-sonnet-4 -t "Add a README section about install"
+```
+
+Non-interactive / CI:
+
+```bash
+shellfish run -t "Fix the failing test" -m anthropic/claude-sonnet-4 -y -o out.traj.json
+```
+
+Any OpenAI-compatible endpoint works:
+
+```bash
+shellfish --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
+```
+
+## Modes
+
+| Flag / key | Behavior |
+|---|---|
+| (default) | **Ledger TUI** — confirm each command |
+| `-y` / `--yolo` | Run without confirmation |
+| `--no-tui` | Plain line output (also used by `run`) |
+| TUI `m` | Cycle CONFIRM → STEP → YOLO |
+| TUI `Shift-Y` | Run this command and switch to YOLO |
+
+## Config
+
+YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). Builtin default is textbased fences (` ```mswea_bash_command `), matching mini’s `mini_textbased.yaml` / `default.yaml`.
+
+```bash
+shellfish -c config/default.yaml -c my-overrides.yaml -m openai/gpt-4o
+```
+
+Useful keys:
+
+```yaml
+agent:
+  step_limit: 0          # 0 = unlimited
+  cost_limit: 3.0
+  mode: confirm          # confirm | step | yolo
+  system_template: |
+    ...
+  instance_template: |
+    Please solve this issue: {{task}}
+model:
+  model_name: anthropic/claude-sonnet-4
+  base_url: https://openrouter.ai/api/v1
+  cost_tracking: ignore_errors   # or default
+  action_regex: "```mswea_bash_command\\s*\\n(.*?)\\n```"
+environment:
+  timeout: 30
+  env: { PAGER: cat }
+  # environment_class: docker
+  # image: ubuntu:22.04
+```
+
+Trajectories are written as JSON with `trajectory_format: "mini-swe-agent-1.1"` so mini’s inspector still works (`-o path.traj.json`).
+
+## Architecture
+
+```mermaid
+flowchart TD
+  A[Task + Jinja prompts] --> B[Linear message history]
+  B --> C[Model.query OpenRouter]
+  C --> D{Exactly one bash fence?}
+  D -->|no| E[Format-error user message]
+  E --> B
+  D -->|yes| F[UI confirm / yolo]
+  F --> G[Environment.execute]
+  G --> H{Output starts with COMPLETE_TASK...?}
+  H -->|yes| I[Exit Submitted]
+  H -->|no| J[Observation template]
+  J --> B
+  C --> K{Step / cost / time limits}
+  K -->|exceeded| L[Pause: raise or stop]
+```
+
+**Crates layout**
+
+| Module | Role |
+|---|---|
+| `agent` | Compact loop (`DefaultAgent`), UI hooks, risk classifier |
+| `model` | `Model` trait + OpenRouter / OpenAI-compatible client + fence parser |
+| `env` | `Environment` trait: `local` (subprocess + process-group kill) and `docker` |
+| `tui` | Ledger view (ratatui) — UI-agnostic core talks via `UiSink` |
+| `config` | YAML + minijinja templates |
+| `trajectory` | mini-compatible `.traj.json` |
+| `batch` | Extension-point docs for SWE-bench-style runners |
+
+One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.execute` → observation message → append → repeat.
+
+## Ledger TUI
+
+Interactive mode opens a scrolling **Ledger**:
+
+- Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds after 3 lines (`o` toggles).
+- Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, `[Enter] run` / `[e] edit` / `[r] reject` / `[i] instruct`. Destructive commands get a red border and need typed `y`.
+- Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits pause the run (`r` raise / `q` stop) — never silent death.
+- `v` is reserved for a future Cockpit view; only Ledger ships today.
+
+## Comparison with mini-swe-agent
+
+| | mini-swe-agent | shellfish |
+|---|---|---|
+| Language | Python | Rust |
+| Default action style (v2 `mini`) | Native tool calls | Text fences (v1 / textbased philosophy) |
+| Model routing | litellm / OpenRouter / Portkey | OpenRouter-first OpenAI-compatible HTTP |
+| Interactive UI | Rich REPL | ratatui Ledger TUI |
+| Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
+| Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
+| Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |
+
+We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. We intentionally default to the textbased fence path (no tool-calling API) as described in mini’s original design notes and `mini_textbased.yaml`, even though mini v2’s default `mini` CLI prefers tool calls.
+
+## License
+
+MIT. Built with respect for [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (Princeton / Stanford SWE-agent team). Logo assets in `assets/`.

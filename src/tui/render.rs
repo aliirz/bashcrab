@@ -1,0 +1,487 @@
+//! Ledger view rendering.
+
+use crate::tui::app::{LedgerState, Phase};
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::Frame;
+
+const ORANGE: Color = Color::Rgb(255, 107, 43);
+const AMBER: Color = Color::Rgb(245, 158, 11);
+const BLUE: Color = Color::Rgb(59, 130, 246);
+const RED: Color = Color::Rgb(239, 68, 68);
+const GREEN: Color = Color::Rgb(34, 197, 94);
+const MUTED: Color = Color::Rgb(140, 140, 150);
+const BG: Color = Color::Rgb(18, 18, 20);
+
+pub fn draw_ledger(frame: &mut Frame<'_>, state: &LedgerState) {
+    let area = frame.area();
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(5),    // transcript
+            Constraint::Length(8), // confirm card (pinned)
+            Constraint::Length(3), // input / note
+            Constraint::Length(1), // status bar
+        ])
+        .split(area);
+
+    draw_transcript(frame, chunks[0], state);
+    draw_confirm_card(frame, chunks[1], state);
+    draw_input_line(frame, chunks[2], state);
+    draw_status_bar(frame, chunks[3], state);
+
+    if state.help_visible {
+        draw_help_overlay(frame, area);
+    }
+
+    if matches!(state.phase, Phase::Summary { .. }) {
+        draw_summary_overlay(frame, area, state);
+    }
+}
+
+fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
+    let mut lines: Vec<Line<'_>> = Vec::new();
+
+    if state.steps_log.is_empty() {
+        lines.push(Line::from(Span::styled(
+            " waiting for the model…",
+            Style::default().fg(MUTED),
+        )));
+    }
+
+    for (i, step) in state.steps_log.iter().enumerate() {
+        let selected = i == state.selected;
+        let thought = if step.thought.is_empty() {
+            "…".to_string()
+        } else {
+            step.thought.clone()
+        };
+
+        let badge = match (step.timed_out, step.returncode) {
+            (true, _) => Span::styled(" ⏱ timeout", Style::default().fg(AMBER)),
+            (_, Some(0)) => Span::styled(" ✓", Style::default().fg(GREEN)),
+            (_, Some(code)) => Span::styled(format!(" ✗ {code}"), Style::default().fg(RED)),
+            (_, None) => Span::styled(" …", Style::default().fg(MUTED)),
+        };
+
+        let dur = if step.duration_ms > 0 {
+            Span::styled(
+                format!(" {}ms", step.duration_ms),
+                Style::default().fg(MUTED),
+            )
+        } else {
+            Span::raw("")
+        };
+
+        let marker = if selected { "› " } else { "  " };
+        let style = if selected {
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+
+        lines.push(Line::from(vec![
+            Span::styled(marker.to_string(), Style::default().fg(ORANGE)),
+            Span::styled(thought, style),
+        ]));
+
+        let mut cmd_spans = vec![
+            Span::raw("  "),
+            Span::styled("$ ", Style::default().fg(ORANGE)),
+            Span::styled(
+                truncate(&step.command, (area.width as usize).saturating_sub(20)),
+                style,
+            ),
+            badge,
+            dur,
+        ];
+        if step.edited {
+            cmd_spans.push(Span::styled(
+                " edited by you",
+                Style::default().fg(AMBER).add_modifier(Modifier::ITALIC),
+            ));
+        }
+        lines.push(Line::from(cmd_spans));
+
+        if !step.output.is_empty() {
+            let out_lines: Vec<&str> = step.output.lines().collect();
+            let limit = if step.output_expanded {
+                out_lines.len()
+            } else {
+                out_lines.len().min(3)
+            };
+            for line in out_lines.iter().take(limit) {
+                lines.push(Line::from(Span::styled(
+                    format!("    {line}"),
+                    Style::default().fg(MUTED),
+                )));
+            }
+            if !step.output_expanded && out_lines.len() > 3 {
+                lines.push(Line::from(Span::styled(
+                    format!("    … {} more lines  (o to expand)", out_lines.len() - 3),
+                    Style::default().fg(MUTED),
+                )));
+            }
+        }
+        lines.push(Line::from(""));
+    }
+
+    let block = Block::default()
+        .borders(Borders::NONE)
+        .title(Span::styled(" shellfish ", Style::default().fg(ORANGE)));
+    let para = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: false });
+    frame.render_widget(para, area);
+}
+
+fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
+    let (title, border_color, body) = match &state.phase {
+        Phase::Confirm => {
+            if let Some(p) = &state.pending {
+                let border = if p.risk.requires_typed_confirm {
+                    RED
+                } else {
+                    ORANGE
+                };
+                let risk_line = if p.risk.kinds.is_empty() {
+                    "risk: looks safe".to_string()
+                } else {
+                    format!("risk: {}", p.risk.summary)
+                };
+                let actions = if p.awaiting_typed_y {
+                    "[y] confirm destructive   [e] edit   [r] reject   [i] instruct   Shift-Y yolo"
+                } else {
+                    "[Enter] run   [e] edit   [r] reject   [i] instruct   Shift-Y yolo"
+                };
+                let body = vec![
+                    Line::from(Span::styled(
+                        p.thought.clone(),
+                        Style::default().fg(Color::White),
+                    )),
+                    Line::from(vec![
+                        Span::styled("$ ", Style::default().fg(ORANGE)),
+                        Span::raw(p.command.clone()),
+                    ]),
+                    Line::from(Span::styled(risk_line, Style::default().fg(AMBER))),
+                    Line::from(Span::styled(actions, Style::default().fg(MUTED))),
+                ];
+                (" pending command ", border, body)
+            } else {
+                (
+                    " pending ",
+                    MUTED,
+                    vec![Line::from(Span::styled("—", Style::default().fg(MUTED)))],
+                )
+            }
+        }
+        Phase::Limits => {
+            let (steps, step_limit, cost, cost_limit) =
+                state.limits_snapshot.unwrap_or((0, 0, 0.0, 0.0));
+            (
+                " limits exceeded ",
+                RED,
+                vec![
+                    Line::from(format!(
+                        "steps {steps}/{step_limit}   cost ${cost:.2}/${cost_limit:.2}"
+                    )),
+                    Line::from(Span::styled(
+                        "[r] raise limits   [q] stop",
+                        Style::default().fg(MUTED),
+                    )),
+                ],
+            )
+        }
+        Phase::Finish => (
+            " agent wants to finish ",
+            GREEN,
+            vec![
+                Line::from(truncate(&state.last_submission, 200)),
+                Line::from(Span::styled(
+                    "[Enter] quit   [i] new instruction",
+                    Style::default().fg(MUTED),
+                )),
+            ],
+        ),
+        Phase::EditCommand => (
+            " edit command ",
+            BLUE,
+            vec![
+                Line::from(format!("$ {}", state.input_buf)),
+                Line::from(Span::styled(
+                    "[Enter] save & run   [Esc] cancel   Ctrl-E $EDITOR",
+                    Style::default().fg(MUTED),
+                )),
+            ],
+        ),
+        _ => (
+            " command card ",
+            MUTED,
+            vec![Line::from(Span::styled(
+                "waiting…",
+                Style::default().fg(MUTED),
+            ))],
+        ),
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_color))
+        .title(Span::styled(title, Style::default().fg(border_color)));
+    let para = Paragraph::new(body).block(block).wrap(Wrap { trim: false });
+    frame.render_widget(para, area);
+}
+
+fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
+    let (prefix, text) = match &state.phase {
+        Phase::InputNote { kind } => {
+            let label = match kind {
+                crate::tui::app::NoteKind::Reject => "reject note",
+                crate::tui::app::NoteKind::Instruct => "instruction",
+                crate::tui::app::NoteKind::LimitsRaise => "raise",
+            };
+            (format!("{label}> "), state.input_buf.clone())
+        }
+        Phase::EditCommand => ("edit> ".into(), state.input_buf.clone()),
+        _ => {
+            let chip = if state.queued_instructions.is_empty() {
+                String::new()
+            } else {
+                format!(" ✎ {} queued", state.queued_instructions.len())
+            };
+            let flash = state.status_flash.clone().unwrap_or_default();
+            (
+                "> ".into(),
+                format!("{flash}{chip}  (? help · m mode · o fold · Space pause)"),
+            )
+        }
+    };
+
+    let line = Line::from(vec![
+        Span::styled(prefix, Style::default().fg(ORANGE)),
+        Span::raw(text),
+    ]);
+    let para = Paragraph::new(line).block(Block::default().borders(Borders::TOP));
+    frame.render_widget(para, area);
+}
+
+fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
+    let step_ratio = if state.step_limit == 0 {
+        0.0
+    } else {
+        state.steps as f64 / state.step_limit as f64
+    };
+    let cost_ratio = if state.cost_limit <= 0.0 {
+        0.0
+    } else {
+        state.cost / state.cost_limit
+    };
+
+    let step_color = gauge_color(step_ratio);
+    let cost_color = gauge_color(cost_ratio);
+
+    let step_bar = mini_bar(step_ratio, 8);
+    let step_label = if state.step_limit == 0 {
+        format!("step {}", state.steps)
+    } else {
+        format!("step {}/{} {step_bar}", state.steps, state.step_limit)
+    };
+
+    let cost_label = if state.cost_limit <= 0.0 {
+        format!("${:.3}", state.cost)
+    } else {
+        format!("${:.3}/${:.2}", state.cost, state.cost_limit)
+    };
+
+    let (mode_label, mode_color) = match state.mode {
+        crate::agent::InteractiveMode::Confirm => (" CONFIRM ", AMBER),
+        crate::agent::InteractiveMode::Step => (" STEP ", BLUE),
+        crate::agent::InteractiveMode::Yolo => (" YOLO ", RED),
+    };
+
+    let cwd = state.cwd.display().to_string();
+    let branch = state
+        .git_branch
+        .as_ref()
+        .map(|b| format!(" ({b})"))
+        .unwrap_or_default();
+    let elapsed = format_elapsed(state.elapsed_secs);
+
+    let line = Line::from(vec![
+        Span::styled(
+            format!(" {} ", truncate(&state.model_name, 24)),
+            Style::default().fg(ORANGE),
+        ),
+        Span::raw("│ "),
+        Span::styled(step_label, Style::default().fg(step_color)),
+        Span::raw(" │ "),
+        Span::styled(cost_label, Style::default().fg(cost_color)),
+        Span::raw(" │"),
+        Span::styled(mode_label, Style::default().fg(Color::Black).bg(mode_color)),
+        Span::raw("│ "),
+        Span::styled(elapsed, Style::default().fg(MUTED)),
+        Span::raw(" │ "),
+        Span::styled(
+            format!("{}{}", truncate(&cwd, 30), branch),
+            Style::default().fg(MUTED),
+        ),
+    ]);
+
+    let para = Paragraph::new(line).style(Style::default().bg(BG));
+    frame.render_widget(para, area);
+}
+
+fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
+    let help = "\
+ keys
+ Enter run · e edit · Ctrl-E $EDITOR · r reject · i instruct
+ Shift-Y run + YOLO · m cycle mode · Space pause · o fold output
+ j/k or ↑↓ select step · y copy command · ? help · Ctrl-C×2 quit
+ v Cockpit (later) · j on summary exports trajectory path
+ Esc/q/? closes this help
+";
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" help ")
+        .border_style(Style::default().fg(ORANGE));
+    let para = Paragraph::new(help).block(block);
+    let rect = centered(area, 70, 12);
+    frame.render_widget(para, rect);
+}
+
+fn draw_summary_overlay(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
+    let files_hint = "check git status for files changed";
+    let body = format!(
+        "\n  finished: {}\n  steps: {}\n  cost: ${:.4}\n  {}\n\n  [Enter/q] quit   [j] trajectory path\n",
+        state.last_exit_status, state.steps, state.cost, files_hint
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" summary ")
+        .border_style(Style::default().fg(GREEN));
+    let para = Paragraph::new(body).block(block);
+    frame.render_widget(para, centered(area, 60, 10));
+}
+
+fn gauge_color(ratio: f64) -> Color {
+    if ratio >= 0.95 {
+        RED
+    } else if ratio >= 0.80 {
+        AMBER
+    } else {
+        Color::White
+    }
+}
+
+fn mini_bar(ratio: f64, width: usize) -> String {
+    let filled = ((ratio.clamp(0.0, 1.0)) * width as f64).round() as usize;
+    let empty = width.saturating_sub(filled);
+    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+}
+
+fn format_elapsed(secs: u64) -> String {
+    let m = secs / 60;
+    let s = secs % 60;
+    format!("{m:02}:{s:02}")
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let t: String = s.chars().take(max.saturating_sub(1)).collect();
+        format!("{t}…")
+    }
+}
+
+fn centered(area: Rect, percent_x: u16, height: u16) -> Rect {
+    let popup = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - 50) / 2),
+            Constraint::Length(height),
+            Constraint::Percentage((100 - 50) / 2),
+        ])
+        .split(area);
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(popup[1])[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::InteractiveMode;
+    use crate::tui::app::LedgerUi;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use std::path::PathBuf;
+
+    #[test]
+    fn ledger_renders_snapshot() {
+        let mut ui = LedgerUi::new(
+            "anthropic/claude-sonnet-4".into(),
+            PathBuf::from("/tmp/proj"),
+            50,
+            3.0,
+            InteractiveMode::Confirm,
+            true,
+        );
+        ui.state.steps = 3;
+        ui.state.cost = 0.12;
+        ui.state.elapsed_secs = 95;
+        ui.state.git_branch = Some("main".into());
+        ui.state.steps_log.push(crate::tui::app::TranscriptStep {
+            thought: "List the repo root".into(),
+            command: "ls -la".into(),
+            returncode: Some(0),
+            output: "README.md\nsrc\nCargo.toml\n".into(),
+            duration_ms: 42,
+            timed_out: false,
+            output_expanded: false,
+            edited: false,
+        });
+        ui.state.begin_confirm(
+            "Read the README".into(),
+            "cat README.md".into(),
+            crate::agent::assess_risk("cat README.md"),
+        );
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw_ledger(f, &ui.state)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let area = buffer.area();
+        let mut lines = Vec::new();
+        for y in 0..area.height {
+            let mut line = String::new();
+            for x in 0..area.width {
+                line.push_str(buffer[(x, y)].symbol());
+            }
+            lines.push(line.trim_end().to_string());
+        }
+        let content = lines.join("\n");
+        // Persist a text render for docs / PR walkthrough when requested.
+        if let Ok(path) = std::env::var("SHELLFISH_TUI_DUMP") {
+            let _ = std::fs::write(path, &content);
+        }
+        // Sanity: key UI strings present in the rendered buffer
+        assert!(content.contains("shellfish") || content.contains("pending"));
+        assert!(content.contains("cat README.md") || content.contains("README"));
+        assert!(
+            content.contains("CONFIRM")
+                || content.contains("confirm")
+                || content.contains("CONFIRM ")
+        );
+    }
+}
