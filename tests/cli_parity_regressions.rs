@@ -95,6 +95,7 @@ async fn n13_ledger_queue_and_edit_note_never_enter_model_history() {
     ui.edit = Some("echo EDITED-OUTPUT".into());
     let mut message = output("echo ORIGINAL-OUTPUT");
     message["content"] = json!(common::fence("echo ORIGINAL-OUTPUT"));
+    message["extra"]["response"] = json!({"choices": [{"message": {"role": "assistant", "content": common::fence("echo ORIGINAL-OUTPUT")}}]});
     let mut a = agent(vec![message, finish()], ui);
     a.run("task").await.unwrap();
     let history = serde_json::to_string(&a.messages).unwrap();

@@ -733,6 +733,9 @@ impl DefaultAgent {
                     update_command_value(block, original, command);
                 }
             }
+            if let Some(response) = &mut message.extra.response {
+                update_command_value(response, original, command);
+            }
             if let Some(output) = message.rest.get_mut("output") {
                 update_command_value(output, original, command);
             }
@@ -845,7 +848,7 @@ fn update_command_value(value: &mut Value, original: &Action, command: &str) {
                 if let Value::String(text) = value {
                     if key == "command" && text == &original.command {
                         *text = command.to_string();
-                    } else if key == "text" {
+                    } else if key == "text" || key == "content" {
                         *text = text.replace(&original.command, command);
                     } else if key == "arguments" {
                         if let Ok(mut args) = serde_json::from_str::<Value>(text) {
