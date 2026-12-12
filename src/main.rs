@@ -175,7 +175,19 @@ async fn main() -> Result<()> {
     let agent_cfg = AgentConfig::from(&config.agent);
     let output_path = agent_cfg.output_path.clone();
 
-    if use_tui && !noninteractive {
+    let is_run_cmd = matches!(cli.command, Some(Commands::Run { .. }));
+    // G04: confirm mode + non-TTY must fail before work (never silent YOLO via pipes).
+    if !is_run_cmd
+        && !cli.yolo
+        && matches!(mode, InteractiveMode::Confirm)
+        && !std::io::IsTerminal::is_terminal(&std::io::stdin())
+    {
+        bail!("refusing to run unconfirmed commands without a TTY; pass --yolo (-y)");
+    }
+
+    let run_result: anyhow::Result<std::collections::HashMap<String, String>> = if use_tui
+        && !noninteractive
+    {
         let result = run_with_tui(
             model,
             env,
@@ -184,23 +196,25 @@ async fn main() -> Result<()> {
             config.agent.confirm_exit,
             &task,
         )
-        .await?;
-        println!(
-            "finished: {} (trajectory: {})",
-            result.get("exit_status").map(|s| s.as_str()).unwrap_or("?"),
-            output_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(none)".into())
-        );
-    } else {
+        .await;
+        if let Ok(ref r) = result {
+            println!(
+                "finished: {} (trajectory: {})",
+                r.get("exit_status").map(|s| s.as_str()).unwrap_or("?"),
+                output_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "(none)".into())
+            );
+        }
+            result
+        } else {
         // G04: `bashcrab run` is unattended (yolo) but must warn unless -y was explicit.
-        let is_run_cmd = matches!(cli.command, Some(Commands::Run { .. }));
         if is_run_cmd && !cli.yolo {
             eprintln!(
-                "warning: `bashcrab run` executes commands without confirmation (unattended/yolo). \
-                 Pass -y/--yolo to acknowledge, or use the interactive CLI for confirm mode."
-            );
+                    "warning: `bashcrab run` executes commands without confirmation (unattended/yolo). \
+                     Pass -y/--yolo to acknowledge, or use the interactive CLI for confirm mode."
+                );
         }
         let ui: Box<dyn bashcrab::agent::UiSink> = if cli.yolo || is_run_cmd {
             Box::new(PlainUi::yolo())
@@ -210,17 +224,56 @@ async fn main() -> Result<()> {
             Box::new(p)
         };
         let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
-        let result = agent.run(&task).await?;
-        if let Some(path) = &output_path {
-            eprintln!("Saved trajectory to '{}'", path.display());
+        let result = agent.run(&task).await;
+        match &result {
+            Ok(r) => {
+                if let Some(path) = &output_path {
+                    eprintln!("Saved trajectory to '{}'", path.display());
+                }
+                println!(
+                    "exit_status={}",
+                    r.get("exit_status").map(|s| s.as_str()).unwrap_or("")
+                );
+            }
+            Err(e) => {
+                if let Some(path) = &output_path {
+                    eprintln!("Saved trajectory to '{}'", path.display());
+                }
+                eprintln!("error: {e}");
+            }
         }
-        println!(
-            "exit_status={}",
-            result.get("exit_status").map(|s| s.as_str()).unwrap_or("")
-        );
-    }
+        result.map_err(Into::into)
+    };
 
+    // Exit codes: 0 = Submitted only; any other exit_status → non-zero (see README).
+    let status = match run_result {
+        Ok(r) => r.get("exit_status").cloned().unwrap_or_default(),
+        Err(e) => {
+            let msg = e.to_string();
+            msg.strip_prefix("agent aborted: ")
+                .unwrap_or("Error")
+                .to_string()
+        }
+    };
+    if status != "Submitted" {
+        let code = exit_code_for(&status);
+        eprintln!("bashcrab exiting with code {code} ({status})");
+        std::process::exit(code);
+    }
     Ok(())
+}
+
+/// Process exit codes for non-Submitted runs (documented in README).
+fn exit_code_for(exit_status: &str) -> i32 {
+    match exit_status {
+        "Submitted" => 0,
+        "LimitsExceeded" => 2,
+        "RepeatedFormatError" => 3,
+        "AuthenticationError" => 4,
+        "TimeExceeded" => 5,
+        "" => 1,
+        _ => 1,
+    }
 }
 
 async fn run_with_tui(

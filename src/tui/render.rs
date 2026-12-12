@@ -429,7 +429,7 @@ mod tests {
 
     fn render_ledger_text() -> String {
         let mut ui = LedgerUi::new(
-            "anthropic/claude-sonnet-4".into(),
+            "anthropic/claude-sonnet-4.5".into(),
             PathBuf::from("/tmp/proj"),
             50,
             3.0,

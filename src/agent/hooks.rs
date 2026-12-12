@@ -122,6 +122,29 @@ fn atty_stdin() -> bool {
     std::io::IsTerminal::is_terminal(&io::stdin())
 }
 
+/// Keys that are likely leftover from a prior confirm prompt — ignore as new-task text.
+fn is_confirm_debounce_token(s: &str) -> bool {
+    matches!(s, "y" | "Y" | "Yolo" | "YOLO" | "r" | "q")
+}
+
+/// `r` / `r note` / `reject note` → reject note without the key prefix.
+fn strip_reject_prefix(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "r" || lower == "reject" {
+        return Some(String::new());
+    }
+    if let Some(rest) = lower
+        .strip_prefix("r ")
+        .or_else(|| lower.strip_prefix("reject "))
+    {
+        // Map back to original casing slice by length of matched prefix on lower.
+        let prefix_len = trimmed.len() - rest.len();
+        return Some(trimmed[prefix_len..].trim().to_string());
+    }
+    None
+}
+
 #[async_trait]
 impl UiSink for PlainUi {
     fn on_event(&mut self, event: AgentEvent) {
@@ -134,13 +157,30 @@ impl UiSink for PlainUi {
             }
             AgentEvent::MessageAdded { role, content } => {
                 if role == "assistant" {
-                    println!("assistant:\n{content}");
-                } else if role == "user" && content.starts_with('<') {
-                    // observation — print compact
-                    let preview: String = content.chars().take(500).collect();
-                    println!("observation:\n{preview}");
+                    if content.is_empty() {
+                        println!("assistant: (empty content)");
+                    } else {
+                        println!("assistant:\n{content}");
+                    }
+                } else if role == "user" {
+                    let is_format = content.contains("Format error")
+                        || content.contains("Tool call error")
+                        || content.contains("exactly 1 action")
+                        || content.contains("No tool calls found")
+                        || content.contains("output token limit");
+                    if is_format {
+                        println!("format-error:\n{content}");
+                    } else if content.starts_with('<') {
+                        let preview: String = content.chars().take(500).collect();
+                        println!("observation:\n{preview}");
+                    } else if !content.is_empty() {
+                        println!("user:\n{content}");
+                    }
                 } else if role == "exit" {
-                    println!("exit: {content}");
+                    // Avoid printing a blank `exit:` line when content is empty.
+                    if !content.is_empty() {
+                        println!("exit: {content}");
+                    }
                 }
             }
             AgentEvent::CommandExecuting { command, risk } => {
@@ -204,9 +244,12 @@ impl UiSink for PlainUi {
 
         print!("Execute `{command}`");
         if risk.requires_typed_confirm {
-            print!(" [destructive: {} — type y to confirm]", risk.summary);
+            print!(
+                " [destructive: {} — type y to confirm; Enter rejects]",
+                risk.summary
+            );
         } else {
-            print!("? [Enter/y/Yolo/edit/reject] ");
+            print!("? [Enter/y=run, Yolo, e <cmd>=edit, r [note]=reject, q=quit] ");
         }
         let _ = io::stdout().flush();
         let mut line = String::new();
@@ -220,7 +263,11 @@ impl UiSink for PlainUi {
             } else if line == "Yolo" || line == "YOLO" {
                 ConfirmDecision::RunAndYolo
             } else if line.is_empty() {
-                ConfirmDecision::Reject("destructive command not confirmed".into())
+                ConfirmDecision::Reject(
+                    "destructive command not confirmed (Enter rejects; type y to run)".into(),
+                )
+            } else if let Some(note) = strip_reject_prefix(line) {
+                ConfirmDecision::Reject(note)
             } else {
                 ConfirmDecision::Reject(line.into())
             };
@@ -229,7 +276,12 @@ impl UiSink for PlainUi {
             "" | "y" | "Y" => ConfirmDecision::Run,
             "Yolo" | "YOLO" | "shift-y" => ConfirmDecision::RunAndYolo,
             "q" => ConfirmDecision::Quit,
-            other if other.starts_with("e ") => ConfirmDecision::Edit(other[2..].to_string()),
+            other if other.starts_with("e ") => {
+                ConfirmDecision::Edit(other[2..].trim().to_string())
+            }
+            other if strip_reject_prefix(other).is_some() => {
+                ConfirmDecision::Reject(strip_reject_prefix(other).unwrap())
+            }
             other if !other.is_empty() => ConfirmDecision::Reject(other.into()),
             _ => ConfirmDecision::Run,
         }
@@ -277,14 +329,15 @@ impl UiSink for PlainUi {
             return ConfirmDecision::Run;
         }
         println!("Agent wants to finish.\n{submission}");
-        print!("New task (Enter to quit): ");
+        print!("New task (Enter to quit; leftover y/r/q ignored): ");
         let _ = io::stdout().flush();
         let mut line = String::new();
         if io::stdin().read_line(&mut line).is_err() {
             return ConfirmDecision::Quit;
         }
         let line = line.trim();
-        if line.is_empty() {
+        // Debounce: a lone confirm-key leftover must not restart the agent as task "y".
+        if line.is_empty() || is_confirm_debounce_token(line) {
             ConfirmDecision::Quit
         } else {
             ConfirmDecision::Instruct(line.into())

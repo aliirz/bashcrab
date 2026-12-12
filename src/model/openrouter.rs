@@ -121,7 +121,7 @@ If you really need to see something from the full command's output, you can redi
 impl Default for OpenRouterConfig {
     fn default() -> Self {
         Self {
-            model_name: "anthropic/claude-sonnet-4".into(),
+            model_name: "anthropic/claude-sonnet-4.5".into(),
             base_url: default_base_url(),
             api_key: None,
             model_kwargs: HashMap::new(),
@@ -230,14 +230,11 @@ impl OpenRouterModel {
         let text = resp.text().await?;
 
         let code = status.as_u16();
-        // G02: 401/403/404 and context-window errors abort immediately (no retry).
+        // G02 / G34: abort immediately on non-retryable client errors.
         if code == 401 || code == 403 {
             return Err(BashcrabError::Auth(format!(
                 "Authentication failed ({status}): {text}"
             )));
-        }
-        if code == 404 {
-            return Err(BashcrabError::Model(format!("NotFound ({status}): {text}")));
         }
         let lower = text.to_lowercase();
         if lower.contains("context length")
@@ -249,14 +246,23 @@ impl OpenRouterModel {
                 "ContextWindowExceeded ({status}): {text}"
             )));
         }
-        if code == 429 || status.is_server_error() {
+        // Retry only 408, 429, and 5xx (plus transport errors in is_retryable).
+        if code == 408 || code == 429 || status.is_server_error() {
             return Err(BashcrabError::Model(format!(
-                "retryable HTTP {status}: {text}"
+                "retryable HTTP {code}: {text}"
+            )));
+        }
+        if code == 404 {
+            return Err(BashcrabError::Model(format!("NotFound ({status}): {text}")));
+        }
+        if matches!(code, 400 | 422) || status.is_client_error() {
+            // Invalid model id, bad request, etc. — never retry.
+            return Err(BashcrabError::Model(format!(
+                "ClientError HTTP {code}: {text}"
             )));
         }
         if !status.is_success() {
-            // Other 4xx: abort (do not retry), matching mini's non-retryable client errors.
-            return Err(BashcrabError::Model(format!("HTTP {status}: {text}")));
+            return Err(BashcrabError::Model(format!("HTTP {code}: {text}")));
         }
 
         serde_json::from_str(&text)
@@ -268,17 +274,40 @@ impl OpenRouterModel {
             BashcrabError::Auth(_) => false,
             BashcrabError::Other(s) if s == "interrupted" => false,
             BashcrabError::Model(s) => {
-                let l = s.to_lowercase();
-                l.contains("retryable")
-                    || l.contains("429")
-                    || l.contains("500")
-                    || l.contains("502")
-                    || l.contains("503")
-                    || l.contains("504")
+                // Only explicit retryable marker (408/429/5xx). Never substring-match bare "400".
+                if let Some(code) = Self::http_code_from_error(s) {
+                    return matches!(code, 408 | 429 | 500..=599);
+                }
+                s.to_lowercase().contains("retryable")
             }
+            // Transport / network failures are retryable.
             BashcrabError::Http(_) => true,
             _ => false,
         }
+    }
+
+    fn http_code_from_error(s: &str) -> Option<u16> {
+        // Prefer "retryable HTTP NNN" / "ClientError HTTP NNN" / "HTTP NNN"
+        for prefix in [
+            "retryable HTTP ",
+            "ClientError HTTP ",
+            "NotFound (",
+            "HTTP ",
+        ] {
+            if let Some(rest) = s.strip_prefix(prefix) {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(code) = digits.parse() {
+                    return Some(code);
+                }
+            }
+        }
+        // Fallback: first 3-digit token after "HTTP"
+        if let Some(idx) = s.find("HTTP ") {
+            let rest = &s[idx + 5..];
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            return digits.parse().ok();
+        }
+        None
     }
 
     async fn request_with_retries(&self, messages: &[Value]) -> Result<Value> {
@@ -368,6 +397,7 @@ impl OpenRouterModel {
                 ("ContextWindowExceeded", s.clone())
             }
             BashcrabError::Model(s) if s.contains("NotFound") => ("NotFound", s.clone()),
+            BashcrabError::Model(s) if s.contains("ClientError") => ("ClientError", s.clone()),
             other => ("ModelError", other.to_string()),
         };
         AgentFlowError::fatal(status, msg.clone(), msg)
@@ -401,15 +431,45 @@ impl Model for OpenRouterModel {
             .pointer("/choices/0")
             .cloned()
             .unwrap_or(Value::Null);
-        let content = choice
-            .pointer("/message/content")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let provider_message = choice.get("message").cloned().unwrap_or(Value::Null);
+        // mini: `content = message.content or ""` — null becomes empty (G12 / grok reasoning-only).
+        let content = match provider_message.get("content") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Array(parts)) => parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join(""),
+            Some(other) => other.as_str().unwrap_or("").to_string(),
+        };
         let finish_reason = choice
             .get("finish_reason")
             .and_then(|v| v.as_str())
             .map(str::to_string);
+
+        // Preserve provider fields (reasoning_content, etc.) for round-trip (G12).
+        let mut rest = HashMap::new();
+        if let Value::Object(map) = &provider_message {
+            for (k, v) in map {
+                if k == "role" || k == "content" {
+                    continue;
+                }
+                rest.insert(k.clone(), v.clone());
+            }
+        }
+
+        let assistant_skeleton = Message {
+            role: "assistant".into(),
+            content: Some(content.clone()),
+            extra: MessageExtra {
+                cost: Some(cost),
+                timestamp: Some(now_secs()),
+                response: Some(response.clone()),
+                ..MessageExtra::default()
+            },
+            rest: rest.clone(),
+        };
 
         let actions = match parse_actions(
             &content,
@@ -419,14 +479,17 @@ impl Model for OpenRouterModel {
             cost,
         ) {
             Ok(a) => a,
-            Err(mut err) => {
-                if let AgentFlowError::Format { messages } = &mut err {
-                    if let Some(m) = messages.first_mut() {
+            Err(err) => {
+                // Keep the raw assistant message in history before the format-error user msg.
+                let mut msgs = vec![assistant_skeleton];
+                if let AgentFlowError::Format { messages } = err {
+                    for mut m in messages {
                         m.extra.response = Some(response.clone());
                         m.extra.cost = Some(cost);
+                        msgs.push(m);
                     }
                 }
-                return Err(err);
+                return Err(AgentFlowError::Format { messages: msgs });
             }
         };
 
@@ -442,7 +505,7 @@ impl Model for OpenRouterModel {
                 response: Some(response),
                 ..MessageExtra::default()
             },
-            rest: HashMap::new(),
+            rest,
         })
     }
 

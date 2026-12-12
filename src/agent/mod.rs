@@ -227,7 +227,9 @@ impl DefaultAgent {
             cost: self.cost,
         });
 
-        // G02/G03: fatal exits surface as Err so the process exits non-zero.
+        // Fatal model/infra aborts surface as Err (CLI maps to non-zero). Soft terminals
+        // like LimitsExceeded / RepeatedFormatError return Ok with exit_status set; CLI
+        // still exits non-zero for any non-Submitted status.
         let status = result.get("exit_status").map(String::as_str).unwrap_or("");
         if matches!(
             status,
@@ -235,6 +237,7 @@ impl DefaultAgent {
                 | "ModelError"
                 | "NotFound"
                 | "ContextWindowExceeded"
+                | "ClientError"
                 | "KeyboardInterrupt"
                 | "TemplateError"
                 | "SaveError"
