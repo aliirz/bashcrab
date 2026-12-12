@@ -25,20 +25,34 @@ cargo install --path .
 # cargo install bashcrab
 ```
 
-Requires Rust **1.89+** (MSRV declared in `Cargo.toml`).
+Requires Rust **1.89 or newer** (MSRV in `Cargo.toml`). System packages older than 1.89 (for example Ubuntu's 1.85) will fail to build — install via [rustup](https://rustup.rs/).
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| 0 | `Submitted` (success) |
+| 1 | Other failure / unknown `exit_status` |
+| 2 | `LimitsExceeded` |
+| 3 | `RepeatedFormatError` |
+| 4 | `AuthenticationError` |
+| 5 | `TimeExceeded` |
+
+Non-`Submitted` runs always exit non-zero.
+
 
 ## Quickstart (OpenRouter)
 
 ```bash
 export OPENROUTER_API_KEY=sk-or-...
-bashcrab -m anthropic/claude-sonnet-4 -t "Add a README section about install"
+bashcrab -m anthropic/claude-sonnet-4.5 -t "Add a README section about install"
 ```
 
 Non-interactive / CI:
 
 ```bash
 # `run` is unattended (no per-command confirm). Prefer -y to acknowledge; a warning is printed if omitted.
-bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4 -y -o out.traj.json
+bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4.5 -y -o out.traj.json
 ```
 
 Any OpenAI-compatible endpoint works:
@@ -77,7 +91,7 @@ agent:
   instance_template: |
     Please solve this issue: {{task}}
 model:
-  model_name: anthropic/claude-sonnet-4
+  model_name: anthropic/claude-sonnet-4.5
   base_url: https://openrouter.ai/api/v1
   cost_tracking: default         # or ignore_errors / MSWEA_COST_TRACKING=ignore_errors for free/local
   action_regex: "```mswea_bash_command\\s*\\n(.*?)\\n```"
