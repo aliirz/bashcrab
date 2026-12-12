@@ -567,31 +567,25 @@ impl DefaultAgent {
                         .first()
                         .and_then(|m| m.extra.submission.clone())
                         .unwrap_or_default();
-                    pending_err = Some(
-                        match self.ui.on_agent_wants_to_finish(&submission).await {
-                            ConfirmDecision::Instruct(task)
-                            | ConfirmDecision::Reject(task)
-                            | ConfirmDecision::Edit(task) => {
-                                AgentFlowError::user_interruption(
-                                    format!("The user added a new task: {task}"),
-                                    "UserNewTask",
-                                )
-                            }
-                            ConfirmDecision::SwitchToHuman => {
-                                self.config.mode = InteractiveMode::Human;
-                                self.ui.set_mode(InteractiveMode::Human);
-                                AgentFlowError::user_interruption(
-                                    "Switched to human mode.",
-                                    "UserInterruption",
-                                )
-                            }
-                            ConfirmDecision::Quit
-                            | ConfirmDecision::Run
-                            | ConfirmDecision::RunAndYolo => {
-                                AgentFlowError::Submitted { messages }
-                            }
-                        },
-                    );
+                    pending_err = Some(match self.ui.on_agent_wants_to_finish(&submission).await {
+                        ConfirmDecision::Instruct(task)
+                        | ConfirmDecision::Reject(task)
+                        | ConfirmDecision::Edit(task) => AgentFlowError::user_interruption(
+                            format!("The user added a new task: {task}"),
+                            "UserNewTask",
+                        ),
+                        ConfirmDecision::SwitchToHuman => {
+                            self.config.mode = InteractiveMode::Human;
+                            self.ui.set_mode(InteractiveMode::Human);
+                            AgentFlowError::user_interruption(
+                                "Switched to human mode.",
+                                "UserInterruption",
+                            )
+                        }
+                        ConfirmDecision::Quit
+                        | ConfirmDecision::Run
+                        | ConfirmDecision::RunAndYolo => AgentFlowError::Submitted { messages },
+                    });
                     break;
                 }
                 Err(e) => {

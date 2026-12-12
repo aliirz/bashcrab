@@ -25,11 +25,8 @@ struct ScriptedModel {
 impl Respond for ScriptedModel {
     fn respond(&self, _req: &Request) -> ResponseTemplate {
         let i = self.calls.fetch_add(1, Ordering::SeqCst);
-        let cmd = self
-            .commands
-            .get(i)
-            .cloned()
-            .unwrap_or_else(|| {
+        let cmd =
+            self.commands.get(i).cloned().unwrap_or_else(|| {
                 "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho fallback".into()
             });
         toolcall_response(&cmd, &format!("call-{i}"), 0.001)
