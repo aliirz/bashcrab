@@ -82,11 +82,31 @@ fn instance_template_renders_with_uname_vars() {
 }
 
 #[test]
-fn g36_uname_release_not_unknown_on_linux() {
+fn g36_uname_release_and_version_match_platform_uname() {
+    // Mini uses platform.uname() on every OS — release/version must be real
+    // on Linux *and* Darwin (macOS CI), not the Linux-only /proc fallback.
     let vars = uname_vars();
+    let system = vars.get("system").and_then(|v| v.as_str()).unwrap_or("");
     let release = vars.get("release").and_then(|v| v.as_str()).unwrap_or("");
     let version = vars.get("version").and_then(|v| v.as_str()).unwrap_or("");
+    let machine = vars.get("machine").and_then(|v| v.as_str()).unwrap_or("");
+    assert!(
+        system == "Linux" || system == "Darwin" || !system.is_empty(),
+        "system={system}"
+    );
     assert_ne!(release, "unknown", "release={release}");
-    assert!(!release.is_empty());
+    assert!(!release.is_empty(), "release empty");
     assert_ne!(version, "unknown", "version={version}");
+    assert!(!version.is_empty(), "version empty");
+    assert!(!machine.is_empty(), "machine empty");
+    // Cross-check against the same `uname` CLI mini's platform.uname() wraps.
+    let expected_release = std::process::Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    if !expected_release.is_empty() {
+        assert_eq!(release, expected_release, "release must match `uname -r`");
+    }
 }

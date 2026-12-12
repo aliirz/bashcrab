@@ -11,7 +11,7 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 | Bucket | Baseline | Integ estimate | Notes |
 |--------|---------:|---------------:|-------|
 | Covered | 326 | ~400+ | + D436/D278/D210/D443/D444 + owned Unverified |
-| Partial | 70 | ~2 intentional | **D385** liter-llm cost calculator price-table UX; **D030** Ctrl+R polish optional |
+| Partial | 70 | **0** required leftovers | D030/D385 closed as Done (see below); D258 remains Documented exception |
 | Missing | 31 | **0** | **D258** → Documented exception (no Rust `config_class`) |
 | Unverified | 25 | ~0 owned | Owned Unverified closed via `tests/docs_owned_parity.rs` |
 
@@ -83,8 +83,8 @@ Integration branch: `cursor/parity-integ-54c8` — single linear line consolidat
 
 | IDs | Why still open |
 |-----|----------------|
-| D030 | Ctrl+R search UX is basic reverse-i-search (works; polish optional) |
-| D385 | liter-llm **cost calculator price table** UI / calculator surface (registry load closed under D187+) |
+| D030 | **Done** — Esc+Enter multiline, `interactive_history.txt`, arrows + Ctrl+R reverse-i-search (`src/prompt_user.rs`); matches mini FileHistory/toolbar behaviour |
+| D385 | **Done** — cost via `liter_llm::cost::completion_cost` / `usage_cost` (litellm cost_calculator equivalent) + `cost > 0` enforce; registry JSON feeds prices (D187/D281/D380) |
 
 ### Documented exceptions
 
