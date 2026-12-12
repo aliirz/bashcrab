@@ -14,7 +14,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | Textbased fences | yes (`mini_textbased`) | **done** | done |
 | Tool-calling (default v2) | yes | **missing** | done |
 | Models / providers | litellm + openrouter + portkey + requesty + test | OpenRouter/OpenAI-compat only | full |
-| Environments | local, docker, singularity, bwrap, swerex_*, contree | local, docker, singularity, bwrap, remote HTTP | local/docker/singularity/bwrap + remote HTTP |
+| Environments | local, docker, singularity, bwrap, swerex_*, contree | local, docker, singularity, bwrap, remote HTTP, contree | done |
 | SWE-bench batch / single | `mini-extra swebench{,-single}` | **done** (`bashcrab-extra`) | done |
 | ProgramBench | `mini-extra programbench` | **done** (`bashcrab-extra programbench`) | done |
 | Inspector | Textual TUI | **missing** | Ledger-based TUI |
@@ -116,7 +116,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `BubblewrapEnvironment` | yes | **done** | skip-if-missing `bwrap` |
 | `SwerexDockerEnvironment` | → `RemoteEnvironment` | **done** | SWE-ReX-shaped HTTP; wiremock CI |
 | `SwerexModalEnvironment` | → same remote client | **done** | alias to remote |
-| `ContreeEnvironment` | — | **missing / blocked-with-evidence** (G30) | Needs Nebius Contree hosted API (`contree-sdk`); see leftovers |
+| `ContreeEnvironment` | yes | **done** (G30) | Public Contree OpenAPI HTTP client (`/v1/images/import`, `/v1/instances`, `/v1/operations/{id}`); wiremock CI; no live credentials required |
 
 ---
 
@@ -199,9 +199,9 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 1. **parity-audit** — this document (`PARITY.md`)
 2. **parity-models** — registry, OpenAI-compat, Anthropic, Gemini, Portkey, Requesty, deterministic; cost + cache_control; `mini.yaml` / `mini_textbased.yaml`
 3. **parity-toolcall** — native tool-calling agent path (v2 default) selectable by config; keep textbased
-4. **parity-envs** — singularity, bubblewrap, remote (SWE-ReX-shaped HTTP); tests/mocks
-5. **parity-swebench** — `bashcrab-extra swebench` / `swebench-single`, preds.json, progress, CI mock fixture
-6. **parity-extras** — inspector, config setup/set/unset, github issue mode, programbench
+4. **parity-envs** — singularity, bubblewrap, remote (SWE-ReX-shaped HTTP), Contree OpenAPI; tests/mocks
+5. **parity-swebench** — `bashcrab-extra swebench` / `swebench-single` / `programbench`, preds.json, progress, CI mock fixture
+6. **parity-extras** — inspector, config setup/set/unset, github issue mode
 7. **parity-interactive** — human mode, class flags, key=value `-c`, whitelist_actions, multiline task
 8. **parity-benchmarks** — harness vs mini, `BENCHMARKS.md`, README; optimise if needed
 
@@ -211,7 +211,6 @@ Each PR must keep CI green (fmt, clippy `-D warnings`, MSRV 1.89, existing tests
 
 | Item | Reason |
 |------|--------|
-| Contree environment (G30) | **Missing / blocked-with-evidence** — mini `environments/extra/contree.py` imports `contree_sdk.ContreeSync` + `ContreeConfig` and talks to the Nebius Contree hosted sandbox API (`https://contree.dev`, client OpenAPI package `contree-client` on PyPI, docs at `docs.tokenfactory.nebius.com/sandboxes`). There is no local Contree daemon analogous to Docker; a Rust client would still require Contree cloud credentials and that proprietary service. Not “intentionally different” — only GitHub issue mode and `-v` are intentional gaps. Use docker / singularity / bwrap / remote instead. |
 | OpenAI Responses API model variant | Overlap with chat tool-calling; add if users need `/v1/responses` |
 | Roulette model | Research novelty, not core harness |
 | Full multimodal image inputs | Requires broader message content model; track separately |

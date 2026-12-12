@@ -1,12 +1,14 @@
 //! Execution environments: independent subprocesses (or docker/singularity/bwrap/remote) per step.
 
 mod bubblewrap;
+mod contree;
 mod docker;
 mod local;
 mod remote;
 mod singularity;
 
 pub use bubblewrap::{bubblewrap_available, BubblewrapEnvironment, BubblewrapEnvironmentConfig};
+pub use contree::{ContreeConfig, ContreeEnvironment, ContreeEnvironmentConfig, DEFAULT_BASE_URL};
 pub use docker::{DockerEnvironment, DockerEnvironmentConfig};
 pub use local::{LocalEnvironment, LocalEnvironmentConfig};
 pub use remote::{RemoteEnvironment, RemoteEnvironmentConfig};
@@ -74,6 +76,7 @@ pub fn environment_aliases() -> &'static [(&'static str, &'static str)] {
         // Closest Rust equivalents to mini's SWE-ReX wrappers:
         ("swerex_docker", "bashcrab::env::RemoteEnvironment"),
         ("swerex_modal", "bashcrab::env::RemoteEnvironment"),
+        ("contree", "bashcrab::env::ContreeEnvironment"),
     ]
 }
 
@@ -267,14 +270,10 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             };
             Ok(Arc::new(RemoteEnvironment::new(rc).await?))
         }
-        "contree" => Err(BashcrabError::Environment(
-            "ContreeEnvironment is missing/blocked (G30): mini requires the Nebius Contree \
-             hosted sandbox API via `contree-sdk` / `contree-client` (OpenAPI client for \
-             https://contree.dev — docs.tokenfactory.nebius.com). There is no local Contree \
-             daemon; a Rust port still needs Contree cloud credentials and their service. \
-             Use docker, singularity, bubblewrap, or remote instead."
-                .into(),
-        )),
+        "contree" => {
+            let cc = contree::config_from_section(section)?;
+            Ok(Arc::new(ContreeEnvironment::new(cc).await?))
+        }
         other => Err(BashcrabError::Environment(format!(
             "Unknown environment type: {other} (available: {})",
             environment_aliases()
@@ -446,7 +445,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn contree_is_blocked_with_evidence() {
+    async fn contree_requires_image_and_token() {
         let section = EnvironmentSection {
             environment_class: Some("contree".into()),
             ..Default::default()
@@ -454,13 +453,15 @@ mod tests {
         let err = get_environment(&section)
             .await
             .err()
-            .expect("contree should fail");
+            .expect("contree should fail without image/token");
         let msg = err.to_string();
-        assert!(msg.contains("blocked") || msg.contains("missing"), "{msg}");
-        assert!(
-            msg.contains("contree-sdk") || msg.contains("contree.dev"),
-            "{msg}"
-        );
+        assert!(msg.contains("image") || msg.contains("token"), "{msg}");
+    }
+
+    #[test]
+    fn aliases_include_contree() {
+        let keys: Vec<_> = environment_aliases().iter().map(|(k, _)| *k).collect();
+        assert!(keys.contains(&"contree"));
     }
 
     #[test]
