@@ -355,7 +355,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
  Enter run · e edit · Ctrl-E $EDITOR · r reject · i instruct
  Shift-Y run + YOLO · m cycle mode · Space pause · o fold output
  j/k or ↑↓ select step · y copy command · ? help · Ctrl-C×2 quit
- v Cockpit (later) · j on summary exports trajectory path
+ Ledger only (no visual/-v UI) · j on summary exports trajectory path
  Esc/q/? closes this help
 ";
     let block = Block::default()

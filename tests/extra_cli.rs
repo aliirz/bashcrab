@@ -77,10 +77,10 @@ fn programbench_dry_run_jsonl() {
 }
 
 #[test]
-fn github_url_parse_help() {
+fn config_edit_help() {
     Command::new(cargo_bin("bashcrab-extra"))
-        .args(["github", "--help"])
+        .args(["config", "edit", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Issue URL"));
+        .stdout(predicate::str::contains("EDITOR").or(predicate::str::contains("Open")));
 }

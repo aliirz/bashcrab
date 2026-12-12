@@ -1,7 +1,7 @@
 //! Ledger TUI — scrolling transcript + pinned confirm card.
 //!
-//! Cleanly separated from the agent core. The step-list + detail "Cockpit"
-//! view (`v`) is a planned seam; only Ledger is implemented now.
+//! Cleanly separated from the agent core. Ledger is the only view
+//! (mini v2 removed visual/`-v` UI).
 
 mod app;
 mod render;

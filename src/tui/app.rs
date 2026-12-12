@@ -6,14 +6,11 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Instant;
 
-/// Planned Cockpit seam — not built yet; Ledger is the only view.
+/// View mode — Ledger only (mini v2 has no visual/`-v` UI).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewMode {
     #[default]
     Ledger,
-    /// Future: step-list + detail pane. Toggle reserved for `v`.
-    #[allow(dead_code)]
-    Cockpit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,9 +337,8 @@ impl LedgerState {
                 return None;
             }
             KeyCode::Char('v') => {
-                // Cockpit seam — not implemented; flash note.
-                self.status_flash =
-                    Some("Cockpit view (v) coming later — Ledger only for now".into());
+                // mini v2 removed visual UI; Ledger is the only view (intentionally).
+                self.status_flash = Some("Ledger only (no visual/-v UI)".into());
                 return None;
             }
             KeyCode::Char('m') => {

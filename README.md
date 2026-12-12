@@ -129,7 +129,7 @@ Interactive mode opens a scrolling **Ledger**:
 - Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds after 3 lines (`o` toggles).
 - Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, `[Enter] run` / `[e] edit` / `[r] reject` / `[i] instruct`. Destructive commands get a red border and need typed `y`.
 - Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits pause the run (`r` raise / `q` stop) — never silent death.
-- `v` is reserved for a future Cockpit view; only Ledger ships today.
+- Ledger is the only TUI (no visual/`-v` UI — mini v2 removed it).
 
 ## Comparison with mini-swe-agent
 

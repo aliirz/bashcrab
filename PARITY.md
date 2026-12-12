@@ -31,12 +31,12 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `mini` / `mini-swe-agent` | `bashcrab` | **partial** | Interactive + class flags + `key=value` `-c` overlays; model registry still pending |
 | `mini run` (implicit) | `bashcrab run -t` | **done** | Non-interactive |
 | `mini-extra` / `mini-e` | `bashcrab-extra` | **done** | Subcommand dispatcher |
-| `mini-extra config {setup,set,unset}` | `bashcrab-extra config …` | **done** | Global `~/.config/bashcrab/.env` (or `BASHCRAB_GLOBAL_CONFIG_DIR`) |
+| `mini-extra config {setup,set,unset,edit}` | `bashcrab-extra config …` | **done** | Global `~/.config/bashcrab/.env` (or `BASHCRAB_GLOBAL_CONFIG_DIR`) |
 | `mini-extra inspect` / `i` / `inspector` | `bashcrab-extra inspect` | **done** | Trajectory browser (ratatui) |
 | `mini-extra swebench` | `bashcrab-extra swebench` | **missing** | Batch |
 | `mini-extra swebench-single` | `bashcrab-extra swebench-single` | **missing** | Single instance |
 | `mini-extra programbench` | `bashcrab-extra programbench` | **partial** | JSONL dry-run / `--execute` stub |
-| GitHub issue URL → task | `bashcrab-extra github` | **done** | Fetch issue body via API; optional `--run` / `--clone-hint` |
+| GitHub issue URL → task | — | **n/a** | mini v2 removed `github_issue`; intentionally not re-added |
 | `hello_world.py` | n/a | **n/a** | Doc/example only in mini |
 
 ### `mini` flags ↔ `bashcrab`
@@ -167,7 +167,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | Cost & step limit prompts | LimitDecision | **partial** |
 | Exit confirm | yes | **done** |
 | Risk classification (bashcrab extra) | Ledger risk | **done** (beyond mini) |
-| Cockpit view | planned stub | **missing** / optional |
+| Visual UI (`-v` / Cockpit) | mini v2 removed | **n/a** | Intentionally different — Ledger only; no visual/`-v` UI |
 | Pause | UI flag only | **partial** |
 
 ---
@@ -190,7 +190,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 3. **parity-toolcall** — native tool-calling agent path (v2 default) selectable by config; keep textbased
 4. **parity-envs** — singularity, bubblewrap, remote (SWE-ReX-shaped HTTP); tests/mocks
 5. **parity-swebench** — `bashcrab-extra swebench` / `swebench-single`, preds.json, progress, CI mock fixture
-6. **parity-extras** — inspector, config setup/set/unset, github issue mode, programbench
+6. **parity-extras** — inspector, config setup/set/unset/edit, programbench (no github — n/a)
 7. **parity-interactive** — largely landed with parity-extras (human, class flags, `-c` overlays, whitelist, multiline); remaining polish only
 8. **parity-benchmarks** — harness vs mini, `BENCHMARKS.md`, README; optimise if needed
 
@@ -205,3 +205,5 @@ Each PR must keep CI green (fmt, clippy `-D warnings`, MSRV 1.89, existing tests
 | Roulette model | Research novelty, not core harness |
 | Full multimodal image inputs | Requires broader message content model; track separately |
 | Exact Textual inspector chrome | Ledger/ratatui equivalent is the intentional UX |
+| GitHub issue run script | Removed in mini v2; do not reintroduce |
+| Visual UI (`-v`) | Removed in mini v2; Ledger-only is intentional |
