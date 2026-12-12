@@ -96,28 +96,28 @@ impl ModelClass {
             .unwrap_or(raw);
         let leaf = full_path.rsplit('.').next().unwrap_or(full_path);
         let parsed = match full_path {
-            p if p == "minisweagent.models.litellm_model.LitellmModel" => Self::Litellm,
-            p if p == "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel" => {
+            "minisweagent.models.litellm_model.LitellmModel" => Self::Litellm,
+            "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel" => {
                 Self::LitellmTextbased
             }
-            p if p == "minisweagent.models.litellm_response_model.LitellmResponseModel" => {
+            "minisweagent.models.litellm_response_model.LitellmResponseModel" => {
                 Self::LitellmResponse
             }
-            p if p == "minisweagent.models.openrouter_model.OpenRouterModel" => Self::OpenRouter,
-            p if p == "minisweagent.models.openrouter_textbased_model.OpenRouterTextbasedModel" => {
+            "minisweagent.models.openrouter_model.OpenRouterModel" => Self::OpenRouter,
+            "minisweagent.models.openrouter_textbased_model.OpenRouterTextbasedModel" => {
                 Self::OpenRouterTextbased
             }
-            p if p == "minisweagent.models.openrouter_response_model.OpenRouterResponseModel" => {
+            "minisweagent.models.openrouter_response_model.OpenRouterResponseModel" => {
                 Self::OpenRouterResponse
             }
-            p if p == "minisweagent.models.portkey_model.PortkeyModel" => Self::Portkey,
-            p if p == "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel" => {
+            "minisweagent.models.portkey_model.PortkeyModel" => Self::Portkey,
+            "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel" => {
                 Self::PortkeyResponse
             }
-            p if p == "minisweagent.models.requesty_model.RequestyModel" => Self::Requesty,
-            p if p == "minisweagent.models.test_models.DeterministicModel" => Self::Deterministic,
-            p if p == "minisweagent.models.extra.roulette.RouletteModel" => Self::Roulette,
-            p if p == "minisweagent.models.extra.roulette.InterleavingModel" => Self::Interleaving,
+            "minisweagent.models.requesty_model.RequestyModel" => Self::Requesty,
+            "minisweagent.models.test_models.DeterministicModel" => Self::Deterministic,
+            "minisweagent.models.extra.roulette.RouletteModel" => Self::Roulette,
+            "minisweagent.models.extra.roulette.InterleavingModel" => Self::Interleaving,
             _ => match leaf {
                 "LitellmModel" => Self::Litellm,
                 "LitellmTextbasedModel" => Self::LitellmTextbased,
