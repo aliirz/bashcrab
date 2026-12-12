@@ -67,13 +67,22 @@ impl LocalEnvironment {
 
 #[async_trait]
 impl Environment for LocalEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
-        let cwd = self.cwd();
-        debug!(%command, cwd = %cwd.display(), "local execute");
+    async fn execute(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
+        let cwd = if let Some(c) = cwd.filter(|s| !s.is_empty()) {
+            PathBuf::from(c)
+        } else {
+            self.cwd()
+        };
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        debug!(%command, cwd = %cwd.display(), timeout_secs, "local execute");
 
-        let output = match run_with_timeout(command, &cwd, &self.config.env, self.config.timeout)
-            .await
-        {
+        let output = match run_with_timeout(command, &cwd, &self.config.env, timeout_secs).await {
             Ok(o) => o,
             Err(e) => CommandOutput {
                 output: e.partial_output.clone().unwrap_or_default(),
@@ -222,7 +231,7 @@ mod tests {
             timeout: 10,
             ..Default::default()
         });
-        let out = env.execute("echo hello").await.unwrap();
+        let out = env.execute_command("echo hello").await.unwrap();
         assert_eq!(out.returncode, 0);
         assert!(out.output.contains("hello"));
     }
@@ -233,7 +242,7 @@ mod tests {
             timeout: 1,
             ..Default::default()
         });
-        let out = env.execute("sleep 30").await.unwrap();
+        let out = env.execute_command("sleep 30").await.unwrap();
         assert_eq!(out.returncode, -1);
         assert!(out.exception_info.contains("timed out") || out.exception_info.contains("Timeout"));
     }
@@ -242,7 +251,7 @@ mod tests {
     async fn submits_on_sentinel() {
         let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
         let err = env
-            .execute("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
+            .execute_command("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
             .await
             .unwrap_err();
         assert!(matches!(err, AgentFlowError::Submitted { .. }));

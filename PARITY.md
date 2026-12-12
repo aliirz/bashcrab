@@ -16,7 +16,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | Models / providers | litellm + openrouter + portkey + requesty + test | OpenRouter/OpenAI-compat only | full |
 | Environments | local, docker, singularity, bwrap, swerex_*, contree | local, docker, singularity, bwrap, remote HTTP | local/docker/singularity/bwrap + remote HTTP |
 | SWE-bench batch / single | `mini-extra swebench{,-single}` | **done** (`bashcrab-extra`) | done |
-| ProgramBench | `mini-extra programbench` | **missing** | done |
+| ProgramBench | `mini-extra programbench` | **done** (`bashcrab-extra programbench`) | done |
 | Inspector | Textual TUI | **missing** | Ledger-based TUI |
 | Config global `.env` | `mini-extra config` | **missing** | done |
 | Interactive modes | human / confirm / yolo | confirm / step / yolo (Ledger) | full |
@@ -30,13 +30,13 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 |------|----------|--------|-------|
 | `mini` / `mini-swe-agent` | `bashcrab` | **partial** | Interactive + flags; missing `--model-class`, `--agent-class`, `--environment-class`; config specs are paths only (no `key=value` overlays) |
 | `mini run` (implicit) | `bashcrab run -t` | **done** | Non-interactive |
-| `mini-extra` / `mini-e` | `bashcrab-extra` | **partial** | `swebench` / `swebench-single` shipped; config/inspect/programbench pending |
+| `mini-extra` / `mini-e` | `bashcrab-extra` | **partial** | `swebench` / `swebench-single` / `programbench` shipped; config/inspect pending |
 | `mini-extra config {setup,set,unset}` | `bashcrab-extra config …` | **missing** | Global `~/.config/bashcrab/.env` (or `BASHCRAB_GLOBAL_CONFIG_DIR`) |
 | `mini-extra inspect` / `i` / `inspector` | `bashcrab-extra inspect` | **missing** | Trajectory browser |
 | `mini-extra swebench` | `bashcrab-extra swebench` | **done** | Batch |
 | `mini-extra swebench-single` | `bashcrab-extra swebench-single` | **done** | Single instance |
-| `mini-extra programbench` | `bashcrab-extra programbench` | **missing** | Batch ProgramBench |
-| GitHub issue URL → task | `bashcrab-extra github` | **missing** | Fetch issue body into a checkout task (mini usage pattern; not a first-class mini-extra subcommand) |
+| `mini-extra programbench` | `bashcrab-extra programbench` | **done** | Batch ProgramBench (G26) |
+| GitHub issue URL → task | `bashcrab-extra github` | **missing** | Intentionally deferred (only intentional gap with `-v`) |
 | `hello_world.py` | n/a | **n/a** | Doc/example only in mini |
 
 ### `mini` flags ↔ `bashcrab`
@@ -116,7 +116,7 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `BubblewrapEnvironment` | yes | **done** | skip-if-missing `bwrap` |
 | `SwerexDockerEnvironment` | → `RemoteEnvironment` | **done** | SWE-ReX-shaped HTTP; wiremock CI |
 | `SwerexModalEnvironment` | → same remote client | **done** | alias to remote |
-| `ContreeEnvironment` | — | **n/a** | Deferred niche optional dep (G30); see leftovers |
+| `ContreeEnvironment` | — | **missing / blocked-with-evidence** (G30) | Needs Nebius Contree hosted API (`contree-sdk`); see leftovers |
 
 ---
 
@@ -126,8 +126,8 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 
 | Feature | Status |
 |---------|--------|
-| Datasets: lite / verified / full / multimodal / multilingual / smith / rebench / `_test` / path | **done** (G21: HF datasets-server HTTP + JSON/JSONL + cache; no Python `datasets`) |
-| Custom JSON/JSONL instances | **done** |
+| Datasets: lite / verified / full / multimodal / multilingual / smith / rebench / `_test` / path | **done** (G21: `DATASET_MAPPING` + HF datasets-server / hub parquet fallback + offline cache; local dir/jsonl/parquet; no Python `datasets`) |
+| Custom JSON/JSONL/parquet/dir instances | **done** |
 | `--slice` / `--filter` / `--shuffle` | **done** |
 | `-w` workers (tokio) | **done** |
 | Per-instance Docker image `swebench/sweb.eval…` naming | **done** |
@@ -138,11 +138,22 @@ Status values: **done** · **partial** · **missing** · **n/a** (intentionally 
 | `swebench-single` (`-i` instance) | **done** (G22; `--model-class` / `--agent-class` flags) |
 | CI proof with mock model + tiny fixture set | **done** |
 
-### ProgramBench
+### ProgramBench (`bashcrab-extra programbench`, G26)
 
 | Feature | Status |
 |---------|--------|
-| Batch runner + config | **missing** |
+| Batch runner + `config/benchmarks/programbench.yaml` | **done** |
+| Image `{image_name}:task_cleanroom_v6`, `--network none`, wall_time 21600 | **done** |
+| `submission.tar.gz` + traj with `raw_output` stripped | **done** |
+| Instance discovery (no Python `programbench` pkg) | **done** — `--instances` / `$BASHCRAB_PROGRAMBENCH_INSTANCES` / cache JSON; documented in `src/programbench/mod.rs` |
+| Eval layout compatible with `programbench eval` | **done** (`<out>/<id>/submission.tar.gz` + traj) |
+
+### Environment execute API / Docker YAML (G31)
+
+| Feature | Status |
+|---------|--------|
+| `Environment::execute(&Action, cwd, timeout)` | **done** |
+| YAML → docker: `container_timeout`, `pull_timeout`, `interpreter`, `executable`, `run_args`, `forward_env`, `cwd`, `env`, `timeout` | **done** |
 
 ---
 
@@ -200,7 +211,7 @@ Each PR must keep CI green (fmt, clippy `-D warnings`, MSRV 1.89, existing tests
 
 | Item | Reason |
 |------|--------|
-| Contree environment (G30) | **n/a** — niche optional dep; not planned; use singularity/bwrap/remote |
+| Contree environment (G30) | **Missing / blocked-with-evidence** — mini `environments/extra/contree.py` imports `contree_sdk.ContreeSync` + `ContreeConfig` and talks to the Nebius Contree hosted sandbox API (`https://contree.dev`, client OpenAPI package `contree-client` on PyPI, docs at `docs.tokenfactory.nebius.com/sandboxes`). There is no local Contree daemon analogous to Docker; a Rust client would still require Contree cloud credentials and that proprietary service. Not “intentionally different” — only GitHub issue mode and `-v` are intentional gaps. Use docker / singularity / bwrap / remote instead. |
 | OpenAI Responses API model variant | Overlap with chat tool-calling; add if users need `/v1/responses` |
 | Roulette model | Research novelty, not core harness |
 | Full multimodal image inputs | Requires broader message content model; track separately |

@@ -117,8 +117,17 @@ impl BubblewrapEnvironment {
 
 #[async_trait]
 impl Environment for BubblewrapEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
-        let cwd = if !self.config.cwd.is_empty() {
+    async fn execute(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        let cwd = if let Some(c) = cwd.filter(|s| !s.is_empty()) {
+            c.to_string()
+        } else if !self.config.cwd.is_empty() {
             self.config.cwd.clone()
         } else {
             self.working_dir.to_string_lossy().into_owned()
@@ -147,8 +156,7 @@ impl Environment for BubblewrapEnvironment {
 
         debug!(%command, %cwd, "bwrap exec");
 
-        let result =
-            tokio::time::timeout(Duration::from_secs(self.config.timeout), cmd.output()).await;
+        let result = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
 
         let output = match result {
             Ok(Ok(out)) => {
@@ -178,8 +186,7 @@ impl Environment for BubblewrapEnvironment {
                 output: String::new(),
                 returncode: -1,
                 exception_info: format!(
-                    "An error occurred while executing the command: TimeoutExpired after {}s",
-                    self.config.timeout
+                    "An error occurred while executing the command: TimeoutExpired after {timeout_secs}s"
                 ),
                 extra: HashMap::from([(
                     "exception_type".into(),
@@ -251,7 +258,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let out = env.execute("echo hi").await.unwrap();
+        let out = env.execute_command("echo hi").await.unwrap();
         assert_eq!(out.returncode, -1);
         assert!(!out.exception_info.is_empty());
     }
@@ -269,11 +276,11 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        let out = env.execute("echo hello-bwrap").await.unwrap();
+        let out = env.execute_command("echo hello-bwrap").await.unwrap();
         assert_eq!(out.returncode, 0);
         assert!(out.output.contains("hello-bwrap"));
         let err = env
-            .execute("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
+            .execute_command("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done")
             .await
             .unwrap_err();
         assert!(matches!(err, AgentFlowError::Submitted { .. }));

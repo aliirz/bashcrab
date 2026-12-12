@@ -120,7 +120,7 @@ pub async fn get_sb_environment(
     if let Some(startup) = &config.run.env_startup_command {
         let rendered = render_startup(startup, instance)?;
         let out = env
-            .execute(&rendered)
+            .execute(&crate::model::Action { command: rendered }, None, None)
             .await
             .map_err(|e| BashcrabError::Environment(format!("startup command interrupt: {e}")))?;
         if out.returncode != 0 {

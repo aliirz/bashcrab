@@ -159,7 +159,13 @@ async fn build_sandbox(config: &SingularityEnvironmentConfig) -> Result<PathBuf>
 
 #[async_trait]
 impl Environment for SingularityEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
+    async fn execute(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
         let mut cmd = Command::new(&self.config.executable);
         for arg in &self.config.global_args {
             cmd.arg(arg);
@@ -169,7 +175,10 @@ impl Environment for SingularityEnvironment {
             cmd.arg(arg);
         }
 
-        let work_dir = &self.config.cwd;
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
+        let work_dir = cwd
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.cwd.as_str());
         if !work_dir.is_empty() && work_dir != "/" {
             cmd.arg("--pwd").arg(work_dir);
         }
@@ -194,8 +203,7 @@ impl Environment for SingularityEnvironment {
 
         debug!(%command, sandbox = %self.sandbox_dir.display(), "singularity exec");
 
-        let result =
-            tokio::time::timeout(Duration::from_secs(self.config.timeout), cmd.output()).await;
+        let result = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
 
         let output = match result {
             Ok(Ok(out)) => {
@@ -224,8 +232,7 @@ impl Environment for SingularityEnvironment {
                 output: String::new(),
                 returncode: -1,
                 exception_info: format!(
-                    "An error occurred while executing the command: TimeoutExpired after {}s",
-                    self.config.timeout
+                    "An error occurred while executing the command: TimeoutExpired after {timeout_secs}s"
                 ),
                 extra: HashMap::from([(
                     "exception_type".into(),
@@ -329,7 +336,7 @@ mod tests {
                 return;
             }
         };
-        let out = env.execute("echo hello-singularity").await.unwrap();
+        let out = env.execute_command("echo hello-singularity").await.unwrap();
         assert_eq!(out.returncode, 0);
         assert!(out.output.contains("hello-singularity"));
         env.cleanup().await.unwrap();

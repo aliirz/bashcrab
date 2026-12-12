@@ -1,6 +1,7 @@
-//! `bashcrab-extra` — mini-extra analogue (swebench, swebench-single, …).
+//! `bashcrab-extra` — mini-extra analogue (swebench, swebench-single, programbench, …).
 
 use anyhow::{bail, Context, Result};
+use bashcrab::programbench::{run_programbench, ProgramBenchArgs};
 use bashcrab::swebench::{
     run_swebench_batch, run_swebench_single, SwebenchBatchArgs, SwebenchSingleArgs,
 };
@@ -11,7 +12,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "bashcrab-extra",
-    about = "Extra bashcrab commands (SWE-bench batch/single, …)",
+    about = "Extra bashcrab commands (SWE-bench / ProgramBench batch, …)",
     version
 )]
 struct Cli {
@@ -23,7 +24,7 @@ struct Cli {
 enum Commands {
     /// Evaluate on SWE-bench (batch mode)
     Swebench {
-        /// SWE-bench subset alias, HuggingFace id, or path to JSON/JSONL
+        /// SWE-bench subset alias, HuggingFace id, or path to JSON/JSONL/parquet/dir
         #[arg(long = "subset", default_value = "lite")]
         subset: String,
         /// Dataset split
@@ -93,6 +94,34 @@ enum Commands {
         exit_immediately: bool,
         #[arg(short = 'o', long = "output")]
         output: Option<PathBuf>,
+    },
+    /// Evaluate on ProgramBench (batch mode)
+    Programbench {
+        /// Path to instances JSON/JSONL/parquet or directory (see module docs)
+        #[arg(long = "instances")]
+        instances: Option<PathBuf>,
+        #[arg(long = "slice", default_value = "")]
+        slice_spec: String,
+        #[arg(long = "filter", default_value = "")]
+        filter_spec: String,
+        #[arg(long = "shuffle", default_value_t = false)]
+        shuffle: bool,
+        #[arg(short = 'o', long = "output", default_value = "")]
+        output: PathBuf,
+        #[arg(short = 'w', long = "workers", default_value_t = 1)]
+        workers: usize,
+        #[arg(short = 'm', long = "model")]
+        model: Option<String>,
+        #[arg(long = "model-class")]
+        model_class: Option<String>,
+        #[arg(long = "base-url")]
+        base_url: Option<String>,
+        #[arg(long = "redo-existing", default_value_t = false)]
+        redo_existing: bool,
+        #[arg(short = 'c', long = "config")]
+        config: Vec<PathBuf>,
+        #[arg(long = "environment-class")]
+        environment_class: Option<String>,
     },
 }
 
@@ -181,6 +210,41 @@ async fn main() -> Result<()> {
                 "exit_status={}",
                 result.get("exit_status").map(|s| s.as_str()).unwrap_or("")
             );
+        }
+        Commands::Programbench {
+            instances,
+            slice_spec,
+            filter_spec,
+            shuffle,
+            output,
+            workers,
+            model,
+            model_class,
+            base_url,
+            redo_existing,
+            config,
+            environment_class,
+        } => {
+            if workers == 0 {
+                bail!("--workers must be >= 1");
+            }
+            let args = ProgramBenchArgs {
+                instances,
+                slice_spec,
+                filter_spec,
+                shuffle,
+                output,
+                workers,
+                model,
+                model_class,
+                base_url,
+                redo_existing,
+                config_paths: config,
+                environment_class,
+            };
+            run_programbench(args)
+                .await
+                .context("programbench batch failed")?;
         }
     }
     Ok(())

@@ -5,8 +5,9 @@ mod progress;
 mod run;
 
 pub use dataset::{
-    filter_instances, load_instances, load_instances_file, load_instances_hf, resolve_dataset_path,
-    SwebenchInstance, DATASET_MAPPING,
+    filter_instances, load_instances, load_instances_dir, load_instances_file, load_instances_hf,
+    load_instances_hf_parquet, load_instances_parquet_file, load_instances_path,
+    resolve_dataset_path, SwebenchInstance, DATASET_MAPPING,
 };
 pub use progress::BatchProgress;
 pub use run::{

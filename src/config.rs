@@ -119,6 +119,15 @@ pub struct EnvironmentSection {
     pub run_args: Option<Vec<String>>,
     #[serde(default)]
     pub executable: Option<String>,
+    /// Docker `sleep` duration / container lifetime (e.g. `"2h"`, `"7h"`).
+    #[serde(default)]
+    pub container_timeout: Option<String>,
+    /// Seconds to wait for `docker run` / image pull.
+    #[serde(default)]
+    pub pull_timeout: Option<u64>,
+    /// Command prefix inside the container (default `["bash", "-lc"]`).
+    #[serde(default)]
+    pub interpreter: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
 }

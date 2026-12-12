@@ -16,7 +16,7 @@ pub use singularity::{
 
 use crate::config::EnvironmentSection;
 use crate::error::{AgentFlowError, BashcrabError, Result};
-use crate::model::CommandOutput;
+use crate::model::{Action, CommandOutput};
 use async_trait::async_trait;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -25,8 +25,30 @@ use std::sync::Arc;
 /// Abstraction over where bash commands run.
 #[async_trait]
 pub trait Environment: Send + Sync {
-    /// Execute one action; each call is an independent subprocess / docker exec.
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError>;
+    /// Execute one action (mini: `execute(action, cwd="", *, timeout=None)`).
+    ///
+    /// `cwd` / `timeout` override the environment defaults when `Some`.
+    async fn execute(
+        &self,
+        action: &Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError>;
+
+    /// Convenience: execute a bare command string with default cwd/timeout.
+    async fn execute_command(
+        &self,
+        command: &str,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        self.execute(
+            &Action {
+                command: command.to_string(),
+            },
+            None,
+            None,
+        )
+        .await
+    }
 
     /// Template variables (cwd, uname fields, env, …).
     fn get_template_vars(&self) -> HashMap<String, Value>;
@@ -98,8 +120,40 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
                 forward_env: section.forward_env.clone(),
                 timeout: section.timeout.unwrap_or(defaults.timeout),
                 executable: section.executable.clone().unwrap_or(defaults.executable),
-                run_args: section.run_args.clone().unwrap_or(defaults.run_args),
-                ..defaults
+                run_args: section
+                    .run_args
+                    .clone()
+                    .or_else(|| {
+                        section
+                            .extra
+                            .get("run_args")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    })
+                    .unwrap_or(defaults.run_args),
+                container_timeout: section
+                    .container_timeout
+                    .clone()
+                    .or_else(|| {
+                        section
+                            .extra
+                            .get("container_timeout")
+                            .and_then(|v| v.as_str().map(str::to_string))
+                    })
+                    .unwrap_or(defaults.container_timeout),
+                pull_timeout: section
+                    .pull_timeout
+                    .or_else(|| section.extra.get("pull_timeout").and_then(|v| v.as_u64()))
+                    .unwrap_or(defaults.pull_timeout),
+                interpreter: section
+                    .interpreter
+                    .clone()
+                    .or_else(|| {
+                        section
+                            .extra
+                            .get("interpreter")
+                            .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    })
+                    .unwrap_or(defaults.interpreter),
             };
             Ok(Arc::new(DockerEnvironment::new(dc).await?))
         }
@@ -214,8 +268,11 @@ pub async fn get_environment(section: &EnvironmentSection) -> Result<Arc<dyn Env
             Ok(Arc::new(RemoteEnvironment::new(rc).await?))
         }
         "contree" => Err(BashcrabError::Environment(
-            "ContreeEnvironment is n/a in bashcrab (G30 / PARITY leftovers); \
-             use singularity, bubblewrap, docker, or remote instead"
+            "ContreeEnvironment is missing/blocked (G30): mini requires the Nebius Contree \
+             hosted sandbox API via `contree-sdk` / `contree-client` (OpenAPI client for \
+             https://contree.dev — docs.tokenfactory.nebius.com). There is no local Contree \
+             daemon; a Rust port still needs Contree cloud credentials and their service. \
+             Use docker, singularity, bubblewrap, or remote instead."
                 .into(),
         )),
         other => Err(BashcrabError::Environment(format!(
@@ -384,12 +441,12 @@ mod tests {
             ..Default::default()
         };
         let env = get_environment(&section).await.unwrap();
-        let out = env.execute("echo registry-ok").await.unwrap();
+        let out = env.execute_command("echo registry-ok").await.unwrap();
         assert!(out.output.contains("registry-ok"));
     }
 
     #[tokio::test]
-    async fn contree_is_na() {
+    async fn contree_is_blocked_with_evidence() {
         let section = EnvironmentSection {
             environment_class: Some("contree".into()),
             ..Default::default()
@@ -398,6 +455,52 @@ mod tests {
             .await
             .err()
             .expect("contree should fail");
-        assert!(err.to_string().contains("n/a"), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("blocked") || msg.contains("missing"), "{msg}");
+        assert!(
+            msg.contains("contree-sdk") || msg.contains("contree.dev"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn docker_yaml_fields_roundtrip_section() {
+        // G31: EnvironmentSection carries docker wiring fields from YAML.
+        let yaml = r#"
+environment_class: docker
+cwd: /workspace
+timeout: 180
+container_timeout: "7h"
+pull_timeout: 3600
+executable: docker
+interpreter: ["bash", "-c"]
+run_args: ["--rm", "--network", "none"]
+forward_env: ["HOME"]
+env:
+  PAGER: cat
+"#;
+        let section: EnvironmentSection = serde_yaml::from_str(yaml).unwrap();
+        assert_eq!(section.container_timeout.as_deref(), Some("7h"));
+        assert_eq!(section.pull_timeout, Some(3600));
+        assert_eq!(section.executable.as_deref(), Some("docker"));
+        assert_eq!(
+            section.interpreter.as_deref(),
+            Some(["bash".to_string(), "-c".to_string()].as_slice())
+        );
+        assert_eq!(
+            section.run_args.as_deref(),
+            Some(
+                [
+                    "--rm".to_string(),
+                    "--network".to_string(),
+                    "none".to_string()
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(section.forward_env, vec!["HOME".to_string()]);
+        assert_eq!(section.env.get("PAGER").map(String::as_str), Some("cat"));
+        assert_eq!(section.cwd.as_deref(), Some("/workspace"));
+        assert_eq!(section.timeout, Some(180));
     }
 }

@@ -7,7 +7,7 @@
 use crate::error::{BashcrabError, Result};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tracing::info;
@@ -109,23 +109,34 @@ pub fn resolve_dataset_path(subset: &str) -> String {
     subset.to_string()
 }
 
-/// Load instances (async): local file → cache → HuggingFace datasets-server.
+/// Load instances (async).
+///
+/// Order (G21):
+/// 1. Local file (`.json` / `.jsonl` / `.parquet`)
+/// 2. Local directory of those files
+/// 3. Offline cache under `$BASHCRAB_SWEBENCH_DATA` / `$MSWEA_SWEBENCH_DATA` / `~/.cache/bashcrab/datasets`
+/// 4. HuggingFace datasets-server rows API
+/// 5. HuggingFace hub parquet API fallback
 pub async fn load_instances(subset: &str, split: &str) -> Result<Vec<SwebenchInstance>> {
     let as_path = PathBuf::from(subset);
     if as_path.is_file() {
-        return load_instances_file(&as_path);
+        return load_instances_path(&as_path).await;
+    }
+    if as_path.is_dir() {
+        return load_instances_dir(&as_path).await;
     }
 
     let resolved = resolve_dataset_path(subset);
     if let Some(cached) = find_cached_dataset(subset, &resolved, split) {
         info!(path = %cached.display(), "loading SWE-bench instances from cache");
-        return load_instances_file(&cached);
+        return load_instances_path(&cached).await;
     }
 
     if std::env::var_os("BASHCRAB_SWEBENCH_NO_HF").is_some() {
         return Err(BashcrabError::Config(format!(
             "Cannot load SWE-bench subset `{subset}` (resolved `{resolved}`, split `{split}`): \
-             no local JSON/JSONL and BASHCRAB_SWEBENCH_NO_HF is set."
+             no local JSON/JSONL/parquet (file or directory) and BASHCRAB_SWEBENCH_NO_HF is set. \
+             Export instances or unset BASHCRAB_SWEBENCH_NO_HF to use HuggingFace."
         )));
     }
 
@@ -134,7 +145,77 @@ pub async fn load_instances(subset: &str, split: &str) -> Result<Vec<SwebenchIns
         %split,
         "loading SWE-bench instances via HuggingFace datasets-server"
     );
-    load_instances_hf(&resolved, split, None).await
+    match load_instances_hf(&resolved, split, None).await {
+        Ok(v) => Ok(v),
+        Err(e_rows) => {
+            info!(
+                error = %e_rows,
+                "datasets-server failed; trying HF hub parquet fallback"
+            );
+            match load_instances_hf_parquet(&resolved, split).await {
+                Ok(v) => Ok(v),
+                Err(e_pq) => Err(BashcrabError::Config(format!(
+                    "Failed to load SWE-bench `{subset}` → `{resolved}` split `{split}`.\n\
+                     datasets-server: {e_rows}\n\
+                     hub parquet: {e_pq}\n\
+                     Fix: pass a JSON/JSONL/parquet path or directory, or set \
+                     $BASHCRAB_SWEBENCH_DATA to a cached export."
+                ))),
+            }
+        }
+    }
+}
+
+/// Load from a single file path (json / jsonl / parquet).
+pub async fn load_instances_path(path: &Path) -> Result<Vec<SwebenchInstance>> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "json" | "jsonl" => load_instances_file(path),
+        "parquet" => load_instances_parquet_file(path),
+        _ => {
+            // Try JSON first, then parquet.
+            match load_instances_file(path) {
+                Ok(v) => Ok(v),
+                Err(e_json) => load_instances_parquet_file(path).map_err(|e_pq| {
+                    BashcrabError::Config(format!(
+                        "Cannot parse {}: json/jsonl error: {e_json}; parquet error: {e_pq}",
+                        path.display()
+                    ))
+                }),
+            }
+        }
+    }
+}
+
+/// Load all `.json` / `.jsonl` / `.parquet` files in a directory (non-recursive).
+pub async fn load_instances_dir(dir: &Path) -> Result<Vec<SwebenchInstance>> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "json" | "jsonl" | "parquet"
+                )
+            })
+        })
+        .collect();
+    entries.sort();
+    if entries.is_empty() {
+        return Err(BashcrabError::Config(format!(
+            "No .json/.jsonl/.parquet files in directory {}",
+            dir.display()
+        )));
+    }
+    let mut out = Vec::new();
+    for path in entries {
+        out.extend(load_instances_path(&path).await?);
+    }
+    Ok(out)
 }
 
 /// Fetch all rows for a HuggingFace dataset split via datasets-server (no Python).
@@ -207,6 +288,137 @@ pub async fn load_instances_hf(
         )));
     }
     info!(count = out.len(), dataset, split, "loaded HF instances");
+    Ok(out)
+}
+
+/// Read SWE-bench instances from a local Parquet file (G21).
+pub fn load_instances_parquet_file(path: &Path) -> Result<Vec<SwebenchInstance>> {
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use std::fs::File;
+
+    let file = File::open(path)
+        .map_err(|e| BashcrabError::Config(format!("open parquet {}: {e}", path.display())))?;
+    let reader = SerializedFileReader::new(file)
+        .map_err(|e| BashcrabError::Config(format!("parquet reader {}: {e}", path.display())))?;
+    let schema = reader.metadata().file_metadata().schema_descr();
+    let names: Vec<String> = (0..schema.num_columns())
+        .map(|i| schema.column(i).name().to_string())
+        .collect();
+
+    let mut out = Vec::new();
+    let row_iter = reader
+        .get_row_iter(None)
+        .map_err(|e| BashcrabError::Config(format!("parquet row iter: {e}")))?;
+    for row in row_iter {
+        let row = row.map_err(|e| BashcrabError::Config(format!("parquet row: {e}")))?;
+        let mut map = serde_json::Map::new();
+        for (i, name) in names.iter().enumerate() {
+            if let Some(field) = row.get_column_iter().nth(i) {
+                let v = parquet_field_to_json(field.1);
+                map.insert(name.clone(), v);
+            }
+        }
+        if let Some(inst) = SwebenchInstance::from_hf_row(&Value::Object(map)) {
+            out.push(inst);
+        }
+    }
+    if out.is_empty() {
+        return Err(BashcrabError::Config(format!(
+            "parquet file {} produced 0 instances (need instance_id + problem_statement columns)",
+            path.display()
+        )));
+    }
+    Ok(out)
+}
+
+fn parquet_field_to_json(field: &parquet::record::Field) -> Value {
+    use parquet::record::Field;
+    match field {
+        Field::Null => Value::Null,
+        Field::Bool(b) => Value::Bool(*b),
+        Field::Byte(n) => json!(*n),
+        Field::Short(n) => json!(*n),
+        Field::Int(n) => json!(*n),
+        Field::Long(n) => json!(*n),
+        Field::UByte(n) => json!(*n),
+        Field::UShort(n) => json!(*n),
+        Field::UInt(n) => json!(*n),
+        Field::ULong(n) => json!(*n),
+        Field::Float(n) => json!(*n),
+        Field::Double(n) => json!(*n),
+        Field::Str(s) => Value::String(s.clone()),
+        Field::Bytes(b) => Value::String(String::from_utf8_lossy(b.data()).into_owned()),
+        other => Value::String(format!("{other:?}")),
+    }
+}
+
+/// HF hub parquet listing fallback when datasets-server rows API fails.
+pub async fn load_instances_hf_parquet(
+    dataset: &str,
+    split: &str,
+) -> Result<Vec<SwebenchInstance>> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| BashcrabError::Environment(e.to_string()))?;
+
+    // Hub API expects unescaped `owner/name` in the path.
+    let api = format!("https://huggingface.co/api/datasets/{dataset}/parquet/default/{split}");
+    let resp = client.get(&api).send().await.map_err(|e| {
+        BashcrabError::Config(format!("HF hub parquet list failed for `{dataset}`: {e}"))
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        return Err(BashcrabError::Config(format!(
+            "HF hub parquet HTTP {status}: {body}"
+        )));
+    }
+    let urls: Vec<String> = resp
+        .json()
+        .await
+        .map_err(|e| BashcrabError::Config(format!("HF hub parquet JSON: {e}")))?;
+    if urls.is_empty() {
+        return Err(BashcrabError::Config(format!(
+            "HF hub parquet returned no files for `{dataset}` split `{split}`"
+        )));
+    }
+
+    let cache_root = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("bashcrab")
+        .join("datasets")
+        .join(dataset.replace('/', "__"))
+        .join(split);
+    std::fs::create_dir_all(&cache_root)?;
+
+    let mut out = Vec::new();
+    for (i, url) in urls.iter().enumerate() {
+        let dest = cache_root.join(format!("part-{i}.parquet"));
+        if !dest.exists() {
+            info!(%url, path = %dest.display(), "downloading HF parquet shard");
+            let bytes = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| BashcrabError::Config(format!("download parquet: {e}")))?
+                .bytes()
+                .await
+                .map_err(|e| BashcrabError::Config(format!("download parquet body: {e}")))?;
+            std::fs::write(&dest, &bytes)?;
+        }
+        out.extend(load_instances_parquet_file(&dest)?);
+    }
+    if out.is_empty() {
+        return Err(BashcrabError::Config(format!(
+            "HF hub parquet shards for `{dataset}`/`{split}` produced 0 instances"
+        )));
+    }
+    // Also write a JSON cache for offline reuse.
+    let json_cache = cache_root.join(format!("{split}.json"));
+    if let Ok(text) = serde_json::to_string_pretty(&out) {
+        let _ = std::fs::write(json_cache, text);
+    }
     Ok(out)
 }
 

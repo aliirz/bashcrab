@@ -225,15 +225,25 @@ impl RemoteEnvironment {
 
 #[async_trait]
 impl Environment for RemoteEnvironment {
-    async fn execute(&self, command: &str) -> std::result::Result<CommandOutput, AgentFlowError> {
+    async fn execute(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        let command = action.command.as_str();
         let base = self.config.api_url();
         let url = format!("{base}/execute");
+        let workdir = cwd
+            .filter(|s| !s.is_empty())
+            .unwrap_or(self.config.cwd.as_str());
+        let timeout_secs = timeout.unwrap_or(self.config.timeout);
         let body = json!({
             "command": command,
             "shell": true,
             "check": false,
-            "cwd": self.config.cwd,
-            "timeout": self.config.timeout as f64,
+            "cwd": workdir,
+            "timeout": timeout_secs as f64,
             "merge_output_streams": true,
             "env": if self.config.env.is_empty() {
                 Value::Null
@@ -244,7 +254,7 @@ impl Environment for RemoteEnvironment {
         debug!(%url, %command, "remote execute");
 
         let result = tokio::time::timeout(
-            Duration::from_secs(self.config.timeout + 5),
+            Duration::from_secs(timeout_secs + 5),
             self.client
                 .post(&url)
                 .headers(self.headers())
@@ -329,8 +339,7 @@ impl Environment for RemoteEnvironment {
                 output: String::new(),
                 returncode: -1,
                 exception_info: format!(
-                    "An error occurred while executing the command: TimeoutExpired after {}s",
-                    self.config.timeout
+                    "An error occurred while executing the command: TimeoutExpired after {timeout_secs}s"
                 ),
                 extra: HashMap::from([(
                     "exception_type".into(),
@@ -438,7 +447,7 @@ mod tests {
         .await
         .unwrap();
 
-        let out = env.execute("echo hi").await.unwrap();
+        let out = env.execute_command("echo hi").await.unwrap();
         assert_eq!(out.returncode, 0);
         assert!(out.output.contains("hello-remote"));
         env.cleanup().await.unwrap();
@@ -464,7 +473,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let err = env.execute("submit").await.unwrap_err();
+        let err = env.execute_command("submit").await.unwrap_err();
         assert!(matches!(err, AgentFlowError::Submitted { .. }));
     }
 }
