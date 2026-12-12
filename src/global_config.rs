@@ -451,14 +451,13 @@ mod tests {
     #[test]
     fn set_and_unset_roundtrip() {
         let dir = tempdir().unwrap();
-        std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
-        set_key("MSWEA_MODEL_NAME", "openai/gpt-4o").unwrap();
-        let text = std::fs::read_to_string(global_config_file()).unwrap();
+        let path = dir.path().join(".env");
+        set_key_in_file(&path, "MSWEA_MODEL_NAME", "openai/gpt-4o").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("MSWEA_MODEL_NAME='openai/gpt-4o'"));
-        unset_key("MSWEA_MODEL_NAME").unwrap();
-        let text = std::fs::read_to_string(global_config_file()).unwrap();
+        unset_key_in_file(&path, "MSWEA_MODEL_NAME").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("MSWEA_MODEL_NAME"));
-        std::env::remove_var("BASHCRAB_GLOBAL_CONFIG_DIR");
     }
 
     #[test]
