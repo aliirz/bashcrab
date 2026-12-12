@@ -14,6 +14,7 @@ use crate::error::{AgentFlowError, Result};
 use crate::model::{Message, Model};
 use crate::template::strict_env;
 use crate::trajectory::Trajectory;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -32,6 +33,12 @@ pub struct AgentConfig {
     pub wall_time_limit_seconds: u64,
     pub max_consecutive_format_errors: u32,
     pub output_path: Option<PathBuf>,
+    /// Interactive mode string (`confirm` / `yolo` / `step` / `human`) — G36.
+    pub mode: String,
+    /// Regex patterns; matching actions skip confirmation (G36).
+    pub whitelist_actions: Vec<String>,
+    /// Prompt before accepting completion sentinel (G36).
+    pub confirm_exit: bool,
 }
 
 impl From<&AgentSection> for AgentConfig {
@@ -44,6 +51,9 @@ impl From<&AgentSection> for AgentConfig {
             wall_time_limit_seconds: s.wall_time_limit_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
             output_path: s.output_path.clone(),
+            mode: s.mode.clone(),
+            whitelist_actions: s.whitelist_actions.clone(),
+            confirm_exit: s.confirm_exit,
         }
     }
 }
@@ -87,7 +97,8 @@ impl DefaultAgent {
         self.start.elapsed().as_secs()
     }
 
-    fn get_template_vars(&self) -> HashMap<String, Value> {
+    /// Template context for agent / model observation templates (G36).
+    pub fn get_template_vars(&self) -> HashMap<String, Value> {
         let mut map: HashMap<String, Value> = HashMap::new();
         if let Ok(Value::Object(obj)) = serde_json::to_value(&self.config) {
             for (k, v) in obj {
@@ -124,6 +135,8 @@ impl DefaultAgent {
     }
 
     /// Run with additional template variables merged into the agent context (G36).
+    ///
+    /// Mirrors mini `DefaultAgent.run(task, **kwargs)`.
     pub async fn run_with_vars(
         &mut self,
         task: &str,
@@ -131,6 +144,15 @@ impl DefaultAgent {
     ) -> Result<HashMap<String, String>> {
         self.extra_template_vars.extend(extra);
         self.run(task).await
+    }
+
+    fn action_whitelisted(&self, command: &str) -> bool {
+        self.config.whitelist_actions.iter().any(|pat| {
+            Regex::new(pat)
+                .ok()
+                .map(|re| re.is_match(command))
+                .unwrap_or(false)
+        })
     }
 
     fn add_messages(&mut self, msgs: Vec<Message>) {
@@ -343,7 +365,12 @@ impl DefaultAgent {
             let mut command = action.command.clone();
             let risk = assess_risk(&command);
 
-            let decision = self.ui.confirm_command(&thought, &command, &risk).await;
+            // G36: whitelist regexes skip confirmation (mini InteractiveAgent).
+            let decision = if self.action_whitelisted(&command) {
+                ConfirmDecision::Run
+            } else {
+                self.ui.confirm_command(&thought, &command, &risk).await
+            };
 
             match decision {
                 ConfirmDecision::Run => {}

@@ -115,6 +115,9 @@ pub fn agent_config(output: Option<std::path::PathBuf>) -> AgentConfig {
         wall_time_limit_seconds: 0,
         max_consecutive_format_errors: 3,
         output_path: output,
+        mode: "yolo".into(),
+        whitelist_actions: Vec::new(),
+        confirm_exit: false,
     }
 }
 

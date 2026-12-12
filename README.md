@@ -90,6 +90,17 @@ environment:
 
 Trajectories are written as JSON with `trajectory_format: "mini-swe-agent-1.1"` so mini’s inspector still works (`-o path.traj.json`).
 
+## Cookbook / library bindings (G38)
+
+Minimal bindings example (no TUI):
+
+```bash
+export OPENROUTER_API_KEY=sk-or-...
+cargo run --example hello_world -- -t "Write hello.txt"
+```
+
+See [`docs/cookbook.md`](docs/cookbook.md) for mix-and-match patterns (tool-calling vs text fences, extra template vars, docker, trajectory extras). Test oracle vs mini: [`TEST_ORACLE.md`](TEST_ORACLE.md). Perf notes: [`BENCHMARKS.md`](BENCHMARKS.md).
+
 ## Architecture
 
 ```mermaid
@@ -137,14 +148,14 @@ Interactive mode opens a scrolling **Ledger**:
 | | mini-swe-agent | bashcrab |
 |---|---|---|
 | Language | Python | Rust |
-| Default action style (v2 `mini`) | Native tool calls | Text fences (v1 / textbased philosophy) |
+| Default action style (v2 `mini`) | Native tool calls | Native tool calls (`openrouter`); text fences via `openrouter_textbased` |
 | Model routing | litellm / OpenRouter / Portkey | OpenRouter-first OpenAI-compatible HTTP |
 | Interactive UI | Rich REPL | ratatui Ledger TUI |
 | Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
 | Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
 | Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |
 
-We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. We intentionally default to the textbased fence path (no tool-calling API) as described in mini’s original design notes and `mini_textbased.yaml`, even though mini v2’s default `mini` CLI prefers tool calls.
+We stay faithful to mini’s core bet: **bash only, linear history, independent subprocesses, completion sentinel, templated prompts, cost/step limits**. Default action mode matches mini v2 (`openrouter` tool-calling); keep `openrouter_textbased` for fence-only workflows.
 
 ## License
 
