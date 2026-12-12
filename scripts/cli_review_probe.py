@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Real controlling-terminal regressions from Ali's PR17 review (synthetic HTTP)."""
+"""Real PTY regressions; --frontend-only uses a local deterministic fixture."""
+import argparse
 import fcntl
 import json
 import os
@@ -13,7 +14,7 @@ import tempfile
 import termios
 import threading
 import time
-from cli_parity_probe import Provider
+from cli_parity_probe import Provider, synthetic_env
 import http.server
 
 
@@ -21,10 +22,11 @@ class Terminal:
     def __init__(self, args, env):
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))
+        self.initial_termios = termios.tcgetattr(slave)
         def controlling_terminal():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        self.process = subprocess.Popen(args, env=env, stdin=slave, stdout=slave,
+        self.process = subprocess.Popen(args, env=env, cwd=env['HOME'], stdin=slave, stdout=slave,
                                         stderr=slave, preexec_fn=controlling_terminal)
         os.close(slave)
         self.output = b''
@@ -69,6 +71,122 @@ class Terminal:
             self.process.wait()
         os.close(self.master)
 
+    def assert_restored(self):
+        assert termios.tcgetattr(self.master) == self.initial_termios, 'terminal settings were not restored'
+
+
+def frontend_probes():
+    binary = str(Path('target/debug/bashcrab').resolve())
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        env = synthetic_env(root)
+        (root / 'README.md').write_text('A synthetic calculator with addition and subtraction.\n')
+        config = root / 'config.yaml'
+        output = root / 'trajectory.json'
+        answer = 'This synthetic repository implements calculator addition and subtraction.'
+        args = [binary, '-c', str(config), '-t', 'Summarize this repository without modifying files.', '-o', str(output)]
+        finish = 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'
+
+        def fixture(replies):
+            config.write_text(json.dumps({
+                'agent': {'system_template': 'Synthetic frontend fixture.',
+                          'instance_template': '{{task}}', 'cost_limit': 0, 'confirm_exit': True},
+                'model': {'model_class': 'deterministic', 'model_name': 'fixture', 'outputs': [
+                    {'content': f'{content}\n```mswea_bash_command\n{command}\n```'}
+                    for content, command in replies
+                ]},
+            }))
+
+        for flags, submission in [((), ''), (('--no-tui',), 'done\n')]:
+            fixture([('I will read the repository.', 'cat README.md'),
+                     (answer, finish + ('; echo done' if submission else ''))])
+            child = Terminal(args + list(flags), env)
+            try:
+                child.wait('Enter to confirm')
+                assert b'\x1b[?1049h' not in child.output, 'plain frontend entered alternate screen'
+                prompt_end = len(child.output)
+                child.send(b'\r')
+                child.wait('Enter to confirm', since=prompt_end)
+                child.wait(answer)
+                approval = child.output[prompt_end:].decode(errors='replace')
+                assert approval.index(answer) < approval.index('Enter to confirm')
+                child.send(b'\r')
+                child.wait('Agent wants to finish')
+                before_finish = child.output.decode(errors='replace')
+                assert before_finish.index(answer) < before_finish.index('Agent wants to finish')
+                child.send(b'\r')
+                transcript = child.done()
+                child.assert_restored()
+                assert answer in transcript
+                assert '\x1b[?1049h' not in transcript
+                data = json.loads(output.read_text())
+                assert data['info']['exit_status'] == 'Submitted'
+                assert data['info']['submission'] == submission, data['info']
+                assert data['info']['model_stats']['api_calls'] == 2, 'frontend must not request an extra summary'
+                assert (root / 'README.md').read_text() == 'A synthetic calculator with addition and subtraction.\n'
+                print(f'PASS plain PTY {flags}: answer before finish, submission={submission!r}, scrollback preserved')
+            finally:
+                child.close()
+
+        original, edited = 'echo original-command', 'echo edited-command'
+        fixture([('Inspect the fixture.', original), ('Finished.', finish)])
+        child = Terminal(args + ['--tui'], env)
+        try:
+            child.wait('[Enter] run')
+            assert b'\x1b[?1049h' in child.output, '--tui must enter alternate screen'
+            child.send(b'e')
+            child.wait('[Enter] save & run')
+            edit_end = len(child.output)
+            child.send(b'\x7f' * len(original) + edited.encode() + b'\r')
+            child.wait('[Enter] run', since=edit_end)
+            child.send(b'\r')
+            child.wait('Agent wants to finish')  # Finish uses the shared line prompt.
+            child.send(b'\r')
+            transcript = child.done()
+            child.assert_restored()
+            assert '\x1b[?1049l' in transcript
+            data = json.loads(output.read_text())
+            assert data['info']['exit_status'] == 'Submitted'
+            assert data['messages'][2]['extra']['actions'][0]['command'] == edited
+            assert original not in json.dumps(data['messages'])
+            assert any('edited-command' in m.get('extra', {}).get('raw_output', '') for m in data['messages'])
+            print('PASS explicit Ledger PTY: edit executes and saves edited action; terminal restored')
+        finally:
+            child.close()
+
+        for flags in ([], ['--tui']):
+            fixture([('Must await approval.', 'echo must-not-run'), ('Finished.', finish)])
+            child = Terminal(args + flags, env)
+            try:
+                child.wait('[Enter] run' if flags else 'Enter to confirm')
+                child.send(b'\x03')
+                child.wait('Interrupted. Type a comment/command')
+                interrupt_end = len(child.output)
+                child.send(b'continue\r')
+                child.wait('[Enter] run' if flags else 'Enter to confirm', since=interrupt_end)
+                child.send(b'\r')
+                child.wait('Agent wants to finish')
+                child.send(b'\r')
+                child.done()
+                child.assert_restored()
+                data = json.loads(output.read_text())
+                assert not any('must-not-run' in m.get('extra', {}).get('raw_output', '') for m in data['messages'])
+                print(f'PASS interrupt PTY {flags}: unapproved command skipped; terminal restored')
+            finally:
+                child.close()
+
+        fixture([('Read the fixture.', 'cat README.md'), (answer, finish)])
+        for label, piped_args in [('interactive --tui', args + ['--tui']),
+                                  ('run --tui', [binary, 'run'] + args[1:] + ['--tui'])]:
+            piped = subprocess.run(piped_args, input='\n\n\n', cwd=root, env=env,
+                                   capture_output=True, text=True, timeout=15)
+            transcript = piped.stdout + piped.stderr
+            assert piped.returncode == 0, transcript
+            assert 'Enter to confirm' in transcript and answer in transcript
+            assert '\x1b[?1049h' not in transcript
+            assert json.loads(output.read_text())['info']['exit_status'] == 'Submitted'
+            print(f'PASS piped {label}: plain approval and finish fallback')
+
 
 def run():
     binary = str(Path('target/debug/bashcrab').resolve())
@@ -77,9 +195,7 @@ def run():
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
         server.requests = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('MSWEA_', 'BASHCRAB_'))}
-        env.update(MSWEA_GLOBAL_CONFIG_DIR=str(root), MSWEA_CONFIGURED='true',
-                   OPENROUTER_API_KEY='synthetic', TERM='xterm-256color', NO_COLOR='1')
+        env = synthetic_env(root)
         config = root / 'config.yaml'
         output = root / 'trajectory.json'
         marker = root / 'running'
@@ -88,15 +204,15 @@ def run():
             server.commands = list(commands)
             server.cost = .1
             config.write_text(json.dumps({'agent': {'system_template':'test', 'instance_template':'{{task}}', 'cost_limit':cost, 'confirm_exit':confirm_exit},
-                'model': {'model_class':model_class, 'model_name':'test/mock', 'base_url':f'http://127.0.0.1:{server.server_port}'}}))
+                'model': {'model_class':model_class, 'model_name':'openai/gpt-4o', 'api_key':'synthetic', 'base_url':f'http://127.0.0.1:{server.server_port}'}}))
             args = [binary, '-c', str(config), '-t', 'test', '-o', str(output)]
             if yolo: args += ['-y']
-            if plain: args += ['--no-tui']
+            args += ['--no-tui'] if plain else ['--tui']
             return Terminal(args, env)
         results = []
         try:
             # Exercise BOTH frontends with a real controlling terminal, including
-            # raw-mode Ctrl+C in the default Ledger confirmation card.
+            # raw-mode Ctrl+C in the explicit Ledger confirmation card.
             for plain in (False, True):
                 for comment in (b'\n', b'/h\n/c\n', b'/u\n', b'/m\nmultiline note\x1b\r'):
                     print(f'Interrupt case plain={plain} comment={comment!r}', flush=True)
@@ -220,4 +336,9 @@ def run():
             server.shutdown()
 
 if __name__ == '__main__':
-    run()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--frontend-only', action='store_true')
+    if parser.parse_args().frontend_only:
+        frontend_probes()
+    else:
+        run()

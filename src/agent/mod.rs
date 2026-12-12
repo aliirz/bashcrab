@@ -179,7 +179,7 @@ impl DefaultAgent {
         for m in &msgs {
             self.ui.on_event(AgentEvent::MessageAdded {
                 role: m.role.clone(),
-                content: m.content_str().to_string(),
+                content: m.get_content_string(),
             });
         }
         self.messages.extend(msgs);

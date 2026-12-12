@@ -314,7 +314,7 @@ impl UiSink for PlainUi {
                 print!(
                     "Execute 1 action(s)? Enter to confirm, type comment to reject, or /h to show available commands\n> "
                 );
-                let _ = command; // command shown via prior CommandExecuting event
+                // Commands are shown in the preceding MessageAdded event.
             }
             let _ = io::stdout().flush();
             let Some(raw) = self.read_line(true) else {

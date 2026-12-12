@@ -198,7 +198,7 @@ fn known_top_level(cmd: &str) -> bool {
 }
 
 #[tokio::main]
-async fn main() {
+pub(crate) async fn main() {
     if let Err(error) = run_cli().await {
         std::process::exit(bashcrab::utils::report_cli_error(&error));
     }

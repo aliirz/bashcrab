@@ -19,8 +19,12 @@ use predicates::prelude::*;
 use std::path::Path;
 use tempfile::tempdir;
 
+// Both tests change the global config directory for this test process.
+static CONFIG_DIR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn d073_interactive_history_filename() {
+    let _guard = CONFIG_DIR_LOCK.lock().unwrap();
     let dir = tempdir().unwrap();
     std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
     assert_eq!(
@@ -189,6 +193,7 @@ fn d123_error_loading_status_format() {
 
 #[test]
 fn d183_env_vars_beat_dotenv() {
+    let _guard = CONFIG_DIR_LOCK.lock().unwrap();
     let dir = tempdir().unwrap();
     std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
     let key = "BASHCRAB_D183_PROBE";

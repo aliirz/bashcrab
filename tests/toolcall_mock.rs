@@ -314,3 +314,39 @@ async fn mini_yaml_builtin_resolves_toolcalling() {
     let litellm = cfg.to_model_build_opts().to_litellm_config(class);
     assert_eq!(litellm.action_mode, ActionMode::ToolCalling);
 }
+
+/// mini `DefaultAgent.run` keeps exactly one message per format error (the
+/// rendered error) and does not append the assistant reply. Three consecutive
+/// format errors with `max_consecutive_format_errors: 3` therefore produce
+/// system + user + 3 format-error messages + exit = 6 messages (verified against
+/// mini-swe-agent 04d809c with a stub model).
+#[tokio::test]
+async fn repeated_format_error_history_matches_mini_message_count() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(assistant_response("no tools here", 0.001))
+        .mount(&server)
+        .await;
+
+    let dir = tempdir().unwrap();
+    let mut cfg = agent_config(None);
+    cfg.max_consecutive_format_errors = 3;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+    let result = agent.run("task").await.unwrap();
+    assert_eq!(
+        result.get("exit_status").map(String::as_str),
+        Some("RepeatedFormatError")
+    );
+    let roles: Vec<&str> = agent.messages.iter().map(|m| m.role.as_str()).collect();
+    assert_eq!(
+        roles,
+        vec!["system", "user", "user", "user", "user", "exit"],
+        "format-error history must match mini (one message per format error)"
+    );
+    assert_eq!(agent.messages.len(), 6);
+}

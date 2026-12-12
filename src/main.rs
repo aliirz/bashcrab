@@ -1,4 +1,6 @@
-//! bashcrab CLI — interactive Ledger TUI + non-interactive `run`.
+//! bashcrab CLI — plain output by default, opt-in Ledger TUI.
+
+mod completion;
 
 use anyhow::{bail, Context, Result};
 use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi, LAST_RUN_TRAJ_NAME};
@@ -8,7 +10,6 @@ use bashcrab::global_config::{
     configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
     load_global_dotenv, reload_global_dotenv, set_key, setup_interactive, unset_key,
 };
-use bashcrab::model::OpenRouterModel;
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -84,6 +85,14 @@ struct Cli {
     )]
     cost_limit: Option<f64>,
 
+    /// Install completion for the current shell.
+    #[arg(long, num_args=0..=1, default_missing_value="")]
+    install_completion: Option<String>,
+
+    /// Show completion for the current shell, to copy it or customize the installation.
+    #[arg(long, num_args=0..=1, default_missing_value="")]
+    show_completion: Option<String>,
+
     /// Step limit (0 disables)
     #[arg(long = "step-limit", global = true, hide = true)]
     step_limit: Option<u32>,
@@ -100,7 +109,11 @@ struct Cli {
     #[arg(long = "image", global = true, hide = true)]
     image: Option<String>,
 
-    /// Disable the Ledger TUI; use plain line output
+    /// Use the Ledger command approval UI when input and output are terminals
+    #[arg(long, global = true, conflicts_with = "no_tui")]
+    tui: bool,
+
+    /// Use plain line output (the default; retained for compatibility)
     #[arg(long = "no-tui", global = true, hide = true)]
     no_tui: bool,
 
@@ -162,7 +175,22 @@ async fn run_cli() -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
 
+    let mut command = Cli::command().disable_version_flag(true).arg(
+        clap::Arg::new("version")
+            .long("version")
+            .short('V')
+            .action(clap::ArgAction::Version)
+            .hide(true),
+    );
+    // Shell protocol output must precede any startup output or config side effects.
+    if completion::dispatch(&mut command) {
+        return Ok(());
+    }
+
     bashcrab::global_config::print_startup();
+    if !io::stdin().is_terminal() {
+        eprintln!("Warning: Input is not a terminal (fd=0).");
+    }
     let _ = load_global_dotenv();
     // Touch global stats early so limit banner prints once (mini parity).
     let _ = bashcrab::model::global_model_stats();
@@ -179,26 +207,23 @@ async fn run_cli() -> Result<()> {
         "Output trajectory file [default: {}]",
         global_config_dir().join(LAST_RUN_TRAJ_NAME).display()
     );
-    let matches = Cli::command()
-        .disable_version_flag(true)
-        .arg(
-            clap::Arg::new("version")
-                .long("version")
-                .short('V')
-                .action(clap::ArgAction::Version)
-                .hide(true),
-        )
+    let command = command
         .mut_arg("config", |a| {
             a.help(config_help.clone()).long_help(config_help)
         })
-        .mut_arg("output", |a| a.help(output_help))
-        .try_get_matches()
-        .unwrap_or_else(|e| {
-            let code = if e.use_stderr() { 1 } else { 0 };
-            let _ = e.print();
-            std::process::exit(code);
-        });
+        .mut_arg("output", |a| a.help(output_help));
+    let matches = command.try_get_matches().unwrap_or_else(|e| {
+        let code = if e.use_stderr() { 1 } else { 0 };
+        let _ = e.print();
+        std::process::exit(code);
+    });
     let cli = Cli::from_arg_matches(&matches)?;
+    if let Some(s) = cli.install_completion.as_deref() {
+        return completion::handle(s, true);
+    }
+    if let Some(s) = cli.show_completion.as_deref() {
+        return completion::handle(s, false);
+    }
 
     if let Some(Commands::Config { action }) = &cli.command {
         return run_config_cmd(action);
@@ -297,8 +322,9 @@ async fn run_cli() -> Result<()> {
         }
     };
 
-    // `run` is PlainUi (no TUI) but still defaults to **confirm** unless `-y`.
+    // Ledger is opt-in; `run` and non-terminal streams always use PlainUi.
     let use_tui = interactive_agent
+        && cli.tui
         && !cli.no_tui
         && !matches!(cli.command, Some(Commands::Run { .. }))
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
@@ -430,23 +456,26 @@ async fn run_with_tui(
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
-    let mut or = config.to_openrouter_config();
-    if or.model_name.is_empty() {
-        or.model_name = resolve_model_name(None, config)?;
+    let mut opts = config.to_model_build_opts();
+    if opts
+        .model_name
+        .as_deref()
+        .map(str::is_empty)
+        .unwrap_or(true)
+    {
+        opts.model_name = Some(resolve_model_name(None, config)?);
     }
     if let Ok(ct) = std::env::var("MSWEA_COST_TRACKING") {
-        or.cost_tracking = match ct.as_str() {
-            "ignore_errors" => bashcrab::model::CostTracking::IgnoreErrors,
-            _ => bashcrab::model::CostTracking::Default,
-        };
+        opts.cost_tracking = Some(ct);
     }
     if let Ok(n) = std::env::var("MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT") {
         if let Ok(n) = n.parse() {
-            or.max_retries = n;
+            opts.max_retries = Some(n);
         }
     }
-    let model = OpenRouterModel::new(or).context("create OpenRouter model")?;
-    Ok(Arc::new(model))
+    // D005/D105: one factory honours `model_class` (default litellm) instead of
+    // always building the native OpenRouter client.
+    Ok(bashcrab::model::build_model(opts)?)
 }
 
 fn run_config_cmd(action: &ConfigCmd) -> anyhow::Result<()> {

@@ -30,6 +30,12 @@ pub enum BashcrabError {
     #[error("model error: {0}")]
     Model(String),
 
+    /// A model/provider failure with the mini exception class it maps to.
+    /// `class` becomes the trajectory `exit_status`; `message` becomes the
+    /// exit message (`str(e)` in mini).
+    #[error("{message}")]
+    Api { class: String, message: String },
+
     #[error("environment error: {0}")]
     Environment(String),
 
@@ -41,6 +47,16 @@ pub enum BashcrabError {
 
     #[error("{0}")]
     Other(String),
+}
+
+impl BashcrabError {
+    /// Build a provider/API error carrying a mini exception class name.
+    pub fn api(class: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Api {
+            class: class.into(),
+            message: message.into(),
+        }
+    }
 }
 
 /// Interruptions to the agent loop that carry messages to append.

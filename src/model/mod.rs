@@ -30,7 +30,10 @@ pub use parse::{default_format_error_template, parse_actions, DEFAULT_ACTION_REG
 pub use response_api::{
     bash_tool_response_api, finish_reason_from_responses_api, parse_toolcall_actions_response,
 };
-pub use retry::{backoff_duration, retry_stop_after_attempt, wait_exponential_secs};
+pub use retry::{
+    backoff_duration, is_retryable, retry_model_request, retry_stop_after_attempt,
+    wait_exponential_secs,
+};
 pub use roulette::{InterleavingModel, RouletteModel};
 pub use test_models::DeterministicModel;
 pub use toolcall::{
@@ -125,7 +128,9 @@ fn blocks_to_display_text(blocks: &[Value]) -> String {
 pub struct Message {
     #[serde(default)]
     pub role: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Always serialised, including `null` (mini keeps `content: null` for
+    /// tool-calling assistant turns).
+    #[serde(default)]
     pub content: Option<MessageContent>,
     #[serde(default, skip_serializing_if = "MessageExtra::is_empty")]
     pub extra: MessageExtra,
@@ -196,20 +201,61 @@ impl Message {
         }
     }
 
+    /// Human-readable message, including Chat Completions / Responses tool calls.
+    /// Keep this display projection separate from stored/API message content.
+    pub fn get_content_string(&self) -> String {
+        let mut parts = Vec::new();
+        let content = self.content_str();
+        if !content.is_empty() {
+            parts.push(content.into_owned());
+        }
+        if let Some(Value::Array(calls)) = self.rest.get("tool_calls") {
+            for call in calls {
+                if let Some(arguments) = call.pointer("/function/arguments") {
+                    parts.push(tool_arguments_display_text(arguments));
+                }
+            }
+        }
+        if self.rest.get("type").and_then(Value::as_str) == Some("function_call") {
+            if let Some(arguments) = self.rest.get("arguments") {
+                parts.push(tool_arguments_display_text(arguments));
+            }
+        }
+        parts.join("\n\n")
+    }
+
     /// Serialize for API (strip harness `extra`).
     pub fn to_api_value(&self) -> Value {
         let mut map = serde_json::Map::new();
         if !self.role.is_empty() {
             map.insert("role".into(), Value::String(self.role.clone()));
         }
-        if let Some(c) = &self.content {
-            map.insert("content".into(), c.to_value());
-        }
+        map.insert(
+            "content".into(),
+            self.content
+                .as_ref()
+                .map(MessageContent::to_value)
+                .unwrap_or(Value::Null),
+        );
         for (k, v) in &self.rest {
             map.insert(k.clone(), v.clone());
         }
         Value::Object(map)
     }
+}
+
+fn tool_arguments_display_text(arguments: &Value) -> String {
+    let parsed = arguments
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let arguments = parsed.as_ref().unwrap_or(arguments);
+    let text = arguments
+        .get("command")
+        .and_then(Value::as_str)
+        .or_else(|| arguments.as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| arguments.to_string());
+    format!("```\n{text}\n```")
 }
 
 fn extract_response_output_text(output: &[Value]) -> String {

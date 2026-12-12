@@ -13,7 +13,7 @@ use crate::model::response_api::{
     format_response_observation_messages, message_from_responses_body,
     parse_toolcall_actions_response, prepare_responses_input,
 };
-use crate::model::retry::{backoff_duration, retry_stop_after_attempt};
+use crate::model::retry::{retry_model_request, retry_stop_after_attempt};
 use crate::model::toolcall::{
     bash_tool, default_toolcall_format_error_template, format_toolcall_observation_messages,
     parse_toolcall_actions, ToolCallRef,
@@ -28,12 +28,44 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex;
-use tracing::{debug, warn};
+use tracing::debug;
 
 const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
 const PORTKEY_BASE_URL: &str = "https://api.portkey.ai/v1";
 const REQUESTY_BASE_URL: &str = "https://router.requesty.ai/v1";
 const DEFAULT_MAX_RETRIES: u32 = 10;
+
+/// Python `str(float)` for the cost values mini interpolates.
+fn py_float(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value}")
+    }
+}
+
+/// Python `repr()` for JSON values (single quotes, `None`/`True`/`False`),
+/// so the OpenRouter cost error matches mini byte-for-byte.
+fn python_repr(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(true) => "True".into(),
+        Value::Bool(false) => "False".into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => crate::utils::python_repr(s),
+        Value::Array(items) => {
+            let inner: Vec<String> = items.iter().map(python_repr).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::Object(map) => {
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{}: {}", crate::utils::python_repr(k), python_repr(v)))
+                .collect();
+            format!("{{{}}}", inner.join(", "))
+        }
+    }
+}
 
 /// How to handle missing / zero cost from the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -264,7 +296,19 @@ pub struct OpenRouterModel {
 }
 
 impl OpenRouterModel {
-    pub fn new(config: OpenRouterConfig) -> Result<Self> {
+    pub fn new(mut config: OpenRouterConfig) -> Result<Self> {
+        if config.api_key.as_deref().unwrap_or_default().is_empty() {
+            let env_key = match config.provider {
+                ProviderKind::Portkey => "PORTKEY_API_KEY",
+                ProviderKind::Requesty => "REQUESTY_API_KEY",
+                ProviderKind::OpenRouter => "OPENROUTER_API_KEY",
+                ProviderKind::Generic => "OPENAI_API_KEY",
+            };
+            config.api_key = std::env::var(env_key).ok().filter(|key| !key.is_empty());
+            if config.provider == ProviderKind::Portkey && config.api_key.is_none() {
+                return Err(BashcrabError::Config("Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`.".into()));
+            }
+        }
         if let Some(path) = config.litellm_model_registry.as_deref() {
             if path.is_file() {
                 register_model_registry_file(path).map_err(BashcrabError::Config)?;
@@ -284,35 +328,6 @@ impl OpenRouterModel {
 
     pub fn config(&self) -> &OpenRouterConfig {
         &self.config
-    }
-
-    fn api_key(&self) -> Result<String> {
-        if let Some(k) = &self.config.api_key {
-            if !k.is_empty() {
-                return Ok(k.clone());
-            }
-        }
-        match self.config.provider {
-            ProviderKind::Portkey => std::env::var("PORTKEY_API_KEY").map_err(|_| {
-                BashcrabError::Auth(
-                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `mini-extra config set PORTKEY_API_KEY YOUR_KEY`."
-                        .into(),
-                )
-            }),
-            ProviderKind::Requesty => std::env::var("REQUESTY_API_KEY").map_err(|_| {
-                BashcrabError::Auth(
-                    "REQUESTY_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `mini-extra config set REQUESTY_API_KEY YOUR_KEY`.".into(),
-                )
-            }),
-            ProviderKind::OpenRouter | ProviderKind::Generic => std::env::var("OPENROUTER_API_KEY")
-                .or_else(|_| std::env::var("OPENAI_API_KEY"))
-                .map_err(|_| {
-                    BashcrabError::Auth(
-                        "OPENROUTER_API_KEY not set. Export it or put api_key in the model config. You can permanently set your API key with `mini-extra config set OPENROUTER_API_KEY YOUR_KEY`."
-                            .into(),
-                    )
-                }),
-        }
     }
 
     fn endpoint_url(&self) -> String {
@@ -408,7 +423,7 @@ impl OpenRouterModel {
     }
 
     async fn request_once(&self, input: &[Value]) -> Result<Value> {
-        let key = self.api_key()?;
+        let key = self.config.api_key.as_deref().unwrap_or_default();
         let mut body = match self.config.api_style {
             ApiStyle::ChatCompletions => {
                 let mut body = json!({
@@ -449,142 +464,68 @@ impl OpenRouterModel {
             .client
             .post(self.endpoint_url())
             .header("Content-Type", "application/json");
-        let req = self.apply_auth_headers(req, &key);
+        let req = self.apply_auth_headers(req, key);
         let resp = req.json(&body).send().await?;
 
         let status = resp.status();
         let text = resp.text().await?;
         let code = status.as_u16();
 
-        // G02 / G34: abort immediately on non-retryable client errors
-        // (align with parity-live #10: 400/401/403/404/422 never retry).
-        if code == 401 || code == 403 {
+        // Mini `OpenRouterModel`: only 401 aborts; every other HTTP failure
+        // (including 400/403/404/422) raises OpenRouterAPIError and is retried.
+        if code == 401 {
             let hint = match self.config.provider {
                 ProviderKind::Portkey => {
-                    " You can permanently set your API key with `mini-extra config set PORTKEY_API_KEY YOUR_KEY`."
+                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`."
                 }
                 ProviderKind::Requesty => {
-                    " You can permanently set your API key with `mini-extra config set REQUESTY_API_KEY YOUR_KEY`."
+                    return Err(BashcrabError::api("RequestyAuthenticationError", "Authentication failed. You can permanently set your API key with `bashcrab-extra config set REQUESTY_API_KEY YOUR_KEY`."));
                 }
                 ProviderKind::OpenRouter => {
-                    " You can permanently set your API key with `mini-extra config set OPENROUTER_API_KEY YOUR_KEY`."
+                    "Authentication failed. You can permanently set your API key with `bashcrab-extra config set OPENROUTER_API_KEY YOUR_KEY`."
                 }
                 ProviderKind::Generic => {
-                    " You can permanently set your API key with `mini-extra config set KEY VALUE`."
+                    "Authentication failed. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."
                 }
             };
-            return Err(BashcrabError::Auth(format!(
-                "Authentication failed. {hint}"
-            )));
+            return Err(BashcrabError::api("OpenRouterAuthenticationError", hint));
         }
-        let lower = text.to_lowercase();
-        if lower.contains("context length")
-            || lower.contains("context_length")
-            || lower.contains("maximum context")
-            || lower.contains("context window")
-        {
-            return Err(BashcrabError::Model(format!(
-                "ContextWindowExceeded ({status}): {text}"
-            )));
-        }
-        // Retry only 408, 429, and 5xx (plus transport errors in is_retryable).
         if code == 429 {
-            return Err(BashcrabError::Model(
-                "retryable HTTP 429: Rate limit exceeded".into(),
+            return Err(BashcrabError::api(
+                if self.config.provider == ProviderKind::Requesty {
+                    "RequestyRateLimitError"
+                } else {
+                    "OpenRouterRateLimitError"
+                },
+                "Rate limit exceeded",
             ));
         }
-        if code == 408 || status.is_server_error() {
-            return Err(BashcrabError::Model(format!(
-                "retryable HTTP {code}: {text}"
-            )));
-        }
-        if code == 404 {
-            return Err(BashcrabError::Model(format!("NotFound ({status}): {text}")));
-        }
-        if matches!(code, 400 | 422) || status.is_client_error() {
-            // Invalid model id, bad request, etc. — never retry.
-            return Err(BashcrabError::Model(format!(
-                "ClientError HTTP {code}: {text}"
-            )));
-        }
         if !status.is_success() {
-            return Err(BashcrabError::Model(format!("HTTP {code}: {text}")));
+            // Exact mini `OpenRouterAPIError` text.
+            return Err(BashcrabError::api(
+                if self.config.provider == ProviderKind::Requesty {
+                    "RequestyAPIError"
+                } else {
+                    "OpenRouterAPIError"
+                },
+                format!("HTTP {code}: {text}"),
+            ));
         }
 
-        serde_json::from_str(&text)
-            .map_err(|e| BashcrabError::Model(format!("invalid JSON response: {e}; body={text}")))
-    }
-
-    fn is_retryable(err: &BashcrabError) -> bool {
-        match err {
-            BashcrabError::Auth(_) => false,
-            BashcrabError::Other(s) if s == "interrupted" => false,
-            BashcrabError::Model(s) => {
-                // Only explicit retryable marker (408/429/5xx). Never substring-match bare "400".
-                if let Some(code) = Self::http_code_from_error(s) {
-                    return matches!(code, 408 | 429 | 500..=599);
-                }
-                s.to_lowercase().contains("retryable")
-            }
-            // Transport / network failures are retryable.
-            BashcrabError::Http(_) => true,
-            _ => false,
-        }
-    }
-
-    fn http_code_from_error(s: &str) -> Option<u16> {
-        // Prefer "retryable HTTP NNN" / "ClientError HTTP NNN" / "HTTP NNN"
-        for prefix in [
-            "retryable HTTP ",
-            "ClientError HTTP ",
-            "NotFound (",
-            "HTTP ",
-        ] {
-            if let Some(rest) = s.strip_prefix(prefix) {
-                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-                if let Ok(code) = digits.parse() {
-                    return Some(code);
-                }
-            }
-        }
-        // Fallback: first 3-digit token after "HTTP"
-        if let Some(idx) = s.find("HTTP ") {
-            let rest = &s[idx + 5..];
-            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-            return digits.parse().ok();
-        }
-        None
+        serde_json::from_str(&text).map_err(|e| {
+            BashcrabError::api(
+                "APIError",
+                format!("invalid JSON response: {e}; body={text}"),
+            )
+        })
     }
 
     async fn request_with_retries(&self, messages: &[Value]) -> Result<Value> {
-        let max_retries = retry_stop_after_attempt(self.config.max_retries);
-        let mut attempt = 0u32;
-        loop {
-            tokio::select! {
-                biased;
-                _ = tokio::signal::ctrl_c() => {
-                    return Err(BashcrabError::Other("interrupted".into()));
-                }
-                result = self.request_once(messages) => {
-                    match result {
-                        Ok(v) => return Ok(v),
-                        Err(e) if !Self::is_retryable(&e) => return Err(e),
-                        Err(e) if attempt + 1 >= max_retries => return Err(e),
-                        Err(e) => {
-                            attempt += 1;
-                            let backoff = backoff_duration(attempt, self.config.initial_backoff_ms);
-                            warn!(attempt, ?backoff, error = %e, "model request failed; retrying");
-                            tokio::select! {
-                                _ = tokio::signal::ctrl_c() => {
-                                    return Err(BashcrabError::Other("interrupted".into()));
-                                }
-                                _ = tokio::time::sleep(backoff) => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let max_attempts = retry_stop_after_attempt(self.config.max_retries);
+        retry_model_request(max_attempts, self.config.initial_backoff_ms, || {
+            self.request_once(messages)
+        })
+        .await
     }
 
     fn extract_cost(&self, response: &Value) -> Result<f64> {
@@ -593,7 +534,14 @@ impl OpenRouterModel {
             .and_then(|u| u.get("cost"))
             .and_then(|v| v.as_f64())
             .unwrap_or(0.0);
-        if cost <= 0.0 {
+        if self.config.provider == ProviderKind::Requesty {
+            return if cost == 0.0 {
+                Err(BashcrabError::api("RequestyAPIError", format!("No cost information available from Requesty API for model {}. Cost tracking is required but not provided by the API response.", self.config.model_name)))
+            } else {
+                Ok(cost)
+            };
+        }
+        if cost <= 0.0 && self.config.provider != ProviderKind::OpenRouter {
             let prompt = response
                 .pointer("/usage/prompt_tokens")
                 .or_else(|| response.pointer("/usage/input_tokens"))
@@ -623,27 +571,22 @@ impl OpenRouterModel {
             }
         }
         if cost <= 0.0 && self.config.cost_tracking == CostTracking::Default {
+            // Exact mini `OpenRouterModel._calculate_cost` wording (D287);
+            // mini raises `RuntimeError`, which becomes the exit status.
             let msg = match self.config.provider {
                 ProviderKind::OpenRouter => format!(
-                    "No valid cost information available from OpenRouter API for model {}: \
-                     Usage {:?}, cost {cost}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' \
-                     in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost \
-                     tracking errors (for example for free/local models), more information at \
-                     https://klieret.short.gy/mini-local-models for more details. Still stuck? Please \
-                     open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
-                    self.config.model_name, usage
+                    "No valid cost information available from OpenRouter API for model {}: Usage {}, cost {}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://klieret.short.gy/mini-local-models for more details. Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    self.config.model_name,
+                    usage.map(python_repr).unwrap_or_else(|| "{}".into()),
+                    py_float(cost)
                 ),
                 _ => format!(
-                    "Error calculating cost for model {}: cost must be > 0.0, got {cost}, usage={usage:?}, \
-                     perhaps it's not registered? You can ignore this issue from your config file with \
-                     cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. \
-                     Alternatively check the 'Cost tracking' section in the documentation at \
-                     https://klieret.short.gy/mini-local-models. Still stuck? Please open a github issue at \
-                     https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
-                    self.config.model_name
+                    "Error calculating cost for model {}: Cost must be > 0.0, got {}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://klieret.short.gy/mini-local-models.  Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    self.config.model_name,
+                    py_float(cost)
                 ),
             };
-            return Err(BashcrabError::Model(msg));
+            return Err(BashcrabError::api("RuntimeError", msg));
         }
         Ok(cost.max(0.0))
     }
@@ -651,12 +594,11 @@ impl OpenRouterModel {
     fn to_fatal(err: BashcrabError) -> AgentFlowError {
         let (status, msg) = match &err {
             BashcrabError::Auth(s) => ("AuthenticationError", s.clone()),
-            BashcrabError::Other(s) if s == "interrupted" => ("KeyboardInterrupt", s.clone()),
-            BashcrabError::Model(s) if s.contains("ContextWindowExceeded") => {
-                ("ContextWindowExceeded", s.clone())
-            }
-            BashcrabError::Model(s) if s.contains("NotFound") => ("NotFound", s.clone()),
-            other => ("ModelError", other.to_string()),
+            BashcrabError::Api { class, message } => (class.as_str(), message.clone()),
+            BashcrabError::Other(s) if s == "interrupted" => ("KeyboardInterrupt", String::new()),
+            // Mini wraps `requests.RequestException` in `OpenRouterAPIError`.
+            BashcrabError::Http(e) => ("OpenRouterAPIError", format!("Request failed: {e}")),
+            other => ("Exception", other.to_string()),
         };
         AgentFlowError::fatal(status, msg.clone(), msg)
     }
@@ -724,25 +666,15 @@ impl OpenRouterModel {
         let actions = match actions {
             Ok(a) => a,
             Err(mut err) => {
-                // G12 / D462: keep the assistant turn (incl. reasoning fields) in
-                // history, and persist the full response on the FormatError message.
-                let assistant = Message {
-                    role: "assistant".into(),
-                    content: content.clone(),
-                    extra: MessageExtra {
-                        cost: Some(cost),
-                        timestamp: Some(now_secs()),
-                        response: Some(response.clone()),
-                        ..MessageExtra::default()
-                    },
-                    rest: rest.clone(),
-                };
+                // mini `LitellmModel.query`/`OpenRouterModel.query`: a format error
+                // contributes exactly one message (the rendered error); the assistant
+                // reply is NOT added to history. Cost and raw response ride on that
+                // message via `extra`, matching mini's `e.messages[0]["extra"]`.
                 if let AgentFlowError::Format { messages } = &mut err {
                     if let Some(m) = messages.first_mut() {
                         m.extra.response = Some(response.clone());
                         m.extra.cost = Some(cost);
                     }
-                    messages.insert(0, assistant);
                 }
                 return Err(err);
             }
@@ -802,16 +734,7 @@ impl OpenRouterModel {
     }
 
     fn finalize_cost(&self, response: &Value) -> std::result::Result<f64, AgentFlowError> {
-        let cost = match self.extract_cost(response) {
-            Ok(c) => c,
-            Err(e) if self.config.cost_tracking == CostTracking::IgnoreErrors => {
-                warn!(error = %e, "cost extraction failed; using 0 (ignore_errors)");
-                0.0
-            }
-            Err(e) => return Err(Self::to_fatal(e)),
-        };
-        // Record under async lock in query; here we only compute.
-        Ok(cost)
+        self.extract_cost(response).map_err(Self::to_fatal)
     }
 }
 

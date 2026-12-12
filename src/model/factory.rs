@@ -32,50 +32,109 @@ pub enum ModelClass {
 }
 
 impl ModelClass {
-    pub fn parse(class: Option<&str>) -> std::result::Result<Self, String> {
-        match class.map(str::trim).filter(|s| !s.is_empty()) {
-            // D269: mini defaults empty model_class to litellm (liter-llm in bashcrab).
-            None | Some("") | Some("litellm") | Some("LitellmModel") => Ok(Self::Litellm),
-            Some("openrouter") | Some("OpenRouterModel") => Ok(Self::OpenRouter),
-            Some("openrouter_textbased") | Some("OpenRouterTextbasedModel") => {
-                Ok(Self::OpenRouterTextbased)
-            }
-            Some("openrouter_response") | Some("OpenRouterResponseModel") => {
-                Ok(Self::OpenRouterResponse)
-            }
-            Some("litellm_textbased") | Some("LitellmTextbasedModel") => Ok(Self::LitellmTextbased),
-            Some("litellm_response") | Some("LitellmResponseModel") => Ok(Self::LitellmResponse),
-            Some("portkey") | Some("PortkeyModel") => Ok(Self::Portkey),
-            Some("portkey_response") | Some("PortkeyResponseAPIModel") => Ok(Self::PortkeyResponse),
-            Some("requesty") | Some("RequestyModel") => Ok(Self::Requesty),
-            Some("deterministic") | Some("DeterministicModel") => Ok(Self::Deterministic),
-            Some("roulette")
-            | Some("RouletteModel")
-            | Some("minisweagent.models.extra.roulette.RouletteModel") => Ok(Self::Roulette),
-            Some("interleaving")
-            | Some("InterleavingModel")
-            | Some("minisweagent.models.extra.roulette.InterleavingModel") => {
-                Ok(Self::Interleaving)
-            }
-            Some(other) => Err(format!(
-                "Unknown model class: {other} (resolved to {other}, available: litellm, \
-                 litellm_textbased, litellm_response, openrouter, openrouter_textbased, \
-                 openrouter_response, portkey, portkey_response, requesty, deterministic, \
-                 roulette, interleaving)"
-            )),
-        }
+    /// Mini `_MODEL_CLASS_MAPPING` shortcuts → mini import paths.
+    const MAPPING: &'static [(&'static str, &'static str)] = &[
+        ("litellm", "minisweagent.models.litellm_model.LitellmModel"),
+        (
+            "litellm_textbased",
+            "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel",
+        ),
+        (
+            "litellm_response",
+            "minisweagent.models.litellm_response_model.LitellmResponseModel",
+        ),
+        (
+            "openrouter",
+            "minisweagent.models.openrouter_model.OpenRouterModel",
+        ),
+        (
+            "openrouter_textbased",
+            "minisweagent.models.openrouter_textbased_model.OpenRouterTextbasedModel",
+        ),
+        (
+            "openrouter_response",
+            "minisweagent.models.openrouter_response_model.OpenRouterResponseModel",
+        ),
+        ("portkey", "minisweagent.models.portkey_model.PortkeyModel"),
+        (
+            "portkey_response",
+            "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel",
+        ),
+        (
+            "requesty",
+            "minisweagent.models.requesty_model.RequestyModel",
+        ),
+        (
+            "deterministic",
+            "minisweagent.models.test_models.DeterministicModel",
+        ),
+    ];
+
+    /// Mini `get_model_class` error text, including the shortcut mapping.
+    fn unknown(class: &str, full_path: &str) -> String {
+        let available: Vec<String> = Self::MAPPING
+            .iter()
+            .map(|(k, v)| format!("'{k}': '{v}'"))
+            .collect();
+        format!(
+            "Unknown model class: {class} (resolved to {full_path}, available: {{{}}})",
+            available.join(", ")
+        )
     }
 
-    /// When `model_class` is the litellm default and the model id is `openrouter/...`,
-    /// use the native OpenRouter client (Ali: OpenRouter stays via `openrouter/<model>`).
-    pub fn resolve_for_model_name(self, model_name: Option<&str>) -> Self {
-        let Some(name) = model_name.map(str::trim).filter(|s| !s.is_empty()) else {
-            return self;
+    pub fn parse(class: Option<&str>) -> std::result::Result<Self, String> {
+        let Some(raw) = class.map(str::trim).filter(|s| !s.is_empty()) else {
+            // D269: mini defaults empty model_class to litellm (liter-llm in bashcrab).
+            return Ok(Self::Litellm);
         };
-        if matches!(self, Self::Litellm) && name.starts_with("openrouter/") {
-            return Self::OpenRouter;
-        }
-        self
+        // Mini: `_MODEL_CLASS_MAPPING.get(model_class, model_class)`, then the
+        // class name is the last dotted segment of the resolved path.
+        let full_path = Self::MAPPING
+            .iter()
+            .find(|(k, _)| *k == raw)
+            .map(|(_, v)| *v)
+            .unwrap_or(raw);
+        let leaf = full_path.rsplit('.').next().unwrap_or(full_path);
+        let parsed = match full_path {
+            "minisweagent.models.litellm_model.LitellmModel" => Self::Litellm,
+            "minisweagent.models.litellm_textbased_model.LitellmTextbasedModel" => {
+                Self::LitellmTextbased
+            }
+            "minisweagent.models.litellm_response_model.LitellmResponseModel" => {
+                Self::LitellmResponse
+            }
+            "minisweagent.models.openrouter_model.OpenRouterModel" => Self::OpenRouter,
+            "minisweagent.models.openrouter_textbased_model.OpenRouterTextbasedModel" => {
+                Self::OpenRouterTextbased
+            }
+            "minisweagent.models.openrouter_response_model.OpenRouterResponseModel" => {
+                Self::OpenRouterResponse
+            }
+            "minisweagent.models.portkey_model.PortkeyModel" => Self::Portkey,
+            "minisweagent.models.portkey_response_model.PortkeyResponseAPIModel" => {
+                Self::PortkeyResponse
+            }
+            "minisweagent.models.requesty_model.RequestyModel" => Self::Requesty,
+            "minisweagent.models.test_models.DeterministicModel" => Self::Deterministic,
+            "minisweagent.models.extra.roulette.RouletteModel" => Self::Roulette,
+            "minisweagent.models.extra.roulette.InterleavingModel" => Self::Interleaving,
+            _ => match leaf {
+                "LitellmModel" => Self::Litellm,
+                "LitellmTextbasedModel" => Self::LitellmTextbased,
+                "LitellmResponseModel" => Self::LitellmResponse,
+                "OpenRouterModel" => Self::OpenRouter,
+                "OpenRouterTextbasedModel" => Self::OpenRouterTextbased,
+                "OpenRouterResponseModel" => Self::OpenRouterResponse,
+                "PortkeyModel" => Self::Portkey,
+                "PortkeyResponseAPIModel" => Self::PortkeyResponse,
+                "RequestyModel" => Self::Requesty,
+                "DeterministicModel" => Self::Deterministic,
+                "RouletteModel" => Self::Roulette,
+                "InterleavingModel" => Self::Interleaving,
+                _ => return Err(Self::unknown(raw, full_path)),
+            },
+        };
+        Ok(parsed)
     }
 
     pub fn action_mode(self) -> ActionMode {
@@ -213,13 +272,10 @@ impl ModelBuildOpts {
     /// Build a liter-llm [`LitellmConfig`] for `litellm*` model classes.
     pub fn to_litellm_config(&self, class: ModelClass) -> LitellmConfig {
         let action_mode = class.action_mode();
-        let format_error_template =
-            self.format_error_template
-                .clone()
-                .unwrap_or_else(|| match action_mode {
-                    ActionMode::TextBased => default_format_error_template().to_string(),
-                    ActionMode::ToolCalling => default_toolcall_format_error_template().to_string(),
-                });
+        let format_error_template = self.format_error_template.clone().unwrap_or_else(|| match action_mode {
+            ActionMode::TextBased => "Please always provide EXACTLY ONE action in triple backticks, found {{actions|length}} actions.".into(),
+            ActionMode::ToolCalling => "{{ error }}".into(),
+        });
         let mut cfg = LitellmConfig {
             action_mode,
             api_style: class.api_style(),
@@ -282,9 +338,10 @@ impl ModelBuildOpts {
 
 /// Build a [`Model`] from class + options.
 pub fn build_model(opts: ModelBuildOpts) -> Result<Arc<dyn Model>> {
-    let class = ModelClass::parse(opts.model_class.as_deref())
-        .map_err(BashcrabError::Config)?
-        .resolve_for_model_name(opts.model_name.as_deref());
+    // Mini: an explicit class always wins; the model name never changes it.
+    // `openrouter/<model>` under the default LitellmModel routes through
+    // litellm's OpenRouter provider (prefix stripped there), not the native client.
+    let class = ModelClass::parse(opts.model_class.as_deref()).map_err(BashcrabError::Config)?;
     match class {
         ModelClass::Deterministic => {
             let outputs = opts.outputs.clone().unwrap_or_default();
@@ -372,15 +429,30 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_model_name_selects_native_openrouter() {
-        let c = ModelClass::parse(None)
-            .unwrap()
-            .resolve_for_model_name(Some("openrouter/anthropic/claude-sonnet-4"));
-        assert_eq!(c, ModelClass::OpenRouter);
-        let kept = ModelClass::parse(Some("litellm_response"))
-            .unwrap()
-            .resolve_for_model_name(Some("openrouter/gpt-4o"));
-        assert_eq!(kept, ModelClass::LitellmResponse);
+    fn explicit_class_is_not_overridden_by_model_name() {
+        // D274: default/explicit litellm keeps litellm for openrouter/-prefixed ids.
+        assert_eq!(ModelClass::parse(None).unwrap(), ModelClass::Litellm);
+        assert_eq!(
+            ModelClass::parse(Some("litellm")).unwrap(),
+            ModelClass::Litellm
+        );
+        assert_eq!(
+            ModelClass::parse(Some("minisweagent.models.litellm_model.LitellmModel")).unwrap(),
+            ModelClass::Litellm
+        );
+        assert_eq!(
+            ModelClass::parse(Some("openrouter_textbased")).unwrap(),
+            ModelClass::OpenRouterTextbased
+        );
+    }
+
+    #[test]
+    fn unknown_model_class_matches_mini_error() {
+        let err = ModelClass::parse(Some("nope")).unwrap_err();
+        assert!(
+            err.starts_with("Unknown model class: nope (resolved to nope, available: {"),
+            "message: {err}"
+        );
     }
 
     #[test]

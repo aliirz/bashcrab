@@ -34,6 +34,10 @@ fn g02_missing_api_key_exits_nonzero_quickly() {
             "5",
         ])
         .env_remove("OPENROUTER_API_KEY")
+        .env_remove("OPENAI_API_KEY")
+        .env_remove("ANTHROPIC_API_KEY")
+        .env("MSWEA_GLOBAL_CONFIG_DIR", dir.path())
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path())
         .env("BASHCRAB_COST_TRACKING", "ignore_errors")
         .assert()
         .failure();
@@ -61,7 +65,7 @@ fn g02_missing_api_key_exits_nonzero_quickly() {
 }
 
 #[tokio::test]
-async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
+async fn g02_g34_http_400_invalid_model_retries_then_propagates() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -70,7 +74,7 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
                 r#"{"error":{"message":"no/such-model-xyz is not a valid model"}}"#,
             ),
         )
-        .expect(1) // must not retry
+        .expect(2) // stop_after_attempt(2)
         .mount(&server)
         .await;
 
@@ -81,8 +85,8 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         base_url: server.uri(),
         api_key: Some("test-key".into()),
         cost_tracking: CostTracking::IgnoreErrors,
-        max_retries: 10,
-        initial_backoff_ms: 50,
+        max_retries: 2,
+        initial_backoff_ms: 20,
         timeout_secs: 5,
         ..Default::default()
     })
@@ -119,15 +123,7 @@ async fn g02_g34_http_400_invalid_model_aborts_without_retry_spin() {
         "400 must fail fast; took {:?}",
         started.elapsed()
     );
-    let status = result.info.exit_status.as_str();
-    let sub = result.info.submission.clone();
-    assert!(
-        status == "ModelError"
-            || sub.contains("ClientError")
-            || sub.contains("400")
-            || status.contains("400"),
-        "got status={status} submission={sub}"
-    );
+    assert_eq!(result.info.exit_status, "OpenRouterAPIError");
 }
 
 #[tokio::test]
@@ -168,7 +164,7 @@ async fn g34_retries_429_but_not_forever() {
 }
 
 #[tokio::test]
-async fn g12_null_content_with_reasoning_keeps_assistant_in_history() {
+async fn g12_null_content_keeps_reasoning_in_rejected_response_only() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
@@ -203,16 +199,24 @@ async fn g12_null_content_with_reasoning_keeps_assistant_in_history() {
         agent_config(None),
     );
     let _ = agent.run("task").await;
-    let assistant = agent
+    let rejected = agent
         .messages
         .iter()
-        .find(|m| m.role == "assistant")
-        .expect("assistant message must be kept on format error");
-    assert!(
-        assistant.rest.contains_key("reasoning")
-            || assistant.rest.contains_key("reasoning_content"),
-        "provider reasoning fields must round-trip in rest: {:?}",
-        assistant.rest
+        .filter(|m| m.extra.interrupt_type.as_deref() == Some("FormatError"))
+        .collect::<Vec<_>>();
+    assert_eq!(rejected.len(), 2);
+    for message in rejected {
+        let provider = &message.extra.response.as_ref().unwrap()["choices"][0]["message"];
+        assert_eq!(provider["reasoning_content"], "thinking hard");
+        assert_eq!(provider.get("content"), Some(&serde_json::Value::Null));
+    }
+    assert_eq!(
+        agent
+            .messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .count(),
+        1
     );
 }
 
@@ -248,8 +252,9 @@ fn risk_rm_quoting() {
 #[test]
 fn g04_confirm_without_tty_refuses() {
     let dir = tempdir().unwrap();
-    // Without a TTY, confirm mode must fail closed (no interactive confirm).
-    // Missing API key also exits non-zero (exit=1) before confirm — both are failure.
+    // Exercise the confirmation prompt itself, independently of provider keys.
+    let cfg = dir.path().join("confirm.yaml");
+    std::fs::write(&cfg, "agent:\n  mode: confirm\nmodel:\n  model_class: deterministic\n  outputs:\n    - extra:\n        actions:\n          - command: echo not-confirmed\n").unwrap();
     let assert = assert_cmd::Command::cargo_bin("bashcrab")
         .unwrap()
         .args([
@@ -259,7 +264,7 @@ fn g04_confirm_without_tty_refuses() {
             "test/mock",
             "--no-tui",
             "-c",
-            "agent.mode=confirm",
+            cfg.to_str().unwrap(),
             "-o",
             dir.path().join("t.traj.json").to_str().unwrap(),
         ])
@@ -273,11 +278,7 @@ fn g04_confirm_without_tty_refuses() {
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
     let combined = format!("{stderr}{stdout}");
     assert!(
-        combined.contains("refusing to run unconfirmed")
-            || combined.contains("TTY")
-            || combined.contains("Authentication")
-            || combined.contains("OPENROUTER_API_KEY")
-            || combined.contains("exit_status=AuthenticationError"),
+        combined.contains("Aborted."),
         "unexpected output: {combined}"
     );
 }

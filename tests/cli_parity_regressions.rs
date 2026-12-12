@@ -438,7 +438,9 @@ fn review_environment_error_prints_config_specs_before_value_error() {
         "{stdout}"
     );
     assert!(
-        stderr.starts_with("ValueError: Unknown environment type:"),
+        stderr.starts_with(
+            "Warning: Input is not a terminal (fd=0).\nValueError: Unknown environment type:"
+        ),
         "{stderr}"
     );
     assert!(!stderr.contains("config error:"));

@@ -1,6 +1,70 @@
 //! Model query retry helpers (mini `utils/retry.py`, G34).
 
+use crate::error::{BashcrabError, Result};
 use std::time::Duration;
+use tracing::warn;
+
+/// Mini exception classes that abort the retry loop immediately
+/// (`LitellmModel.abort_exceptions`) plus Bashcrab config/interrupt errors.
+pub fn is_retryable(err: &BashcrabError) -> bool {
+    match err {
+        BashcrabError::Auth(_) | BashcrabError::Config(_) | BashcrabError::Model(_) => false,
+        BashcrabError::Api { class, .. } => !matches!(
+            class.as_str(),
+            "UnsupportedParamsError"
+                | "NotFoundError"
+                | "PermissionDeniedError"
+                | "ContextWindowExceededError"
+                | "AuthenticationError"
+                | "OpenRouterAuthenticationError"
+                | "RequestyAuthenticationError"
+                | "KeyboardInterrupt"
+        ),
+        BashcrabError::Other(s) if s == "interrupted" => false,
+        BashcrabError::Other(_) => false,
+        BashcrabError::Http(_) => true,
+        _ => false,
+    }
+}
+
+/// Mini `utils/retry.py`: retry every failure except `is_retryable`'s abort list,
+/// `stop_after_attempt(max_attempts)`, `wait_exponential(multiplier=1, min=4, max=60)`.
+pub async fn retry_model_request<T, F, Fut>(
+    max_attempts: u32,
+    initial_backoff_ms: u64,
+    mut attempt_fn: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let max_attempts = max_attempts.max(1);
+    let mut attempt = 0u32;
+    loop {
+        tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => {
+                return Err(BashcrabError::Other("interrupted".into()));
+            }
+            result = attempt_fn() => match result {
+                Ok(value) => return Ok(value),
+                Err(e) if !is_retryable(&e) => return Err(e),
+                Err(e) if attempt + 1 >= max_attempts => return Err(e),
+                Err(e) => {
+                    attempt += 1;
+                    let backoff = backoff_duration(attempt, initial_backoff_ms);
+                    warn!(attempt, ?backoff, error = %e, "model request failed; retrying");
+                    tokio::select! {
+                        _ = tokio::signal::ctrl_c() => {
+                            return Err(BashcrabError::Other("interrupted".into()));
+                        }
+                        _ = tokio::time::sleep(backoff) => {}
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// `MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` (default 10).
 pub fn retry_stop_after_attempt(config_default: u32) -> u32 {

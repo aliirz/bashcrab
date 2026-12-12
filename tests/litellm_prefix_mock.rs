@@ -194,3 +194,57 @@ fn factory_litellm_config_keeps_prefixes() {
         assert!(cfg.base_url.is_none());
     }
 }
+
+/// mini retries HTTP 400 (litellm `BadRequestError` is not in
+/// `LitellmModel.abort_exceptions`) and, after the attempt budget, surfaces the
+/// provider exception class. bashcrab must do the same: `BadRequestError`, not
+/// a generic `ModelError`/`APIError`.
+#[tokio::test]
+async fn litellm_http_400_surfaces_bad_request_error_after_retries() {
+    use bashcrab::AgentFlowError;
+    use wiremock::matchers::header;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(header("authorization", "Bearer test-key"))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {"message": "no/such-model-xyz is not a valid model"}
+        })))
+        .expect(2) // mini stop_after_attempt(2) counts the initial request
+        .mount(&server)
+        .await;
+
+    let mut cfg = LitellmConfig {
+        model_name: "openai/no-such-model-xyz".into(),
+        api_key: Some("test-key".into()),
+        cost_tracking: CostTracking::IgnoreErrors,
+        max_retries: 2,
+        test_initial_backoff_ms: Some(10),
+        timeout_secs: 15,
+        action_mode: ActionMode::ToolCalling,
+        ..Default::default()
+    };
+    cfg.push_provider(
+        "mock-openai",
+        format!("{}/v1", server.uri()),
+        vec!["openai/".to_string()],
+    );
+    let model = LitellmModel::new(cfg).expect("litellm model");
+
+    let err = model
+        .query(&[Message::user("say hi")])
+        .await
+        .expect_err("400 must fail after retries");
+    match err {
+        AgentFlowError::Fatal { messages } => {
+            let exit = &messages[0];
+            assert_eq!(exit.extra.exit_status.as_deref(), Some("BadRequestError"));
+            assert_eq!(
+                exit.content_str(),
+                "litellm.BadRequestError: OpenAIException - no/such-model-xyz is not a valid model"
+            );
+        }
+        other => panic!("expected fatal BadRequestError, got {other:?}"),
+    }
+}
