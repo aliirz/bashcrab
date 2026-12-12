@@ -137,7 +137,7 @@ impl DefaultAgent {
         for m in &msgs {
             self.ui.on_event(AgentEvent::MessageAdded {
                 role: m.role.clone(),
-                content: m.content_str().to_string(),
+                content: m.content_str().into_owned(),
             });
         }
         self.messages.extend(msgs);
@@ -336,7 +336,7 @@ impl DefaultAgent {
             return Ok(());
         }
 
-        let thought = extract_thought(message.content_str());
+        let thought = extract_thought(message.content_str().as_ref());
         let mut outputs = Vec::new();
 
         for action in &actions {

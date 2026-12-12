@@ -1,10 +1,7 @@
 //! YAML configuration loading (mini-swe-agent compatible layout).
 
 use crate::error::{BashcrabError, Result};
-use crate::model::{
-    default_format_error_template, default_toolcall_format_error_template, ActionMode,
-    CostTracking, OpenRouterConfig,
-};
+use crate::model::{ModelBuildOpts, ModelClass, OpenRouterConfig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -102,6 +99,21 @@ pub struct ModelSection {
     pub max_retries: Option<u32>,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub set_cache_control: Option<String>,
+    #[serde(default)]
+    pub multimodal_regex: Option<String>,
+    /// Portkey provider hint (G32).
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Deterministic model canned outputs (G33).
+    #[serde(default)]
+    pub outputs: Option<Vec<serde_json::Value>>,
+    /// Roulette / interleaving nested model configs (G33).
+    #[serde(default)]
+    pub model_kwargs_list: Option<Vec<std::collections::HashMap<String, serde_json::Value>>>,
+    #[serde(default)]
+    pub sequence: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -196,50 +208,32 @@ impl AppConfig {
         serde_yaml::from_value(root).map_err(Into::into)
     }
 
+    pub fn to_model_build_opts(&self) -> ModelBuildOpts {
+        ModelBuildOpts {
+            model_name: self.model.model_name.clone(),
+            model_class: self.model.model_class.clone(),
+            base_url: self.model.base_url.clone(),
+            api_key: self.model.api_key.clone(),
+            model_kwargs: self.model.model_kwargs.clone(),
+            action_regex: self.model.action_regex.clone(),
+            format_error_template: self.model.format_error_template.clone(),
+            observation_template: self.model.observation_template.clone(),
+            cost_tracking: self.model.cost_tracking.clone(),
+            max_retries: self.model.max_retries,
+            timeout_secs: self.model.timeout_secs,
+            set_cache_control: self.model.set_cache_control.clone(),
+            multimodal_regex: self.model.multimodal_regex.clone(),
+            portkey_provider: self.model.provider.clone(),
+            outputs: self.model.outputs.clone(),
+            nested_models: self.model.model_kwargs_list.clone(),
+            interleaving_sequence: self.model.sequence.clone(),
+        }
+    }
+
     pub fn to_openrouter_config(&self) -> OpenRouterConfig {
-        // G10: model_class selects tool-calling (default) vs text fences.
-        let action_mode = ActionMode::from_model_class(self.model.model_class.as_deref())
-            .unwrap_or(ActionMode::ToolCalling);
-        let format_error_template =
-            self.model
-                .format_error_template
-                .clone()
-                .unwrap_or_else(|| match action_mode {
-                    ActionMode::TextBased => default_format_error_template().to_string(),
-                    ActionMode::ToolCalling => default_toolcall_format_error_template().to_string(),
-                });
-        let mut cfg = OpenRouterConfig {
-            action_mode,
-            format_error_template,
-            ..OpenRouterConfig::default()
-        };
-        if let Some(name) = &self.model.model_name {
-            cfg.model_name = name.clone();
-        }
-        if let Some(url) = &self.model.base_url {
-            cfg.base_url = url.clone();
-        }
-        cfg.api_key = self.model.api_key.clone();
-        cfg.model_kwargs = self.model.model_kwargs.clone();
-        if let Some(r) = &self.model.action_regex {
-            cfg.action_regex = r.clone();
-        }
-        if let Some(t) = &self.model.observation_template {
-            cfg.observation_template = t.clone();
-        }
-        if let Some(c) = &self.model.cost_tracking {
-            cfg.cost_tracking = match c.as_str() {
-                "ignore_errors" => CostTracking::IgnoreErrors,
-                _ => CostTracking::Default,
-            };
-        }
-        if let Some(n) = self.model.max_retries {
-            cfg.max_retries = n;
-        }
-        if let Some(t) = self.model.timeout_secs {
-            cfg.timeout_secs = t;
-        }
-        cfg
+        let class =
+            ModelClass::parse(self.model.model_class.as_deref()).unwrap_or(ModelClass::OpenRouter);
+        self.to_model_build_opts().to_openrouter_config(class)
     }
 
     /// Resolve config path: explicit, else bundled default.

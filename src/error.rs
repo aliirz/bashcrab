@@ -133,7 +133,7 @@ impl AgentFlowError {
         content: impl Into<String>,
         interrupt_type: impl Into<String>,
     ) -> Self {
-        let mut msg = Message::user(content);
+        let mut msg = Message::user(content.into());
         msg.extra.interrupt_type = Some(interrupt_type.into());
         Self::UserInterruption {
             messages: vec![msg],

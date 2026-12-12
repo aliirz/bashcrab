@@ -19,11 +19,10 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 | Status | Count |
 |--------|------:|
-| Done | 14 (G01–G10, G13 partial→Done path, G18, G35; see table) |
-| Partial | G12, G14, G15–G17, G19, G25, G31, G36–G37 |
-| Missing / in flight | G11, G20–G24, G26–G29, G32–G34, G38, BENCHMARKS |
+| Done | G01–G11, G12–G14, G18, G32–G35 (see table) |
+| Partial | G15–G17, G19, G25, G31, G36–G37 |
+| Missing / in flight | G20–G24, G26–G29, G30, G38, BENCHMARKS |
 | Intentionally different | GitHub issue mode, visual `-v` only |
-| G30 Contree | **In progress** — uses public [`contree-sdk`](https://github.com/nebius/contree-sdk) / [contree.dev](https://contree.dev); not proprietary-closed. Implement against SDK protocol (or document blocked only if API unreachable). |
 
 ## P0 — correctness in claimed behaviour
 
@@ -44,10 +43,10 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | ID | Item | Status |
 |----|------|--------|
 | G10 | Native tool-calling (v2 **DEFAULT**) | **Done** (`openrouter` / `ActionMode::ToolCalling`; `openrouter_textbased` kept) |
-| G11 | Responses API model classes | **Missing** |
-| G12 | Full provider message round-trip | **Partial** (`rest` + Anthropic thinking reorder; content still string — list-of-blocks in flight) |
+| G11 | Responses API model classes | **Done** (`openrouter_response` / `litellm_response` / `portkey_response`; POST `/responses`, `BASH_TOOL_RESPONSE_API`, `function_call`→actions with `call_id`, observations `function_call_output`, `incomplete`+`max_output_tokens`→`length`, `format_message` `{type:message,role,content:[{type:input_text,text}]}`) |
+| G12 | Full provider message round-trip | **Done** (`MessageContent` string|blocks; `to_api_value` strips `extra`; Anthropic thinking reorder before send) |
 | G13 | Prompt-cache control | **Done** (`set_cache_control` + Claude auto-default) |
-| G14 | Multimodal content | **Partial** (expand helper + config wired; Message.content list I/O pending) |
+| G14 | Multimodal content | **Done** (`multimodal_regex` → OpenAI content parts; empty disables; wired in `format_message` / prepare / observations) |
 | G15 | Config resolution & builtins | **Partial** (key=value + layered) |
 | G16 | CLI flag parity | **Partial** |
 | G17 | Global config / `.env` / MSWEA_* | **Partial** (`MSWEA_COST_TRACKING`, retry env) |
@@ -58,7 +57,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G22 | swebench-single | **Missing** |
 | G23 | Trajectory inspector | **Missing** |
 | G24 | `mini-extra` dispatcher | **Missing** |
-| G25 | Port mini tests as oracle | **Partial** (P0 tests added) |
+| G25 | Port mini tests as oracle | **Partial** (P0 + models wiremock/unit) |
 
 ## P2 / P3
 
@@ -70,7 +69,9 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G29 | SWE-ReX Docker/Modal | **Missing** |
 | G30 | ConTree | **Missing** (implementable via public contree-sdk — not intentionally different) |
 | G31 | Docker/env config wiring | **Partial** |
-| G32–G34 | Extra models / meta / retry | **Missing** (models PR in flight) |
+| G32 | Portkey / Requesty / provider-prefix routing | **Done** (`portkey`+`portkey_response`, `requesty`, LiteLLM-style prefixes `anthropic/`/`openai/`/`gemini/`/`deepseek/`/`hosted_vllm/` pass through) |
+| G33 | Roulette / Interleaving / Deterministic | **Done** (`model_class` deterministic / roulette / interleaving) |
+| G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential) |
 | G35 | StrictUndefined | **Done** |
 | G36–G37 | Template vars / traj save merge | **Partial** |
 | G38 | Docs/examples | **Partial** (`examples/hello_world.rs`) |
@@ -79,8 +80,8 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 
 1. **#6** `parity-p0` — G01–G09 — CI green https://github.com/aliirz/bashcrab/actions/runs/48951099655
 2. **#7** `parity-toolcall` — G10 — CI green https://github.com/aliirz/bashcrab/actions/runs/48951535816
-3. **parity-agent** — G13/G14/G18/G35/G36–G37 (this branch) — stacks on #7
-4. **parity-models** — G11–G12 finish, G32–G34 — stacks on toolcall/agent
+3. **#9** `parity-agent` — G13/G14 helpers, G18, G35, G36–G37 — stacks on #7
+4. **parity-models** — G11–G12 finish, G14 e2e, G32–G34 — stacks on agent / #9
 5. **#5** `parity-swebench` — G20–G22, G21, G26–G31 (incl. Contree) — rebase after #6/#7
 6. **#3** `parity-extras` — G15–G19, G23–G24 — rebase after #6/#7
 7. **parity-benchmarks** — G25 remainder, G38, BENCHMARKS.md

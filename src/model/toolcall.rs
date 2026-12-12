@@ -1,7 +1,7 @@
 //! Native tool-calling action parse / observation format (mini v2 default, G10).
 
 use crate::error::AgentFlowError;
-use crate::model::{Action, CommandOutput, Message, MessageExtra};
+use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra};
 use crate::template::strict_env;
 use minijinja::context;
 use serde_json::{json, Value};
@@ -207,7 +207,7 @@ pub fn format_toolcall_observation_messages(
 
         results.push(Message {
             role: role.into(),
-            content: Some(content),
+            content: Some(MessageContent::Text(content)),
             extra: MessageExtra {
                 raw_output: Some(output.output.clone()),
                 returncode: Some(output.returncode),

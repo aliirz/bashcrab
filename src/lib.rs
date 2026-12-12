@@ -17,7 +17,10 @@ pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};
 pub use config::AppConfig;
 pub use env::{DockerEnvironment, Environment, LocalEnvironment};
 pub use error::{AgentFlowError, BashcrabError};
-pub use model::{ActionMode, Message, Model, OpenRouterModel};
+pub use model::{
+    build_model, ActionMode, ApiStyle, Message, MessageContent, MessageExtra, Model, ModelClass,
+    OpenRouterModel, ProviderKind,
+};
 pub use trajectory::Trajectory;
 
 /// Crate version string (also written into trajectories).

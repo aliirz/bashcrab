@@ -6,7 +6,7 @@ use bashcrab::config::AppConfig;
 use bashcrab::env::{
     DockerEnvironment, DockerEnvironmentConfig, LocalEnvironment, LocalEnvironmentConfig,
 };
-use bashcrab::model::{OpenRouterConfig, OpenRouterModel};
+use bashcrab::model::{build_model as factory_build_model, ModelClass, OpenRouterConfig};
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{Parser, Subcommand};
@@ -264,24 +264,26 @@ async fn run_with_tui(
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {
-    // Fail fast on unknown model_class (G10 / G16).
-    if let Err(e) =
-        bashcrab::model::ActionMode::from_model_class(config.model.model_class.as_deref())
-    {
-        anyhow::bail!("{e}");
-    }
-    let mut or = config.to_openrouter_config();
-    if or.model_name.is_empty() || or.model_name == OpenRouterConfig::default().model_name {
+    // Fail fast on unknown model_class (G10 / G16 / G32–G33).
+    ModelClass::parse(config.model.model_class.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let mut opts = config.to_model_build_opts();
+    let default_name = OpenRouterConfig::default().model_name;
+    let needs_name = opts
+        .model_name
+        .as_ref()
+        .map(|n| n.is_empty() || n == &default_name)
+        .unwrap_or(true);
+    if needs_name {
         if let Ok(m) = std::env::var("BASHCRAB_MODEL") {
-            or.model_name = m;
+            opts.model_name = Some(m);
         } else if let Ok(m) =
             std::env::var("MSWEA_MODEL_NAME").or_else(|_| std::env::var("MSWEA_MODEL"))
         {
-            or.model_name = m;
+            opts.model_name = Some(m);
         }
     }
-    let model = OpenRouterModel::new(or).context("create OpenRouter model")?;
-    Ok(Arc::new(model))
+    factory_build_model(opts).map_err(Into::into)
 }
 
 async fn build_env(config: &AppConfig) -> Result<Arc<dyn Environment>> {

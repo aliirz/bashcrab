@@ -11,10 +11,13 @@ const DEFAULT_PATTERN: &str = concat!(
     r"</MSWEA_MULTIMODAL_CONTENT>"
 );
 
-/// Expand multimodal markers in a message object. Empty `pattern` disables.
-pub fn expand_multimodal_content(mut msg: Value, pattern: &str) -> Result<Value, String> {
+/// Expand multimodal markers. Empty `pattern` disables (returns content unchanged).
+///
+/// Matches mini `openai_multimodal.expand_multimodal_content`: non-empty pattern
+/// converts string content to a list of parts (even when no markers match).
+pub fn expand_multimodal_content(content: Value, pattern: &str) -> Result<Value, String> {
     if pattern.is_empty() {
-        return Ok(msg);
+        return Ok(content);
     }
     let re = if pattern == "default" || pattern == DEFAULT_PATTERN {
         static RE: OnceLock<Regex> = OnceLock::new();
@@ -23,21 +26,33 @@ pub fn expand_multimodal_content(mut msg: Value, pattern: &str) -> Result<Value,
     } else {
         Regex::new(pattern).map_err(|e| format!("invalid multimodal_regex: {e}"))?
     };
+    Ok(expand_with_re(content, &re))
+}
 
-    let Some(content) = msg
-        .get("content")
-        .and_then(|c| c.as_str())
-        .map(str::to_string)
-    else {
-        return Ok(msg);
-    };
-    if !re.is_match(&content) {
-        return Ok(msg);
+fn expand_with_re(content: Value, re: &Regex) -> Value {
+    match content {
+        Value::String(s) => Value::Array(expand_content_string(&s, re)),
+        Value::Array(arr) => Value::Array(
+            arr.into_iter()
+                .map(|item| expand_with_re(item, re))
+                .collect(),
+        ),
+        Value::Object(mut map) => {
+            if let Some(inner) = map.remove("content") {
+                map.insert("content".into(), expand_with_re(inner, re));
+            }
+            Value::Object(map)
+        }
+        other => Value::String(other.to_string()),
     }
+}
 
+fn expand_content_string(content: &str, re: &Regex) -> Vec<Value> {
     let mut parts: Vec<Value> = Vec::new();
     let mut last = 0usize;
-    for caps in re.captures_iter(&content) {
+    let mut matched = false;
+    for caps in re.captures_iter(content) {
+        matched = true;
         let m = caps.get(0).unwrap();
         if m.start() > last {
             let text = &content[last..m.start()];
@@ -50,15 +65,17 @@ pub fn expand_multimodal_content(mut msg: Value, pattern: &str) -> Result<Value,
             .map(|x| x.as_str().trim())
             .unwrap_or("image_url");
         let payload = caps.get(2).map(|x| x.as_str().trim()).unwrap_or("");
+        // Mini only emits structured parts for image_url; unknown types are skipped.
         if ctype == "image_url" {
             parts.push(json!({
                 "type": "image_url",
                 "image_url": { "url": payload }
             }));
-        } else {
-            parts.push(json!({"type": "text", "text": payload}));
         }
         last = m.end();
+    }
+    if !matched {
+        return vec![json!({"type": "text", "text": content})];
     }
     if last < content.len() {
         let text = &content[last..];
@@ -66,10 +83,7 @@ pub fn expand_multimodal_content(mut msg: Value, pattern: &str) -> Result<Value,
             parts.push(json!({"type": "text", "text": text}));
         }
     }
-    if let Some(obj) = msg.as_object_mut() {
-        obj.insert("content".into(), Value::Array(parts));
-    }
-    Ok(msg)
+    parts
 }
 
 #[allow(dead_code)]
@@ -98,5 +112,12 @@ mod tests {
         let msg = json!({"role":"user","content":"<MSWEA_MULTIMODAL_CONTENT><CONTENT_TYPE>image_url</CONTENT_TYPE>u</MSWEA_MULTIMODAL_CONTENT>"});
         let out = expand_multimodal_content(msg.clone(), "").unwrap();
         assert_eq!(out, msg);
+    }
+
+    #[test]
+    fn non_empty_pattern_wraps_plain_text() {
+        let msg = json!({"role": "user", "content": "hello"});
+        let out = expand_multimodal_content(msg, "default").unwrap();
+        assert_eq!(out["content"], json!([{"type": "text", "text": "hello"}]));
     }
 }
