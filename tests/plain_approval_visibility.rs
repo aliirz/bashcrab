@@ -53,7 +53,11 @@ fn check_approval_display(message: Value, commands: &[&str]) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stdout}\n{stderr}");
     assert!(stderr.contains("Aborted."), "{stdout}\n{stderr}");
-    assert!(!stdout.contains("$ echo"), "commands must await approval");
+    // Commands are displayed before approval, but none may execute.
+    assert!(
+        !stdout.contains("✓ 0 ·") && !stdout.contains("Tool:"),
+        "no command output may appear before approval:\n{stdout}"
+    );
 
     let saved: Value = serde_json::from_slice(&std::fs::read(trajectory).unwrap()).unwrap();
     let saved_message = &saved["messages"][2];
@@ -68,7 +72,20 @@ fn check_approval_display(message: Value, commands: &[&str]) {
     );
 
     let prompt = stdout.find("Execute 1 action(s)?").expect(&stdout);
-    assert!(stdout[..prompt].contains("bashcrab (step 1, $0.00):"));
+    // New readable step header: full-width rule with step, cost and elapsed.
+    assert!(
+        stdout[..prompt].contains("step 1 · $0.00"),
+        "step header must stay visible before approval:\n{stdout}"
+    );
+    // The structured command is rendered once, before the prompt, without the
+    // assistant's fenced copy leaking into the transcript.
+    for command in commands {
+        assert_eq!(
+            stdout.matches(command).count(),
+            1,
+            "command {command:?} must be shown exactly once before approval:\n{stdout}"
+        );
+    }
     for command in commands {
         assert!(
             stdout[..prompt].contains(command),
@@ -146,4 +163,29 @@ fn supported_message_formats_show_commands_before_confirmation() {
         ]});
         check_approval_display(message, &["echo format_command"]);
     }
+}
+
+#[test]
+fn delimiter_like_text_in_commands_is_not_reparsed() {
+    let first = "echo '1 action(s): left ; right'";
+    let second = "printf '%s\\n' 'batch ; separator'";
+    check_approval_display(
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+                {"id": "tricky-first", "type": "function", "function": {
+                    "name": "bash", "arguments": {"command": first}
+                }},
+                {"id": "tricky-second", "type": "function", "function": {
+                    "name": "bash", "arguments": {"command": second}
+                }}
+            ],
+            "extra": {"actions": [
+                {"command": first, "tool_call_id": "tricky-first"},
+                {"command": second, "tool_call_id": "tricky-second"}
+            ]}
+        }),
+        &[first, second],
+    );
 }

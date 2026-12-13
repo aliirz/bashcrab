@@ -1,0 +1,6 @@
+---
+source: src/agent/display.rs
+expression: "output_lines(meta, \"5\\n\", DisplayCaps::ansi()).join(\"\\n\")"
+---
+[32m✓ 0[0m[2m · 15 ms · 1 line[0m
+  5

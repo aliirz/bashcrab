@@ -252,15 +252,42 @@ impl Environment for DockerEnvironment {
         let id = self.container_id.lock().await.take();
         if let Some(id) = id {
             let exe = self.config.executable.clone();
-            // Fire-and-forget stop, matching mini's cleanup.
-            let _ = Command::new("bash")
-                .arg("-lc")
-                .arg(format!(
-                    "(timeout 60 {exe} stop {id} || {exe} rm -f {id}) >/dev/null 2>&1"
-                ))
-                .spawn();
+            // Await teardown so a CLI process exit cannot race the container
+            // stop/remove. Do not depend on a `timeout` binary being installed.
+            let mut stop = Command::new(&exe);
+            stop.args(["stop", &id])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let stopped = matches!(
+                tokio::time::timeout(Duration::from_secs(60), stop.status()).await,
+                Ok(Ok(status)) if status.success()
+            );
+            if stopped {
+                return Ok(());
+            }
+
+            let mut remove = Command::new(&exe);
+            remove
+                .args(["rm", "-f", &id])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            match tokio::time::timeout(Duration::from_secs(15), remove.status()).await {
+                Ok(Ok(status)) if status.success() => Ok(()),
+                Ok(Ok(status)) => Err(BashcrabError::Environment(format!(
+                    "docker cleanup `rm -f {id}` exited with {status}"
+                ))),
+                Ok(Err(error)) => Err(BashcrabError::Environment(format!(
+                    "docker cleanup `rm -f {id}` failed: {error}"
+                ))),
+                Err(_) => Err(BashcrabError::Environment(format!(
+                    "docker cleanup `rm -f {id}` timed out after 15s"
+                ))),
+            }
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 }
 
@@ -270,11 +297,13 @@ impl Drop for DockerEnvironment {
         if let Ok(mut guard) = self.container_id.try_lock() {
             if let Some(id) = guard.take() {
                 let exe = &self.config.executable;
-                let _ = std::process::Command::new("bash")
-                    .arg("-lc")
-                    .arg(format!(
-                        "(timeout 60 {exe} stop {id} || {exe} rm -f {id}) >/dev/null 2>&1 &"
-                    ))
+                // Drop cannot await. Use argv directly, as in async cleanup;
+                // neither the executable path nor the container ID is shell text.
+                let _ = std::process::Command::new(exe)
+                    .args(["rm", "-f", &id])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
                     .spawn();
             }
         }

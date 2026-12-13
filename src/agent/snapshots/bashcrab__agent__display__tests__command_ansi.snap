@@ -1,0 +1,6 @@
+---
+source: src/agent/display.rs
+expression: text
+---
+[1;38;5;208m$[0m [1mprintf 'a\nb\n' > calc.py && python3 -c 'print(42)'[0m
+  [2;33mrisk: writes files[0m

@@ -1,0 +1,16 @@
+---
+source: src/agent/display.rs
+expression: rendered
+---
+OK · 1.2 s · 500 lines
+  line 1
+  line 2
+  line 3
+  line 4
+  line 5
+  … 490 more lines
+  line 496
+  line 497
+  line 498
+  line 499
+  line 500

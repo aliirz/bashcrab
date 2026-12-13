@@ -1,6 +1,6 @@
 //! Ledger TUI application state.
 
-use crate::agent::{AgentEvent, ConfirmDecision, InteractiveMode, RiskAssessment};
+use crate::agent::{AgentEvent, ConfirmDecision, DiffReport, InteractiveMode, RiskAssessment};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -49,6 +49,8 @@ pub struct TranscriptStep {
     pub timed_out: bool,
     pub output_expanded: bool,
     pub edited: bool,
+    /// UI-only changes captured around this command. Never serialized.
+    pub diff: Option<DiffReport>,
 }
 
 #[derive(Debug, Clone)]
@@ -193,8 +195,19 @@ impl LedgerState {
                     timed_out,
                     output_expanded: false,
                     edited: false,
+                    diff: None,
                 });
                 self.selected = self.steps_log.len().saturating_sub(1);
+            }
+            AgentEvent::DiffAvailable { command, report } => {
+                if let Some(step) = self
+                    .steps_log
+                    .iter_mut()
+                    .rev()
+                    .find(|step| step.command == command)
+                {
+                    step.diff = Some(report);
+                }
             }
             AgentEvent::RunFinished {
                 exit_status,
@@ -220,6 +233,7 @@ impl LedgerState {
             timed_out: false,
             output_expanded: false,
             edited: false,
+            diff: None,
         });
         self.selected = self.steps_log.len().saturating_sub(1);
     }
@@ -234,6 +248,7 @@ impl LedgerState {
             timed_out: false,
             output_expanded: false,
             edited: false,
+            diff: None,
         });
         self.selected = self.steps_log.len().saturating_sub(1);
         let awaiting = risk.requires_typed_confirm;

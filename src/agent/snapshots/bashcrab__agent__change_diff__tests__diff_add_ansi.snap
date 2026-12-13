@@ -1,0 +1,8 @@
+---
+source: src/agent/change_diff.rs
+expression: snapshot_ansi(&report)
+---
+[1mnew.txt (new)  +2 -0[0m
+[2m@@ -0,0 +1,2 @@[0m
+[32m      1 │ +one[0m
+[32m      2 │ +two[0m

@@ -64,7 +64,7 @@ impl LocalEnvironment {
         &self.config
     }
 
-    fn cwd(&self) -> PathBuf {
+    fn working_dir(&self) -> PathBuf {
         if self.config.cwd.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         } else {
@@ -85,7 +85,7 @@ impl Environment for LocalEnvironment {
         let cwd = if let Some(c) = cwd.filter(|s| !s.is_empty()) {
             PathBuf::from(c)
         } else {
-            self.cwd()
+            self.working_dir()
         };
         let timeout_secs = timeout.unwrap_or(self.config.timeout);
         debug!(%command, cwd = %cwd.display(), timeout_secs, "local execute");
@@ -110,6 +110,11 @@ impl Environment for LocalEnvironment {
 
         check_finished(&output)?;
         Ok(output)
+    }
+
+    fn cwd(&self) -> Option<PathBuf> {
+        // LocalEnvironment is the only backend that runs directly on the host.
+        Some(self.working_dir())
     }
 
     fn get_template_vars(&self) -> HashMap<String, Value> {

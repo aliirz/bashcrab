@@ -140,6 +140,21 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 )));
             }
         }
+        if let Some(diff) = &step.diff {
+            if !diff.is_empty() {
+                let rendered = diff.render(&crate::agent::DiffRenderOptions {
+                    color: false,
+                    ascii: true,
+                    max_lines_per_file: 40,
+                });
+                for line in rendered.lines() {
+                    lines.push(Line::from(Span::styled(
+                        format!("    {line}"),
+                        Style::default().fg(MUTED),
+                    )));
+                }
+            }
+        }
         lines.push(Line::from(""));
     }
 
@@ -304,12 +319,9 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         ),
         Phase::HumanCommand => ("human> ".into(), state.input_buf.clone()),
         _ => {
-            let chip = "";
+            // Key hints live in `?` help, never in the always-on footer/input.
             let flash = state.status_flash.clone().unwrap_or_default();
-            (
-                "> ".into(),
-                format!("{flash}{chip}  (? help · m mode · o fold · Space pause)"),
-            )
+            ("> ".into(), flash)
         }
     };
 
@@ -364,35 +376,36 @@ fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         crate::agent::InteractiveMode::Human => (" HUMAN ", GREEN),
     };
 
-    let cwd = state.cwd.display().to_string();
-    let branch = state
-        .git_branch
-        .as_ref()
-        .map(|b| format!(" ({b})"))
-        .unwrap_or_default();
     let elapsed = format_elapsed(state.elapsed_secs);
+    let model = truncate(&state.model_name, 24);
 
-    let line = Line::from(vec![
+    // Left: mode + model. Right: step/cost + elapsed. Key hints live only in
+    // `?` help, so the footer stays scannable during real work.
+    let mut left = vec![
         Span::styled(
-            format!(" {} ", truncate(&state.model_name, 24)),
-            Style::default().fg(ORANGE),
+            mode_label.to_string(),
+            Style::default().fg(Color::Black).bg(mode_color),
         ),
-        Span::raw("│ "),
+        Span::raw(" "),
+        Span::styled(format!(" {model}"), Style::default().fg(ORANGE)),
+    ];
+    let mut right = vec![
         Span::styled(step_label, Style::default().fg(step_color)),
         Span::raw(" │ "),
         Span::styled(cost_label, Style::default().fg(cost_color)),
-        Span::raw(" │"),
-        Span::styled(mode_label, Style::default().fg(Color::Black).bg(mode_color)),
-        Span::raw("│ "),
-        Span::styled(elapsed, Style::default().fg(MUTED)),
         Span::raw(" │ "),
-        Span::styled(
-            format!("{}{}", truncate(&cwd, 30), branch),
-            Style::default().fg(MUTED),
-        ),
-    ]);
+        Span::styled(elapsed, Style::default().fg(MUTED)),
+    ];
+    let left_width = mode_label.chars().count() + 1 + model.chars().count() + 1;
+    let right_width = right
+        .iter()
+        .map(|s| s.content.chars().count())
+        .sum::<usize>();
+    let gap = (area.width as usize).saturating_sub(left_width + right_width + 2);
+    left.push(Span::raw(" ".repeat(gap)));
+    left.append(&mut right);
 
-    let para = Paragraph::new(line).style(Style::default().bg(BG));
+    let para = Paragraph::new(Line::from(left)).style(Style::default().bg(BG));
     frame.render_widget(para, area);
 }
 
@@ -417,11 +430,19 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_summary_overlay(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
-    let files_hint = "check git status for files changed";
-    let body = format!(
-        "\n  finished: {}\n  steps: {}\n  cost: ${:.4}\n  {}\n\n  [Enter/q] quit   [j] trajectory path\n",
-        state.last_exit_status, state.steps, state.cost, files_hint
+    let path = match &state.phase {
+        Phase::Summary { traj_path } => traj_path.as_ref().map(|p| p.display().to_string()),
+        _ => None,
+    };
+    let summary = crate::agent::summary_line(
+        &state.last_exit_status,
+        state.steps,
+        state.cost,
+        state.elapsed_secs,
+        path.as_deref(),
+        crate::agent::DisplayCaps::plain(),
     );
+    let body = format!("\n  {summary}\n\n  [Enter/q] quit   [j] trajectory path\n");
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" summary ")
@@ -511,6 +532,7 @@ mod tests {
             timed_out: false,
             output_expanded: false,
             edited: false,
+            diff: None,
         });
         ui.state.begin_confirm(
             "Read the README".into(),
@@ -518,9 +540,13 @@ mod tests {
             crate::agent::assess_risk("cat README.md"),
         );
 
+        render_state(&ui.state)
+    }
+
+    fn render_state(state: &LedgerState) -> String {
         let backend = TestBackend::new(100, 30);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw_ledger(f, &ui.state)).unwrap();
+        terminal.draw(|f| draw_ledger(f, state)).unwrap();
         let buffer = terminal.backend().buffer().clone();
         let area = buffer.area();
         let mut lines = Vec::new();
@@ -532,6 +558,55 @@ mod tests {
             lines.push(line.trim_end().to_string());
         }
         lines.join("\n")
+    }
+
+    #[test]
+    fn ledger_footer_is_split_and_expand_folds_output() {
+        let mut ui = LedgerUi::new(
+            "anthropic/claude-sonnet-4.5".into(),
+            PathBuf::from("/tmp/proj"),
+            50,
+            3.0,
+            InteractiveMode::Yolo,
+            true,
+        );
+        ui.state.steps = 3;
+        ui.state.cost = 0.12;
+        ui.state.elapsed_secs = 95;
+        ui.state.steps_log.push(crate::tui::app::TranscriptStep {
+            thought: "Show lines".into(),
+            command: "seq 8".into(),
+            returncode: Some(0),
+            output: (1..=8).map(|n| format!("line {n}\n")).collect(),
+            duration_ms: 12,
+            timed_out: false,
+            output_expanded: false,
+            edited: false,
+            diff: None,
+        });
+
+        let collapsed = render_state(&ui.state);
+        assert!(collapsed.contains("CONFIRM") || collapsed.contains("YOLO"));
+        assert!(collapsed.contains("step 3/50"), "{collapsed}");
+        assert!(collapsed.contains("$0.120/$3.00"), "{collapsed}");
+        assert!(
+            !collapsed.contains("o fold"),
+            "footer hints belong in ? help:
+{collapsed}"
+        );
+        assert!(
+            collapsed.contains("more lines  (o to expand)"),
+            "{collapsed}"
+        );
+        assert!(!collapsed.contains("line 8"), "{collapsed}");
+
+        ui.state.steps_log[0].output_expanded = true;
+        let expanded = render_state(&ui.state);
+        assert!(expanded.contains("line 8"), "{expanded}");
+        assert!(
+            !expanded.contains("more lines  (o to expand)"),
+            "{expanded}"
+        );
     }
 
     #[test]

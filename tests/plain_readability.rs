@@ -1,0 +1,500 @@
+//! Real-PTY readability regressions for the default plain frontend.
+#![cfg(unix)]
+
+use nix::pty::openpty;
+use serde_json::json;
+use std::fs::File;
+use std::io::Read;
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+struct PtyRun {
+    child: Child,
+    master: File,
+    output: Vec<u8>,
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn fixture(home: &std::path::Path, no_color: bool) -> PtyRun {
+    let config = home.join("config.yaml");
+    let trajectory = home.join("trajectory.json");
+    let outputs = [
+        "THOUGHT: first\n```mswea_bash_command\necho unique-one\n```",
+        "THOUGHT: second\n```mswea_bash_command\necho unique-two\n```",
+        "THOUGHT: third\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo final-answer\n```",
+    ]
+    .into_iter()
+    .map(|content| json!({"role": "assistant", "content": content}))
+    .collect::<Vec<_>>();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic readability fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let pty = openpty(None, None).unwrap();
+    let slave = File::from(pty.slave);
+    let master = File::from(pty.master);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bashcrab"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home)
+        .arg("-c")
+        .arg(&config)
+        .arg("-o")
+        .arg(&trajectory)
+        .args(["-t", "readability", "-y"])
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap());
+    if no_color {
+        cmd.env("NO_COLOR", "1");
+    }
+    unsafe {
+        cmd.pre_exec(|| {
+            if nix::libc::setsid() < 0 || nix::libc::ioctl(0, nix::libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        let flags = nix::libc::fcntl(master.as_raw_fd(), nix::libc::F_GETFL);
+        assert!(flags >= 0);
+        assert!(
+            nix::libc::fcntl(
+                master.as_raw_fd(),
+                nix::libc::F_SETFL,
+                flags | nix::libc::O_NONBLOCK,
+            ) >= 0
+        );
+    }
+    let child = cmd.spawn().unwrap();
+    // Parent must not keep the slave open, or the master never reaches EIO.
+    drop(slave);
+    PtyRun {
+        child,
+        master,
+        output: Vec::new(),
+    }
+}
+
+impl PtyRun {
+    fn drain(&mut self) {
+        let mut buf = [0; 4096];
+        loop {
+            match self.master.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => self.output.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.raw_os_error() == Some(nix::libc::EIO) => break,
+                Err(_) => break,
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            self.drain();
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert!(status.success(), "fixture failed: {}", self.text());
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "fixture timeout: {}",
+                self.text()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.drain();
+        self.text()
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.output).into_owned()
+    }
+}
+
+#[test]
+fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
+    let home = tempfile::tempdir().unwrap();
+    let raw = fixture(home.path(), false).finish();
+    let output = strip_ansi(&raw);
+
+    // The old static status line must not accumulate in scrollback.
+    assert!(
+        !output.contains("Waiting for the LM"),
+        "status line must be transient:\n{output}"
+    );
+    // Three readable step headers.
+    for step in 1..=3 {
+        assert!(
+            output.contains(&format!("step {step} ·")),
+            "missing step {step} header:\n{output}"
+        );
+    }
+    // Each command is rendered exactly once; the assistant fence must not leak.
+    for command in ["echo unique-one", "echo unique-two"] {
+        assert_eq!(
+            output.matches(&format!("$ {command}")).count(),
+            1,
+            "command {command:?} must appear once:\n{output}"
+        );
+    }
+    // Each observation is shown once, never as raw JSON.
+    assert_eq!(output.matches("  unique-one").count(), 1, "{output}");
+    assert_eq!(output.matches("  unique-two").count(), 1, "{output}");
+    assert!(
+        !output.contains("Tool:"),
+        "raw observation leaked:\n{output}"
+    );
+    assert!(
+        !output.contains("\"returncode\""),
+        "raw observation JSON leaked:\n{output}"
+    );
+    // The final submission is rendered once, followed by the single end summary
+    // that retains the real trajectory path.
+    assert!(output.contains("Submission:"), "{output}");
+    assert!(output.contains("final-answer"), "{output}");
+    assert!(output.contains("✓ Submitted"), "{output}");
+    assert!(output.contains("3 steps"), "{output}");
+    assert!(output.contains("trajectory:"), "{output}");
+    assert!(
+        output.contains(&home.path().join("trajectory.json").display().to_string()),
+        "summary must show the configured path:\n{output}"
+    );
+    assert!(!output.contains("finished:"), "{output}");
+    assert!(!output.contains("bashcrab summary"), "{output}");
+}
+
+#[test]
+fn no_color_tty_has_no_sgr_colour() {
+    let home = tempfile::tempdir().unwrap();
+    let output = fixture(home.path(), true).finish();
+    for code in ["\x1b[1;38;5;208m", "\x1b[32m", "\x1b[31m", "\x1b[2m"] {
+        assert!(
+            !output.contains(code),
+            "NO_COLOR must disable {code:?}:\n{output}"
+        );
+    }
+    assert!(output.contains("step 1 ·"), "{output}");
+}
+
+#[test]
+fn piped_stdout_has_no_escape_codes() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.yaml");
+    let outputs = [
+        "THOUGHT: first\n```mswea_bash_command\necho piped-one\n```",
+        "THOUGHT: done\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```",
+    ]
+    .into_iter()
+    .map(|content| json!({"role": "assistant", "content": content}))
+    .collect::<Vec<_>>();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic piped fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home.path()}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bashcrab"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home.path())
+        .arg("-c")
+        .arg(&config)
+        .args(["-t", "piped", "-y"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{stdout}");
+    assert!(
+        !stdout.contains('\u{1b}'),
+        "piped stdout must be plain:\n{stdout}"
+    );
+    assert!(stdout.contains("$ echo piped-one"), "{stdout}");
+    assert!(stdout.contains("  piped-one"), "{stdout}");
+}
+
+#[test]
+fn sed_edit_shows_coloured_diff_and_sanitizes_file_contents() {
+    let home = tempfile::tempdir().unwrap();
+    run_git(home.path(), &["init", "-q"]);
+    std::fs::write(home.path().join("app.txt"), "value = one \u{1b}[35mPWNED\n").unwrap();
+    run_git(home.path(), &["add", "app.txt"]);
+    run_git(
+        home.path(),
+        &[
+            "-c",
+            "user.name=Synthetic",
+            "-c",
+            "user.email=synthetic@example.invalid",
+            "commit",
+            "-qm",
+            "initial",
+        ],
+    );
+
+    let config = home.path().join("config.yaml");
+    let trajectory = home.path().join("trajectory.json");
+    let outputs = [
+        "THOUGHT: edit\n```mswea_bash_command\nsed -i.bak 's/one/two/' app.txt && rm -f app.txt.bak\n```",
+        "THOUGHT: finish\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; printf 'edit complete\\n'\n```",
+    ]
+    .into_iter()
+    .map(|content| json!({"role": "assistant", "content": content}))
+    .collect::<Vec<_>>();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic diff fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home.path()}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let pty = openpty(None, None).unwrap();
+    let slave = File::from(pty.slave);
+    let master = File::from(pty.master);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bashcrab"));
+    cmd.env_clear()
+        .env("HOME", home.path())
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin:/usr/local/bin")
+        .current_dir(home.path())
+        .arg("-c")
+        .arg(&config)
+        .arg("-o")
+        .arg(&trajectory)
+        .args(["-t", "edit fixture", "-y"])
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap());
+    unsafe {
+        cmd.pre_exec(|| {
+            if nix::libc::setsid() < 0 || nix::libc::ioctl(0, nix::libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        let flags = nix::libc::fcntl(master.as_raw_fd(), nix::libc::F_GETFL);
+        assert!(flags >= 0);
+        assert!(
+            nix::libc::fcntl(
+                master.as_raw_fd(),
+                nix::libc::F_SETFL,
+                flags | nix::libc::O_NONBLOCK,
+            ) >= 0
+        );
+    }
+    let child = cmd.spawn().unwrap();
+    drop(slave);
+    let raw = PtyRun {
+        child,
+        master,
+        output: Vec::new(),
+    }
+    .finish();
+    let clean = strip_ansi(&raw);
+
+    assert!(clean.contains("$ sed -i.bak"), "{clean}");
+    assert!(clean.contains("app.txt  +1 -1"), "{clean}");
+    assert!(clean.contains("-value = one PWNED"), "{clean}");
+    assert!(clean.contains("+value = two PWNED"), "{clean}");
+    assert!(
+        clean.find("$ sed -i.bak").unwrap() < clean.find("app.txt  +1 -1").unwrap()
+            && clean.find("app.txt  +1 -1").unwrap() < clean.find("✓ Submitted").unwrap(),
+        "diff must settle before the end summary:\n{clean}"
+    );
+    assert!(
+        raw.contains("\u{1b}[31m") && raw.contains("\u{1b}[32m"),
+        "diff must be red/green on a colour TTY"
+    );
+    assert!(
+        !raw.contains("\u{1b}[35m"),
+        "file contents must not inject raw ANSI:\n{raw:?}"
+    );
+    assert!(clean.contains("Submission:"), "{clean}");
+    assert!(clean.contains("edit complete"), "{clean}");
+}
+
+fn run_git(dir: &std::path::Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .status()
+        .expect("git is required for the synthetic diff fixture");
+    assert!(status.success(), "git {args:?} failed");
+}
+
+#[test]
+fn duplicate_batch_action_output_is_shown_once() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.yaml");
+    let trajectory = home.path().join("trajectory.json");
+    let duplicate = "echo duplicate-batch-output";
+    let outputs = [
+        json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": [
+                {"id": "dup-1", "type": "function", "function": {
+                    "name": "bash", "arguments": {"command": duplicate}
+                }},
+                {"id": "dup-2", "type": "function", "function": {
+                    "name": "bash", "arguments": {"command": duplicate}
+                }}
+            ],
+            "extra": {"actions": [
+                {"command": duplicate, "tool_call_id": "dup-1"},
+                {"command": duplicate, "tool_call_id": "dup-2"}
+            ]}
+        }),
+        json!({
+            "role": "assistant",
+            "content": "THOUGHT: finish\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```"
+        }),
+    ];
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic duplicate fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home.path()}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_bashcrab"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home.path())
+        .arg("-c")
+        .arg(&config)
+        .arg("-o")
+        .arg(&trajectory)
+        .args(["-t", "duplicate fixture", "-y"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        stdout.matches(&format!("$ {duplicate}")).count(),
+        1,
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches("  duplicate-batch-output").count(),
+        1,
+        "{stdout}"
+    );
+}

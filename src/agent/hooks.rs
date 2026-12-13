@@ -1,5 +1,7 @@
 //! UI-agnostic hooks so the agent core never depends on ratatui / stdin details.
 
+use crate::agent::change_diff::{DiffReport, RenderOptions as DiffRenderOptions};
+use crate::agent::display::{self, DisplayCaps};
 use crate::agent::risk::RiskAssessment;
 use crate::agent::slash::{
     finalize_interrupt_note, handle_slash_line, help_text, interpret_confirm_line,
@@ -7,7 +9,13 @@ use crate::agent::slash::{
 };
 use crate::agent::InteractiveMode;
 use async_trait::async_trait;
+use std::collections::HashSet;
 use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Horizontal rule printed before each step (mini `console.print(Rule())`, D330).
 pub const STEP_RULE: &str =
@@ -69,6 +77,13 @@ pub enum AgentEvent {
         duration_ms: u64,
         timed_out: bool,
     },
+    /// Bounded file changes captured around one executed command. The report
+    /// is the shared change-diff source; UIs only render it and must never
+    /// mutate messages/trajectories from it.
+    DiffAvailable {
+        command: String,
+        report: DiffReport,
+    },
     RunFinished {
         exit_status: String,
         submission: String,
@@ -90,6 +105,30 @@ pub trait UiSink: Send {
         command: &str,
         risk: &RiskAssessment,
     ) -> ConfirmDecision;
+
+    /// Structural approval for one or more actions. The default keeps existing
+    /// UIs working by joining commands, but frontends should override this so
+    /// command text containing `" action(s): "` or `" ; "` cannot forge the
+    /// preview. `commands` always contains the real executable action strings.
+    async fn confirm_commands(
+        &mut self,
+        thought: &str,
+        commands: &[String],
+        risk: &RiskAssessment,
+    ) -> ConfirmDecision {
+        let display = if commands.len() == 1 {
+            commands[0].clone()
+        } else {
+            format!("{} action(s): {}", commands.len(), commands.join(" ; "))
+        };
+        self.confirm_command(thought, &display, risk).await
+    }
+
+    /// Only interactive, visible frontends enable bounded worktree snapshots.
+    /// Benchmark/library UIs and non-local environments keep this false.
+    fn supports_change_snapshots(&self) -> bool {
+        false
+    }
 
     async fn on_limits_exceeded(
         &mut self,
@@ -126,6 +165,68 @@ pub trait UiSink: Send {
 /// Shared handle type used by interactive agent wrappers.
 pub type UiHandle = Box<dyn UiSink>;
 
+/// A single transient status line on stderr. It is erased before any permanent
+/// transcript output, so scrollback never accumulates "waiting" lines.
+struct Spinner {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Spinner {
+    fn start(caps: DisplayCaps, label: &'static str) -> Option<Self> {
+        if !caps.interactive {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let unicode = caps.unicode;
+        let handle = std::thread::spawn(move || {
+            let frames: &[&str] = if unicode {
+                &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+            } else {
+                &["|", "/", "-", "\\"]
+            };
+            let started = Instant::now();
+            let mut frame = 0usize;
+            while !flag.load(Ordering::Relaxed) {
+                let mut err = io::stderr().lock();
+                // Erase the previous frame, then draw the current one.
+                let _ = write!(
+                    err,
+                    "\r\x1b[2K{} {} · {:.1} s",
+                    frames[frame % frames.len()],
+                    label,
+                    started.elapsed().as_secs_f64()
+                );
+                let _ = err.flush();
+                drop(err);
+                frame += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        Some(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+            let mut err = io::stderr().lock();
+            let _ = write!(err, "\r\x1b[2K");
+            let _ = err.flush();
+        }
+    }
+}
+
+impl Drop for Spinner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Plain line-oriented UI for `bashcrab run` and `--no-tui`.
 pub struct PlainUi {
     pub mode: InteractiveMode,
@@ -134,29 +235,112 @@ pub struct PlainUi {
     n_calls: u64,
     cost: f64,
     input_error: Option<&'static str>,
+    caps: DisplayCaps,
+    run_started: Instant,
+    shown_commands: HashSet<String>,
+    shown_outputs: HashSet<(String, String, i32, bool)>,
+    risk_shown: bool,
+    trajectory_path: Option<PathBuf>,
+    spinner: Option<Spinner>,
+    change_snapshots: bool,
+    show_submission: bool,
 }
 
 impl PlainUi {
     pub fn yolo() -> Self {
-        Self {
-            mode: InteractiveMode::Yolo,
-            yolo: true,
-            stdin_is_tty: atty_stdin(),
-            n_calls: 0,
-            cost: 0.0,
-            input_error: None,
-        }
+        Self::with_caps(InteractiveMode::Yolo, DisplayCaps::detect())
     }
 
     pub fn confirm() -> Self {
+        Self::with_caps(InteractiveMode::Confirm, DisplayCaps::detect())
+    }
+
+    /// Explicit capabilities for deterministic tests and embedding.
+    pub fn with_caps(mode: InteractiveMode, caps: DisplayCaps) -> Self {
         Self {
-            mode: InteractiveMode::Confirm,
-            yolo: false,
+            mode,
+            yolo: mode == InteractiveMode::Yolo,
             stdin_is_tty: atty_stdin(),
             n_calls: 0,
             cost: 0.0,
             input_error: None,
+            caps,
+            run_started: Instant::now(),
+            shown_commands: HashSet::new(),
+            shown_outputs: HashSet::new(),
+            risk_shown: false,
+            trajectory_path: None,
+            spinner: None,
+            change_snapshots: false,
+            show_submission: true,
         }
+    }
+
+    /// Enable around-command worktree snapshots (only for interactive visible UIs).
+    pub fn enable_change_snapshots(&mut self) {
+        self.change_snapshots = true;
+    }
+
+    /// Show an answer before the user chooses whether to continue. Do not print
+    /// it a second time when the same step later emits RunFinished.
+    pub fn show_pending_submission(&mut self, submission: &str) {
+        self.stop_status();
+        if self.show_submission && !submission.trim().is_empty() {
+            let mut lines = vec![String::new(), display::paint(self.caps, "1", "Submission:")];
+            lines.extend(submission.trim_end().lines().map(str::to_string));
+            self.print_lines(&lines);
+            self.show_submission = false;
+        }
+    }
+
+    pub fn set_trajectory_path(&mut self, path: impl Into<PathBuf>) {
+        self.trajectory_path = Some(path.into());
+    }
+
+    pub fn display_caps(&self) -> DisplayCaps {
+        self.caps
+    }
+
+    /// Erase the transient status line before permanent output, an alternate
+    /// screen, or any user input prompt.
+    pub fn stop_status(&mut self) {
+        if let Some(mut spinner) = self.spinner.take() {
+            spinner.stop();
+        }
+    }
+
+    fn print_lines(&self, lines: &[String]) {
+        let mut out = io::stdout().lock();
+        for line in lines {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = out.flush();
+    }
+
+    fn show_command(&mut self, command: &str, risk: Option<&RiskAssessment>) {
+        self.stop_status();
+        if self.shown_commands.insert(command.to_string()) {
+            self.print_lines(&display::command_lines(command, self.caps));
+        }
+        if let Some(risk) = risk {
+            self.show_risk(risk);
+        }
+    }
+
+    fn show_risk(&mut self, risk: &RiskAssessment) {
+        if !risk.kinds.is_empty() && !self.risk_shown {
+            self.risk_shown = true;
+            self.print_lines(&[display::risk_line(&risk.summary, self.caps)]);
+        }
+    }
+
+    /// Approval preview receives the real action strings, never a re-parsed
+    /// delimiter-joined display. Each distinct command is rendered once.
+    fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
+        for command in commands {
+            self.show_command(command, None);
+        }
+        self.show_risk(risk);
     }
 
     fn read_line(&mut self, history: bool) -> Option<String> {
@@ -189,14 +373,6 @@ impl PlainUi {
             }
         }
     }
-
-    fn steps_so_far(&self) -> u64 {
-        self.n_calls
-    }
-
-    fn cost_so_far(&self) -> f64 {
-        self.cost
-    }
 }
 
 fn atty_stdin() -> bool {
@@ -205,9 +381,22 @@ fn atty_stdin() -> bool {
 
 #[async_trait]
 impl UiSink for PlainUi {
-    fn on_step(&mut self, _: u64, _: f64) {
-        eprintln!("{STEP_RULE}");
+    fn on_step(&mut self, next_call: u64, cost: f64) {
+        self.stop_status();
+        self.n_calls = next_call;
+        self.cost = cost;
+        self.show_submission = true;
+        self.shown_commands.clear();
+        self.shown_outputs.clear();
+        self.risk_shown = false;
+        let elapsed = self.run_started.elapsed().as_secs();
+        let width = display::terminal_width();
+        self.print_lines(&[
+            String::new(),
+            display::step_header(next_call, cost, elapsed, width, self.caps),
+        ]);
     }
+
     fn input_error(&self) -> Option<&str> {
         self.input_error
     }
@@ -215,83 +404,148 @@ impl UiSink for PlainUi {
     fn on_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::RunStarted { task } => {
-                println!("task: {task}");
+                self.stop_status();
+                self.run_started = Instant::now();
+                self.n_calls = 0;
+                self.cost = 0.0;
+                self.shown_commands.clear();
+                self.shown_outputs.clear();
+                self.risk_shown = false;
+                self.print_lines(&[format!(
+                    "{} {task}",
+                    display::paint(self.caps, "2", "task:")
+                )]);
             }
             AgentEvent::QueryStarted { step, cost } => {
+                self.stop_status();
                 self.n_calls = step;
                 self.cost = cost;
-                // Spinner-equivalent status line (D051).
-                eprintln!("Waiting for the LM to respond...");
+                self.spinner = Spinner::start(self.caps, "thinking");
             }
             AgentEvent::MessageAdded { role, content } => {
-                if role == "assistant" {
-                    // Keep the step and cost visible under our own CLI name.
-                    println!(
-                        "\nbashcrab (step {}, ${:.2}):\n{}",
-                        self.steps_so_far(),
-                        self.cost_so_far(),
-                        content
-                    );
-                } else if role == "exit" {
-                    println!("exit: {content}");
-                } else {
-                    // D326
-                    let cap = {
-                        let mut c = role.chars();
-                        match c.next() {
-                            None => String::new(),
-                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                self.stop_status();
+                match role.as_str() {
+                    // The structured action list renders commands once; the
+                    // fence would otherwise duplicate them inside the thought.
+                    "assistant" => {
+                        let thought = display::assistant_text(&content);
+                        if !thought.is_empty() {
+                            self.print_lines(&display::thought_lines(&thought, self.caps));
                         }
-                    };
-                    println!("\n{cap}:\n{content}");
+                    }
+                    // Observations are rendered once by CommandFinished, never
+                    // as raw JSON here.
+                    "tool" | "exit" => {}
+                    _ => {
+                        let text = content.trim_end();
+                        if !text.is_empty() {
+                            let mut lines =
+                                vec![String::new(), display::role_label(&role, self.caps)];
+                            if role == "system" {
+                                lines.extend(
+                                    text.lines()
+                                        .map(|line| display::paint(self.caps, "2", line)),
+                                );
+                            } else {
+                                lines.extend(text.lines().map(str::to_string));
+                            }
+                            self.print_lines(&lines);
+                        }
+                    }
                 }
             }
             AgentEvent::CommandExecuting { command, risk } => {
-                println!("$ {command}");
-                if !risk.kinds.is_empty() {
-                    println!("  risk: {}", risk.summary);
-                }
+                self.show_command(&command, Some(&risk));
+                // Long-running commands get the same transient status line as a
+                // model wait; CommandFinished erases it.
+                self.spinner = Spinner::start(self.caps, "running");
             }
             AgentEvent::CommandFinished {
+                command,
                 returncode,
                 output,
                 duration_ms,
                 timed_out,
-                ..
             } => {
-                let badge = if timed_out {
-                    "⏱ timeout".to_string()
-                } else if returncode == 0 {
-                    "✓".to_string()
-                } else {
-                    format!("✗ {returncode}")
+                self.stop_status();
+                // Duplicate identical actions in one batch execute twice but
+                // read as one transcript entry; the trajectory still has both.
+                if !self
+                    .shown_outputs
+                    .insert((command, output.clone(), returncode, timed_out))
+                {
+                    return;
+                }
+                let lines = output.lines().count();
+                let meta = display::OutputMeta {
+                    returncode,
+                    duration_ms,
+                    timed_out,
+                    lines,
                 };
-                println!("{badge} ({duration_ms}ms)");
-                if !output.is_empty() {
-                    let lines: Vec<&str> = output.lines().collect();
-                    for line in lines.iter().take(20) {
-                        println!("  {line}");
-                    }
-                    if lines.len() > 20 {
-                        println!("  … ({} more lines)", lines.len() - 20);
+                self.print_lines(&display::output_lines(meta, &output, self.caps));
+            }
+            AgentEvent::DiffAvailable { report, .. } => {
+                self.stop_status();
+                if !report.is_empty() {
+                    let options = DiffRenderOptions {
+                        color: self.caps.color,
+                        ascii: !self.caps.unicode,
+                        max_lines_per_file: 40,
+                    };
+                    let rendered = report.render(&options);
+                    if !rendered.trim().is_empty() {
+                        let lines: Vec<String> = rendered.lines().map(str::to_string).collect();
+                        self.print_lines(&lines);
                     }
                 }
             }
             AgentEvent::RunFinished {
                 exit_status,
+                submission,
                 steps,
                 cost,
-                ..
             } => {
-                println!("\nfinished: {exit_status} — {steps} steps, ${cost:.4}");
+                self.stop_status();
+                let elapsed = self.run_started.elapsed().as_secs();
+                let path = self
+                    .trajectory_path
+                    .as_ref()
+                    .map(|p| p.display().to_string());
+                let mut lines = Vec::new();
+                self.show_pending_submission(&submission);
+                lines.push(String::new());
+                lines.push(display::summary_line(
+                    &exit_status,
+                    steps,
+                    cost,
+                    elapsed,
+                    path.as_deref(),
+                    self.caps,
+                ));
+                self.print_lines(&lines);
             }
         }
     }
 
+    fn supports_change_snapshots(&self) -> bool {
+        self.change_snapshots
+    }
+
     async fn confirm_command(
         &mut self,
-        _thought: &str,
+        thought: &str,
         command: &str,
+        risk: &RiskAssessment,
+    ) -> ConfirmDecision {
+        self.confirm_commands(thought, &[command.to_string()], risk)
+            .await
+    }
+
+    async fn confirm_commands(
+        &mut self,
+        _thought: &str,
+        commands: &[String],
         risk: &RiskAssessment,
     ) -> ConfirmDecision {
         // Yolo (or `-y`): execute without prompting. Non-TTY still prompts when
@@ -302,19 +556,33 @@ impl UiSink for PlainUi {
             return ConfirmDecision::Run;
         }
 
+        // Approval cards must still see every real command before they choose.
+        self.show_approval_commands(commands, risk);
+
         loop {
             if risk.requires_typed_confirm {
                 // bashcrab extra on top of mini: typed `y` for destructive.
+                // The command was already rendered once above.
                 print!(
-                    "Execute `{command}` [destructive: {} — type y to confirm] ",
-                    risk.summary
+                    "{} {}\n{} ",
+                    display::paint(self.caps, "1;33", "Execute destructive action?"),
+                    display::paint(
+                        self.caps,
+                        "2;33",
+                        &format!("[destructive: {} — type y to confirm]", risk.summary)
+                    ),
+                    display::paint(self.caps, "1;33", ">")
                 );
             } else {
-                // D064/D065 — mini InteractiveAgent confirm wording.
+                // D064/D065 — mini InteractiveAgent confirm wording, coloured.
                 print!(
-                    "Execute 1 action(s)? Enter to confirm, type comment to reject, or /h to show available commands\n> "
+                    "{} {} {} or {} to show available commands\n{} ",
+                    display::paint(self.caps, "1;33", "Execute 1 action(s)?"),
+                    display::paint(self.caps, "32", "Enter to confirm,"),
+                    display::paint(self.caps, "31", "type comment to reject,"),
+                    display::paint(self.caps, "34", "/h"),
+                    display::paint(self.caps, "1;33", ">")
                 );
-                // Commands are shown in the preceding MessageAdded event.
             }
             let _ = io::stdout().flush();
             let Some(raw) = self.read_line(true) else {
@@ -497,7 +765,7 @@ impl UiSink for PlainUi {
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
         // mini `_check_for_new_task_or_submit` with slash handling.
-        let _ = submission;
+        self.show_pending_submission(submission);
         loop {
             // D060
             print!("Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ");
@@ -685,5 +953,21 @@ fn read_user_line_raw() -> Option<String> {
             );
         }
         bytes.push(byte);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn change_snapshots_are_opt_in_for_visible_interactive_uis() {
+        let mut ui = PlainUi::with_caps(InteractiveMode::Yolo, DisplayCaps::plain());
+        assert!(
+            !ui.supports_change_snapshots(),
+            "library/benchmark PlainUi must not snapshot by default"
+        );
+        ui.enable_change_snapshots();
+        assert!(ui.supports_change_snapshots());
     }
 }

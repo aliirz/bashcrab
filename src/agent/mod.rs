@@ -1,11 +1,21 @@
 //! Agent loop — compact, UI-agnostic core (mini-swe-agent DefaultAgent spirit).
 
+pub mod change_diff;
+pub mod display;
 mod hooks;
 mod interactive;
 mod interrupt;
 mod risk;
 pub mod slash;
 
+pub use change_diff::{
+    ChangeDiff, ChangeSnapshot, DiffOptions, DiffReport, RenderOptions as DiffRenderOptions,
+    SnapshotOptions,
+};
+pub use display::{
+    command_lines, output_lines, output_preview, summary_line, DisplayCaps, OutputMeta,
+    OutputPreview,
+};
 pub use hooks::{
     AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
     STEP_RULE,
@@ -177,6 +187,12 @@ impl DefaultAgent {
 
     fn add_messages(&mut self, msgs: Vec<Message>) {
         for m in &msgs {
+            // Tool observations are rendered once from CommandFinished. Emitting
+            // the formatted observation as a second User message is what used to
+            // duplicate every output as raw `<returncode>` / JSON text.
+            if m.extra.raw_output.is_some() || m.extra.returncode.is_some() {
+                continue;
+            }
             self.ui.on_event(AgentEvent::MessageAdded {
                 role: m.role.clone(),
                 content: m.get_content_string(),
@@ -563,7 +579,11 @@ impl DefaultAgent {
                         .join(" ; ")
                 )
             };
-            let decision = self.ui.confirm_command(&thought, &display, &risk).await;
+            let action_commands: Vec<String> = actions.iter().map(|a| a.command.clone()).collect();
+            let decision = self
+                .ui
+                .confirm_commands(&thought, &action_commands, &risk)
+                .await;
             // An edit to a combined preview is not approval of the original actions.
             let decision = match decision {
                 ConfirmDecision::Edit(_) if actions.len() > 1 => ConfirmDecision::Reject(
@@ -628,6 +648,10 @@ impl DefaultAgent {
             }
 
             self.record_edited_action(action, &command);
+            // The pre-snapshot is taken after approval and immediately before
+            // execution. It is UI-only and never enters messages/trajectory.
+            let snapshot_root = self.change_snapshot_root();
+            let snapshot_before = capture_change_snapshot(snapshot_root.clone()).await;
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk: risk.clone(),
@@ -646,6 +670,11 @@ impl DefaultAgent {
                 )
                 .await;
             let duration_ms = started.elapsed().as_millis() as u64;
+            let snapshot_after = if snapshot_before.is_some() {
+                capture_change_snapshot(snapshot_root).await
+            } else {
+                None
+            };
 
             match result {
                 Ok(output) => {
@@ -656,6 +685,7 @@ impl DefaultAgent {
                         duration_ms,
                         timed_out: output.exception_info.contains("Timeout"),
                     });
+                    self.emit_change_diff(&command, snapshot_before, snapshot_after);
                     let interrupted = output.extra.get("exception_type").and_then(Value::as_str)
                         == Some("KeyboardInterrupt");
                     if interrupted {
@@ -665,6 +695,7 @@ impl DefaultAgent {
                     outputs.push(output);
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
+                    self.emit_change_diff(&command, snapshot_before, snapshot_after);
                     let submission = messages
                         .first()
                         .and_then(|m| m.extra.submission.clone())
@@ -700,6 +731,7 @@ impl DefaultAgent {
                     break;
                 }
                 Err(e) => {
+                    self.emit_change_diff(&command, snapshot_before, snapshot_after);
                     pending_err = Some(e);
                     break;
                 }
@@ -713,6 +745,35 @@ impl DefaultAgent {
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Snapshot root for an interactive visible UI on a genuinely local
+    /// environment. Benchmarks/library UIs and remote targets return None.
+    fn change_snapshot_root(&self) -> Option<PathBuf> {
+        if !self.interactive || !self.ui.supports_change_snapshots() {
+            return None;
+        }
+        self.env.cwd()
+    }
+
+    /// Emit UI-only changes that happened between the two command snapshots.
+    fn emit_change_diff(
+        &mut self,
+        command: &str,
+        before: Option<ChangeSnapshot>,
+        after: Option<ChangeSnapshot>,
+    ) {
+        let (Some(before), Some(after)) = (before, after) else {
+            return;
+        };
+        let report = before.diff(&after, &DiffOptions::default());
+        if report.is_empty() {
+            return;
+        }
+        self.ui.on_event(AgentEvent::DiffAvailable {
+            command: command.to_string(),
+            report,
+        });
     }
 
     fn record_edited_action(&mut self, original: &Action, command: &str) {
@@ -832,6 +893,17 @@ impl DefaultAgent {
         }
         trajectory
     }
+}
+
+/// Bounded, safe worktree capture on the blocking pool. Any error means the UI
+/// simply omits a diff; it never affects the command result or trajectory.
+async fn capture_change_snapshot(root: Option<PathBuf>) -> Option<ChangeSnapshot> {
+    let root = root?;
+    let options = SnapshotOptions::default();
+    tokio::task::spawn_blocking(move || ChangeSnapshot::capture(root, &options).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 fn update_command_value(value: &mut Value, original: &Action, command: &str) {

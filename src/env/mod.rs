@@ -57,6 +57,15 @@ pub trait Environment: Send + Sync {
         .await
     }
 
+    /// Working directory for local-worktree change snapshots.
+    ///
+    /// Default `None`: sandboxed, remote and benchmark targets do not expose a
+    /// host path, so the UI must not attempt snapshots. Only environments that
+    /// really execute in a local directory override this.
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Template variables (cwd, uname fields, env, …).
     fn get_template_vars(&self) -> HashMap<String, Value>;
 

@@ -31,4 +31,4 @@ expression: content
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 confirm> type text to reject · Enter on empty runs · Tab shortcuts
 
- anthropic/claude-sonnet… │ step 3/50 ░░░░░░░░ │ $0.120/$3.00 │ CONFIRM │ 01:35 │ /tmp/proj (main)
+ CONFIRM   anthropic/claude-sonnet…                      step 3/50 ░░░░░░░░ │ $0.120/$3.00 │ 01:35
