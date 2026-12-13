@@ -75,6 +75,7 @@ const COMMAND: &str = "1";
 const PROMPT: &str = "1;38;5;208";
 const GREEN: &str = "32";
 const GREEN_BOLD: &str = "1;32";
+const CYAN: &str = "36";
 const RED: &str = "31";
 const YELLOW: &str = "33";
 const YELLOW_DIM: &str = "2;33";
@@ -379,6 +380,79 @@ pub fn thought_lines(thought: &str, caps: DisplayCaps) -> Vec<String> {
         .lines()
         .map(|line| paint(caps, THOUGHT, line))
         .collect()
+}
+
+/// Render Markdown prose for terminal display (headings, bullets, bold, inline
+/// code, and fenced code blocks), preserving visible text when colour is off.
+pub fn markdown_lines(text: &str, caps: DisplayCaps) -> Vec<String> {
+    let clean = sanitize_terminal_text(text);
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for line in clean.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") {
+            in_fence = !in_fence;
+            out.push(paint(caps, MUTED, line));
+            continue;
+        }
+        if in_fence {
+            out.push(paint(caps, CYAN, line));
+            continue;
+        }
+        if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
+            out.push(paint(caps, "1", line));
+            continue;
+        }
+        let indent_len = line.len() - trimmed.len();
+        let indent = &line[..indent_len];
+        if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            let marker = if caps.unicode { "•" } else { "-" };
+            out.push(format!(
+                "{indent}{} {}",
+                paint(caps, CYAN, marker),
+                render_inline_markdown(rest, caps)
+            ));
+        } else {
+            out.push(render_inline_markdown(line, caps));
+        }
+    }
+    out
+}
+
+fn render_inline_markdown(line: &str, caps: DisplayCaps) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("**") {
+            if let Some(end) = after.find("**") {
+                out.push_str(&paint(caps, "1", &after[..end]));
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        if let Some(after) = rest.strip_prefix('`') {
+            if let Some(end) = after.find('`') {
+                out.push_str(&paint(caps, CYAN, &after[..end]));
+                rest = &after[end + 1..];
+                continue;
+            }
+        }
+        let next_special = rest.find(['*', '`']).unwrap_or(rest.len());
+        if next_special == 0 {
+            let mut chars = rest.chars();
+            if let Some(ch) = chars.next() {
+                out.push(ch);
+            }
+            rest = chars.as_str();
+        } else {
+            out.push_str(&rest[..next_special]);
+            rest = &rest[next_special..];
+        }
+    }
+    out
 }
 
 /// A command is shown exactly once, before any approval prompt, with a gutter
@@ -864,6 +938,19 @@ mod tests {
         assert_eq!(assistant_text(content, &actions), "This repo adds numbers.");
         let answer = "Example:\n```rust\nfn main() {}\n```";
         assert!(assistant_text(answer, &actions).contains("fn main() {}"));
+    }
+
+    #[test]
+    fn markdown_lines_formats_headings_bullets_bold_and_code() {
+        let md = "# Summary\n\n- Fixed **bug** in `main.rs`\n```rs\nlet x = 1;\n```";
+        let ansi = markdown_lines(md, DisplayCaps::ansi()).join("\n");
+        assert!(ansi.contains("\x1b[1m# Summary\x1b[0m"));
+        assert!(ansi.contains("\x1b[1mbug\x1b[0m"));
+        assert!(ansi.contains("\x1b[36mmain.rs\x1b[0m"));
+        assert!(ansi.contains("\x1b[36mlet x = 1;\x1b[0m"));
+        let plain = markdown_lines(md, DisplayCaps::plain()).join("\n");
+        assert!(!plain.contains("\x1b["));
+        assert!(plain.contains("Fixed bug in main.rs"));
     }
 
     #[test]
