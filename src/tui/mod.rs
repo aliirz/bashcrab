@@ -24,7 +24,7 @@ use crossterm::terminal::{
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::io::{self, Stdout, Write};
+use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -72,6 +72,12 @@ impl Drop for TerminalRestore {
 
 #[async_trait]
 impl UiSink for LedgerUi {
+    fn on_step(&mut self, next_call: u64, cost: f64) {
+        if self.state.pending.is_none() {
+            self.live_progress.on_step(next_call, cost);
+        }
+    }
+
     fn on_event(&mut self, event: AgentEvent) {
         // Ledger cards replace the screen. Between cards (YOLO, whitelisted
         // commands, model waits), leave permanent plain progress in scrollback.
@@ -81,12 +87,23 @@ impl UiSink for LedgerUi {
         self.state.handle_event(event);
     }
 
+    fn supports_change_snapshots(&self) -> bool {
+        true
+    }
+
+    fn wants_live_output(&self) -> bool {
+        self.live_progress.wants_live_output()
+    }
+
     async fn confirm_command(
         &mut self,
         thought: &str,
         command: &str,
         risk: &RiskAssessment,
     ) -> ConfirmDecision {
+        // A transient plain-progress spinner must never survive into the
+        // alternate screen or a user prompt.
+        self.live_progress.stop_status();
         if self.state.mode == InteractiveMode::Yolo && !risk.requires_typed_confirm {
             // Still record in history as auto-run
             self.state.note_autorun(thought, command, risk);
@@ -102,6 +119,53 @@ impl UiSink for LedgerUi {
 
         self.prompt_error = None;
         self.event_loop_until_decision().await
+    }
+
+    async fn confirm_commands(
+        &mut self,
+        thought: &str,
+        commands: &[String],
+        risk: &RiskAssessment,
+    ) -> ConfirmDecision {
+        if let [command] = commands {
+            if self.state.mode == InteractiveMode::Yolo && !risk.requires_typed_confirm {
+                return self.confirm_command(thought, command, risk).await;
+            }
+            let (width, height) = match crossterm::terminal::size() {
+                Ok(size) => size,
+                Err(error) => return self.approval_failed(error),
+            };
+            let text = crate::agent::display::sanitize_command_text(command);
+            let fits = height >= 17
+                && text.lines().count() <= 3
+                && text.lines().all(|line| {
+                    !line.contains('\t')
+                        && ratatui::text::Line::from(line)
+                            .width()
+                            .max(line.chars().count())
+                            <= usize::from(width.saturating_sub(4))
+                });
+            if fits {
+                return self.confirm_command(thought, command, risk).await;
+            }
+        }
+        // A fixed-height card cannot guarantee a whole batch is visible. Plain
+        // scrollback renders the actual strings separately before accepting input.
+        let mut prompt = self.line_prompt();
+        if risk.requires_typed_confirm && prompt.mode() == InteractiveMode::Yolo {
+            prompt.set_mode(InteractiveMode::Confirm);
+        }
+        let rendered = prompt.mode() != InteractiveMode::Yolo;
+        let decision = prompt.confirm_commands(thought, commands, risk).await;
+        let keep_yolo = self.state.mode == InteractiveMode::Yolo && risk.requires_typed_confirm;
+        self.finish_line_prompt(&prompt);
+        if keep_yolo {
+            self.state.mode = InteractiveMode::Yolo;
+        }
+        if rendered {
+            self.live_progress.remember_approval_preview(commands);
+        }
+        decision
     }
 
     async fn on_limits_exceeded(
@@ -121,19 +185,11 @@ impl UiSink for LedgerUi {
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
         // The submit command is reported as Submitted before CommandFinished,
-        // so show its captured output here for the permanent scrollback.
-        if self.state.pending.is_none() && !submission.trim().is_empty() {
-            let lines: Vec<&str> = submission.lines().collect();
-            for line in lines.iter().take(20) {
-                println!("  {line}");
-            }
-            if lines.len() > 20 {
-                println!("  … ({} more lines)", lines.len() - 20);
-            }
-            let _ = io::stdout().flush();
-        }
+        // so show its captured output here for the permanent scrollback. The
+        // final PlainUi summary must not print it a second time.
+        self.live_progress.show_pending_submission(submission);
         let mut prompt = self.line_prompt();
-        let result = prompt.on_agent_wants_to_finish(submission).await;
+        let result = prompt.on_agent_wants_to_finish("").await;
         self.finish_line_prompt(&prompt);
         result
     }
@@ -166,10 +222,17 @@ impl UiSink for LedgerUi {
 }
 
 impl LedgerUi {
+    /// The permanent RunFinished line (shown while no card is open) includes
+    /// the trajectory path, and the summary overlay reuses the same metadata.
+    pub fn set_trajectory_path(&mut self, path: PathBuf) {
+        self.live_progress.set_trajectory_path(path);
+    }
+
     // Leave the alternate screen before text prompts so slash commands, history,
     // EOF and signals have one implementation in both frontends.
     fn line_prompt(&mut self) -> crate::agent::PlainUi {
         self.prompt_error = None;
+        self.live_progress.stop_status();
         self.state.clear_prompt();
         let mut prompt = crate::agent::PlainUi::confirm();
         prompt.set_mode(self.state.mode);
@@ -183,6 +246,7 @@ impl LedgerUi {
 
     /// Drive the TUI until the user makes a confirm-card decision.
     async fn event_loop_until_decision(&mut self) -> ConfirmDecision {
+        self.live_progress.stop_status();
         let mut guard = match TerminalGuard::enter() {
             Ok(g) => g,
             Err(error) => return self.approval_failed(error),
@@ -244,6 +308,7 @@ impl LedgerUi {
 
     /// Show the finished summary screen until the user dismisses it.
     pub async fn show_summary_and_wait(&mut self, traj_path: Option<PathBuf>) {
+        self.live_progress.stop_status();
         self.state.phase = app::Phase::Summary {
             traj_path: traj_path.clone(),
         };

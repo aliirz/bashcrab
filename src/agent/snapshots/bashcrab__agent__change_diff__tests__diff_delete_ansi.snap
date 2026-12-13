@@ -1,0 +1,7 @@
+---
+source: src/agent/change_diff.rs
+expression: snapshot_ansi(&report)
+---
+[1mdelete_me.txt (deleted)  +0 -1[0m
+[2m@@ -1 +0,0 @@[0m
+[31m  1     │ -bye[0m

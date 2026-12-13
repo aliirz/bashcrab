@@ -1,5 +1,6 @@
 //! Ledger view rendering.
 
+use crate::agent::change_diff::{DiffLine, DiffLineKind};
 use crate::tui::app::{LedgerState, Phase};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -14,6 +15,12 @@ const RED: Color = Color::Rgb(239, 68, 68);
 const GREEN: Color = Color::Rgb(34, 197, 94);
 const MUTED: Color = Color::Rgb(140, 140, 150);
 const BG: Color = Color::Rgb(18, 18, 20);
+
+/// Expanded output is still bounded. Keep the first and last half so a huge
+/// command cannot make the Ledger unresponsive, and say exactly how many rows
+/// are not drawn. The full observation remains in `TranscriptStep::output`.
+const EXPANDED_OUTPUT_LINE_CAP: usize = 2000;
+const DIFF_LINES_PER_FILE: usize = 80;
 
 pub fn draw_ledger(frame: &mut Frame<'_>, state: &LedgerState) {
     let area = frame.area();
@@ -55,7 +62,8 @@ pub fn draw_ledger(frame: &mut Frame<'_>, state: &LedgerState) {
 }
 
 fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
-    let mut lines: Vec<Line<'_>> = Vec::new();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut selected_start = 0usize;
 
     if state.steps_log.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -66,11 +74,18 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
 
     for (i, step) in state.steps_log.iter().enumerate() {
         let selected = i == state.selected;
+        if selected {
+            selected_start = lines.len();
+        }
+
         let thought = if step.thought.is_empty() {
             "…".to_string()
         } else {
-            step.thought.clone()
+            one_line(&crate::agent::display::sanitize_terminal_text(
+                &step.thought,
+            ))
         };
+        let thought = truncate(&thought, (area.width as usize).saturating_sub(2));
 
         let badge = match (step.timed_out, step.returncode) {
             (true, _) => Span::styled(" ⏱ timeout", Style::default().fg(AMBER)),
@@ -102,16 +117,15 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             Span::styled(thought, style),
         ]));
 
+        let command = one_line(&crate::agent::display::sanitize_command_text(&step.command));
+        let command = truncate(&command, (area.width as usize).saturating_sub(20));
         let mut cmd_spans = vec![
             Span::raw("  "),
             Span::styled("$ ", Style::default().fg(ORANGE)),
-            Span::styled(
-                truncate(&step.command, (area.width as usize).saturating_sub(20)),
-                style,
-            ),
-            badge,
-            dur,
         ];
+        cmd_spans.extend(shell_spans(&command, style));
+        cmd_spans.push(badge);
+        cmd_spans.push(dur);
         if step.edited {
             cmd_spans.push(Span::styled(
                 " edited by you",
@@ -120,36 +134,214 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         }
         lines.push(Line::from(cmd_spans));
 
-        if !step.output.is_empty() {
-            let out_lines: Vec<&str> = step.output.lines().collect();
-            let limit = if step.output_expanded {
-                out_lines.len()
-            } else {
-                out_lines.len().min(3)
-            };
-            for line in out_lines.iter().take(limit) {
-                lines.push(Line::from(Span::styled(
-                    format!("    {line}"),
-                    Style::default().fg(MUTED),
-                )));
-            }
-            if !step.output_expanded && out_lines.len() > 3 {
-                lines.push(Line::from(Span::styled(
-                    format!("    … {} more lines  (o to expand)", out_lines.len() - 3),
-                    Style::default().fg(MUTED),
-                )));
+        append_output_lines(
+            &mut lines,
+            &step.output,
+            step.output_expanded,
+            area.width as usize,
+        );
+
+        if let Some(diff) = &step.diff {
+            if !diff.is_empty() {
+                append_diff_lines(&mut lines, diff, area.width as usize);
             }
         }
         lines.push(Line::from(""));
     }
 
+    let rows = area.height as usize;
+    let max_scroll = lines.len().saturating_sub(rows);
+    // `transcript_scroll` is relative to the selected step. Navigation resets
+    // it to zero, so j/k always brings the selected history into view; PgUp /
+    // PgDn let an expanded block be read even when the terminal is short.
+    let desired = selected_start.saturating_add(state.transcript_scroll);
+    let scroll = desired.min(max_scroll).min(u16::MAX as usize) as u16;
+
     let block = Block::default()
         .borders(Borders::NONE)
         .title(Span::styled(" bashcrab ", Style::default().fg(ORANGE)));
-    let para = Paragraph::new(lines)
-        .block(block)
-        .wrap(Wrap { trim: false });
+    let para = Paragraph::new(lines).block(block).scroll((scroll, 0));
     frame.render_widget(para, area);
+}
+
+fn append_output_lines(lines: &mut Vec<Line<'static>>, output: &str, expanded: bool, width: usize) {
+    if output.is_empty() {
+        return;
+    }
+    let all: Vec<&str> = output.lines().collect();
+    if all.is_empty() {
+        return;
+    }
+
+    if expanded {
+        let (head, tail, omitted) = capped_range(all.len(), EXPANDED_OUTPUT_LINE_CAP);
+        for line in &all[..head] {
+            push_output_line(lines, line, width);
+        }
+        if omitted > 0 {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "    … {omitted} more lines not drawn (Ledger display cap; full output retained)"
+                ),
+                Style::default().fg(MUTED),
+            )));
+            for line in &all[all.len() - tail..] {
+                push_output_line(lines, line, width);
+            }
+        }
+        return;
+    }
+
+    // Collapsed output uses the same first+last-five preview as Plain.
+    let preview = crate::agent::display::output_preview(output);
+    let head_len = preview.lines.len().min(crate::agent::display::PREVIEW_HEAD);
+    for line in &preview.lines[..head_len] {
+        push_output_line(lines, line, width);
+    }
+    if let Some(omitted) = preview.omitted {
+        lines.push(Line::from(Span::styled(
+            format!("    … {omitted} more lines  (o to expand)"),
+            Style::default().fg(MUTED),
+        )));
+        for line in &preview.lines[head_len..] {
+            push_output_line(lines, line, width);
+        }
+    } else {
+        for line in &preview.lines[head_len..] {
+            push_output_line(lines, line, width);
+        }
+    }
+}
+
+fn push_output_line(lines: &mut Vec<Line<'static>>, line: &str, width: usize) {
+    let line = crate::agent::display::sanitize_terminal_text(line);
+    let line = truncate(&line, width.saturating_sub(4));
+    lines.push(Line::from(Span::styled(
+        format!("    {line}"),
+        Style::default().fg(MUTED),
+    )));
+}
+
+fn capped_range(total: usize, cap: usize) -> (usize, usize, usize) {
+    if cap == 0 || total <= cap {
+        (total, 0, 0)
+    } else {
+        let head = cap.div_ceil(2);
+        let tail = cap.saturating_sub(head);
+        (head, tail, total - head - tail)
+    }
+}
+
+fn append_diff_lines(
+    lines: &mut Vec<Line<'static>>,
+    report: &crate::agent::DiffReport,
+    width: usize,
+) {
+    for file in &report.files {
+        let path = crate::agent::display::sanitize_terminal_text(&file.path);
+        let mut header = format!(
+            "    {}  +{} -{}",
+            one_line(&path),
+            file.added_lines,
+            file.removed_lines
+        );
+        if file.truncated {
+            header.push_str(" (truncated)");
+        }
+        lines.push(Line::from(Span::styled(
+            truncate(&header, width.saturating_sub(4)),
+            Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
+        )));
+
+        if file.lines.is_empty() {
+            continue;
+        }
+        let old_width = file
+            .lines
+            .iter()
+            .filter_map(|line| line.old_lineno)
+            .max()
+            .unwrap_or(0)
+            .to_string()
+            .len()
+            .max(3);
+        let new_width = file
+            .lines
+            .iter()
+            .filter_map(|line| line.new_lineno)
+            .max()
+            .unwrap_or(0)
+            .to_string()
+            .len()
+            .max(3);
+        let (head, tail, omitted) = capped_range(file.lines.len(), DIFF_LINES_PER_FILE);
+        for line in &file.lines[..head] {
+            push_diff_line(lines, line, old_width, new_width);
+        }
+        if omitted > 0 {
+            lines.push(Line::from(Span::styled(
+                format!("    … {omitted} more diff lines (Ledger display cap)"),
+                Style::default().fg(MUTED),
+            )));
+            for line in &file.lines[file.lines.len() - tail..] {
+                push_diff_line(lines, line, old_width, new_width);
+            }
+        }
+    }
+    if report.truncated {
+        lines.push(Line::from(Span::styled(
+            "    … diff report truncated by snapshot limits",
+            Style::default().fg(AMBER),
+        )));
+    }
+}
+
+fn push_diff_line(
+    lines: &mut Vec<Line<'static>>,
+    line: &DiffLine,
+    old_width: usize,
+    new_width: usize,
+) {
+    if line.kind == DiffLineKind::Hunk {
+        let text: String = line.segments.iter().map(|s| s.text.as_str()).collect();
+        lines.push(Line::from(Span::styled(
+            format!(
+                "    {}",
+                crate::agent::display::sanitize_terminal_text(&text)
+            ),
+            Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+        )));
+        return;
+    }
+
+    let (marker, color) = match line.kind {
+        DiffLineKind::Removed => ('-', RED),
+        DiffLineKind::Added => ('+', GREEN),
+        DiffLineKind::Context | DiffLineKind::Hunk => (' ', MUTED),
+    };
+    let old_number = line
+        .old_lineno
+        .map(|number| number.to_string())
+        .unwrap_or_default();
+    let new_number = line
+        .new_lineno
+        .map(|number| number.to_string())
+        .unwrap_or_default();
+    let mut spans = vec![Span::styled(
+        format!("    {old_number:>old_width$} {new_number:>new_width$} │ {marker} "),
+        Style::default().fg(color),
+    )];
+    for segment in &line.segments {
+        // The shared diff model already sanitizes, but rendering sanitizes
+        // again as defence in depth. We never parse or emit raw ANSI here.
+        let text = crate::agent::display::sanitize_terminal_text(&segment.text);
+        let mut style = Style::default().fg(color);
+        if segment.changed {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        spans.push(Span::styled(text, style));
+    }
+    lines.push(Line::from(spans));
 }
 
 fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
@@ -167,24 +359,76 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                     format!("risk: {}", p.risk.summary)
                 };
                 let actions = if state.shortcut_mode {
-                    "shortcut mode · [Enter] run · [e] edit · [r] reject · [i] instruct · [m] mode · Tab text"
+                    if p.awaiting_typed_y {
+                        "shortcut mode · [y]/[Y] then Enter confirm · [e] edit · [r] reject · [i] instruct · [m] mode · Tab text"
+                    } else {
+                        "shortcut mode · [Enter] run · [e] edit · [r] reject · [i] instruct · [m] mode · Tab text"
+                    }
                 } else if p.awaiting_typed_y {
-                    "type y then Enter to confirm destructive · type feedback to reject · Tab shortcuts"
+                    "text entry · type y then Enter to confirm · typed text rejects · Tab on empty for shortcuts"
                 } else {
-                    "[Enter] run · type feedback to reject · Tab shortcuts"
+                    "text entry · [Enter] runs on empty input · typed text rejects · Tab on empty for shortcuts"
                 };
-                let body = vec![
-                    Line::from(Span::styled(
-                        p.thought.clone(),
+
+                // Command first: a long thought must never push the command
+                // out of the pinned card.
+                let width = area.width as usize;
+                let thought = one_line(&crate::agent::display::sanitize_terminal_text(&p.thought));
+                let has_thought = !thought.trim().is_empty();
+                let command = crate::agent::display::sanitize_command_text(&p.command);
+                let command_lines: Vec<&str> = if command.is_empty() {
+                    vec![""]
+                } else {
+                    command.lines().collect()
+                };
+                // Interiors is 6 rows at the pinned 8-row card height. Reserve
+                // risk + actions (+ thought), then give the rest to the command.
+                let interior = area.height.saturating_sub(2).max(1) as usize;
+                let reserved = 2 + usize::from(has_thought);
+                let max_command = interior.saturating_sub(reserved).max(1);
+                let (shown_command, omitted_command) = if command_lines.len() > max_command {
+                    let shown = max_command.saturating_sub(1).max(1);
+                    (shown, command_lines.len() - shown)
+                } else {
+                    (command_lines.len(), 0)
+                };
+                let mut body = Vec::new();
+                for (index, line) in command_lines.iter().take(shown_command).enumerate() {
+                    let mut spans = Vec::new();
+                    if index == 0 {
+                        spans.push(Span::styled("$ ", Style::default().fg(ORANGE)));
+                    } else {
+                        spans.push(Span::raw("  "));
+                    }
+                    spans.extend(shell_spans(
+                        &truncate(line, width.saturating_sub(4)),
                         Style::default().fg(Color::White),
-                    )),
-                    Line::from(vec![
-                        Span::styled("$ ", Style::default().fg(ORANGE)),
-                        Span::raw(p.command.clone()),
-                    ]),
-                    Line::from(Span::styled(risk_line, Style::default().fg(AMBER))),
-                    Line::from(Span::styled(actions, Style::default().fg(MUTED))),
-                ];
+                    ));
+                    body.push(Line::from(spans));
+                }
+                if omitted_command > 0 {
+                    body.push(Line::from(Span::styled(
+                        format!("  … {omitted_command} more command lines"),
+                        Style::default().fg(MUTED),
+                    )));
+                }
+                if has_thought {
+                    body.push(Line::from(Span::styled(
+                        truncate(&thought, width.saturating_sub(4)),
+                        Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
+                    )));
+                }
+                body.push(Line::from(Span::styled(
+                    truncate(
+                        &crate::agent::display::sanitize_terminal_text(&risk_line),
+                        width.saturating_sub(2),
+                    ),
+                    Style::default().fg(AMBER),
+                )));
+                body.push(Line::from(Span::styled(
+                    truncate(actions, width.saturating_sub(2)),
+                    Style::default().fg(MUTED),
+                )));
                 (" pending command ", border, body)
             } else {
                 (
@@ -215,7 +459,10 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             " agent wants to finish ",
             GREEN,
             vec![
-                Line::from(truncate(&state.last_submission, 200)),
+                Line::from(truncate(
+                    &crate::agent::display::sanitize_terminal_text(&state.last_submission),
+                    200,
+                )),
                 Line::from(Span::styled(
                     "[Enter] quit   [i] new instruction",
                     Style::default().fg(MUTED),
@@ -296,7 +543,7 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             "confirm> ".into(),
             if state.input_buf.is_empty() {
                 state.status_flash.clone().unwrap_or_else(|| {
-                    "type text to reject · Enter on empty runs · Tab shortcuts".into()
+                    "type text to reject · Enter on empty runs · Tab on empty for shortcuts".into()
                 })
             } else {
                 state.input_buf.clone()
@@ -304,12 +551,9 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         ),
         Phase::HumanCommand => ("human> ".into(), state.input_buf.clone()),
         _ => {
-            let chip = "";
+            // Key hints live in `?` help, never in the always-on footer/input.
             let flash = state.status_flash.clone().unwrap_or_default();
-            (
-                "> ".into(),
-                format!("{flash}{chip}  (? help · m mode · o fold · Space pause)"),
-            )
+            ("> ".into(), flash)
         }
     };
 
@@ -327,6 +571,25 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
     }
     let para = Paragraph::new(lines).block(Block::default().borders(Borders::TOP));
     frame.render_widget(para, area);
+}
+
+fn shell_spans(line: &str, base: Style) -> Vec<Span<'static>> {
+    use crate::agent::display::ShellStyle;
+    crate::agent::display::shell_spans(line)
+        .into_iter()
+        .map(|span| {
+            let style = match span.style {
+                ShellStyle::Plain => base,
+                ShellStyle::Command => base.fg(ORANGE).add_modifier(Modifier::BOLD),
+                ShellStyle::Flag => base.fg(BLUE),
+                ShellStyle::String => base.fg(GREEN),
+                ShellStyle::Variable => base.fg(AMBER),
+                ShellStyle::Operator => base.fg(AMBER).add_modifier(Modifier::BOLD),
+                ShellStyle::Comment => base.fg(MUTED).add_modifier(Modifier::ITALIC),
+            };
+            Span::styled(span.text.to_string(), style)
+        })
+        .collect()
 }
 
 fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
@@ -364,45 +627,47 @@ fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         crate::agent::InteractiveMode::Human => (" HUMAN ", GREEN),
     };
 
-    let cwd = state.cwd.display().to_string();
-    let branch = state
-        .git_branch
-        .as_ref()
-        .map(|b| format!(" ({b})"))
-        .unwrap_or_default();
     let elapsed = format_elapsed(state.elapsed_secs);
+    let model = truncate(&state.model_name, 24);
 
-    let line = Line::from(vec![
+    // Left: mode + model. Right: step/cost + elapsed. Key hints live only in
+    // `?` help, so the footer stays scannable during real work.
+    let mut left = vec![
         Span::styled(
-            format!(" {} ", truncate(&state.model_name, 24)),
-            Style::default().fg(ORANGE),
+            mode_label.to_string(),
+            Style::default().fg(Color::Black).bg(mode_color),
         ),
-        Span::raw("│ "),
+        Span::raw(" "),
+        Span::styled(format!(" {model}"), Style::default().fg(ORANGE)),
+    ];
+    let mut right = vec![
         Span::styled(step_label, Style::default().fg(step_color)),
         Span::raw(" │ "),
         Span::styled(cost_label, Style::default().fg(cost_color)),
-        Span::raw(" │"),
-        Span::styled(mode_label, Style::default().fg(Color::Black).bg(mode_color)),
-        Span::raw("│ "),
-        Span::styled(elapsed, Style::default().fg(MUTED)),
         Span::raw(" │ "),
-        Span::styled(
-            format!("{}{}", truncate(&cwd, 30), branch),
-            Style::default().fg(MUTED),
-        ),
-    ]);
+        Span::styled(elapsed, Style::default().fg(MUTED)),
+    ];
+    let left_width = mode_label.chars().count() + 1 + model.chars().count() + 1;
+    let right_width = right
+        .iter()
+        .map(|s| s.content.chars().count())
+        .sum::<usize>();
+    let gap = (area.width as usize).saturating_sub(left_width + right_width + 2);
+    left.push(Span::raw(" ".repeat(gap)));
+    left.append(&mut right);
 
-    let para = Paragraph::new(line).style(Style::default().bg(BG));
+    let para = Paragraph::new(Line::from(left)).style(Style::default().bg(BG));
     frame.render_widget(para, area);
 }
 
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let help = "\
  keys
- Approval is text entry: Enter on empty runs, typed text rejects, Tab shortcuts.
+ Approval is text entry: Enter on empty runs, typed text rejects, Tab on empty for shortcuts.
  Enter run · e edit · Ctrl-E $EDITOR · r reject · i instruct (shortcut mode)
  Shift-Y run + YOLO · m cycle mode · Space pause · o fold output
- j/k or ↑↓ select step · y copy command · ? help · Ctrl-C×2 quit
+ j/k or ↑↓ select step · PgUp/PgDn scroll selected output · Home/End
+ y copy command · ? help · Ctrl-C×2 quit
  /y yolo · /c confirm · /u human · /h help · /m multiline reject note
  Ledger only (no visual/-v UI) · j on summary exports trajectory path
  Esc/q/? closes this help
@@ -417,11 +682,19 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
 }
 
 fn draw_summary_overlay(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
-    let files_hint = "check git status for files changed";
-    let body = format!(
-        "\n  finished: {}\n  steps: {}\n  cost: ${:.4}\n  {}\n\n  [Enter/q] quit   [j] trajectory path\n",
-        state.last_exit_status, state.steps, state.cost, files_hint
+    let path = match &state.phase {
+        Phase::Summary { traj_path } => traj_path.as_ref().map(|p| p.display().to_string()),
+        _ => None,
+    };
+    let summary = crate::agent::summary_line(
+        &state.last_exit_status,
+        state.steps,
+        state.cost,
+        state.elapsed_secs,
+        path.as_deref(),
+        crate::agent::DisplayCaps::plain(),
     );
+    let body = format!("\n  {summary}\n\n  [Enter/q] quit   [j] trajectory path\n");
     let block = Block::default()
         .borders(Borders::ALL)
         .title(" summary ")
@@ -450,6 +723,10 @@ fn format_elapsed(secs: u64) -> String {
     let m = secs / 60;
     let s = secs % 60;
     format!("{m:02}:{s:02}")
+}
+
+fn one_line(s: &str) -> String {
+    s.replace('\n', " ").replace('\r', "")
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -485,6 +762,7 @@ mod tests {
     use super::*;
     use crate::agent::InteractiveMode;
     use crate::tui::app::LedgerUi;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use std::path::PathBuf;
@@ -511,6 +789,7 @@ mod tests {
             timed_out: false,
             output_expanded: false,
             edited: false,
+            diff: None,
         });
         ui.state.begin_confirm(
             "Read the README".into(),
@@ -518,10 +797,15 @@ mod tests {
             crate::agent::assess_risk("cat README.md"),
         );
 
-        let backend = TestBackend::new(100, 30);
-        let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|f| draw_ledger(f, &ui.state)).unwrap();
-        let buffer = terminal.backend().buffer().clone();
+        render_state(&ui.state)
+    }
+
+    fn render_state(state: &LedgerState) -> String {
+        render_state_sized(state, 100, 30)
+    }
+
+    fn render_state_sized(state: &LedgerState, width: u16, height: u16) -> String {
+        let buffer = render_buffer(state, width, height);
         let area = buffer.area();
         let mut lines = Vec::new();
         for y in 0..area.height {
@@ -532,6 +816,278 @@ mod tests {
             lines.push(line.trim_end().to_string());
         }
         lines.join("\n")
+    }
+
+    fn render_buffer(state: &LedgerState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|f| draw_ledger(f, state)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn step(thought: &str, command: &str, output: &str) -> crate::tui::app::TranscriptStep {
+        crate::tui::app::TranscriptStep {
+            thought: thought.into(),
+            command: command.into(),
+            returncode: Some(0),
+            output: output.into(),
+            duration_ms: 12,
+            timed_out: false,
+            output_expanded: false,
+            edited: false,
+            diff: None,
+        }
+    }
+
+    #[test]
+    fn ledger_footer_is_split_and_expand_folds_output() {
+        let mut ui = LedgerUi::new(
+            "anthropic/claude-sonnet-4.5".into(),
+            PathBuf::from("/tmp/proj"),
+            50,
+            3.0,
+            InteractiveMode::Yolo,
+            true,
+        );
+        ui.state.steps = 3;
+        ui.state.cost = 0.12;
+        ui.state.elapsed_secs = 95;
+        ui.state.steps_log.push(crate::tui::app::TranscriptStep {
+            thought: "Show lines".into(),
+            command: "seq 12".into(),
+            returncode: Some(0),
+            output: (1..=12).map(|n| format!("line {n}\n")).collect(),
+            duration_ms: 12,
+            timed_out: false,
+            output_expanded: false,
+            edited: false,
+            diff: None,
+        });
+
+        let collapsed = render_state(&ui.state);
+        assert!(collapsed.contains("CONFIRM") || collapsed.contains("YOLO"));
+        assert!(collapsed.contains("step 3/50"), "{collapsed}");
+        assert!(collapsed.contains("$0.120/$3.00"), "{collapsed}");
+        assert!(
+            !collapsed.contains("o fold"),
+            "footer hints belong in ? help:
+{collapsed}"
+        );
+        assert!(
+            collapsed.contains("… 2 more lines  (o to expand)"),
+            "{collapsed}"
+        );
+        // Like Plain: first five and last five, with only the middle omitted.
+        for visible in [1, 2, 3, 4, 5, 8, 9, 10, 11, 12] {
+            assert!(
+                collapsed.contains(&format!("line {visible}")),
+                "{collapsed}"
+            );
+        }
+        assert!(!collapsed.contains("line 6"), "{collapsed}");
+        assert!(!collapsed.contains("line 7"), "{collapsed}");
+
+        ui.state.steps_log[0].output_expanded = true;
+        let expanded = render_state(&ui.state);
+        assert!(expanded.contains("line 6"), "{expanded}");
+        assert!(expanded.contains("line 7"), "{expanded}");
+        assert!(expanded.contains("line 12"), "{expanded}");
+        assert!(
+            !expanded.contains("more lines  (o to expand)"),
+            "{expanded}"
+        );
+    }
+
+    #[test]
+    fn ledger_navigation_and_scrolling_follow_selected_output() {
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            PathBuf::from("/tmp/proj"),
+            50,
+            3.0,
+            InteractiveMode::Yolo,
+            true,
+        );
+        for index in 0..4 {
+            let mut entry = step(
+                &format!("thought {index}"),
+                &format!("echo step-{index}"),
+                &(1..=30)
+                    .map(|line| format!("step-{index}-line-{line}\n"))
+                    .collect::<String>(),
+            );
+            entry.output_expanded = true;
+            ui.state.steps_log.push(entry);
+        }
+        ui.state.selected = 0;
+        ui.state.transcript_scroll = 0;
+
+        let first = render_state_sized(&ui.state, 100, 16);
+        assert!(first.contains("thought 0"), "{first}");
+        assert!(first.contains("step-0-line-1"), "{first}");
+
+        // j follows the selected history; the previous step scrolls away.
+        ui.state
+            .handle_key(KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        assert_eq!(ui.state.selected, 1);
+        assert_eq!(ui.state.transcript_scroll, 0);
+        let second = render_state_sized(&ui.state, 100, 16);
+        assert!(second.contains("thought 1"), "{second}");
+        assert!(second.contains("step-1-line-1"), "{second}");
+        assert!(!second.contains("thought 0"), "{second}");
+
+        // The selected expanded output is longer than the viewport. PgDn must
+        // let the user reach its final rows in a bounded terminal.
+        for _ in 0..3 {
+            ui.state
+                .handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        }
+        let tail = render_state_sized(&ui.state, 100, 16);
+        assert!(tail.contains("step-1-line-30"), "{tail}");
+    }
+
+    #[test]
+    fn ledger_diff_rows_use_colour_and_intra_line_reverse() {
+        use crate::agent::change_diff::{
+            diff_snapshots, ChangeSnapshot, DiffOptions, SnapshotEntry, SnapshotStats,
+        };
+        use std::collections::BTreeMap;
+
+        let root = PathBuf::from("/tmp/proj");
+        let snapshot = |text: &str| ChangeSnapshot {
+            root: root.clone(),
+            entries: BTreeMap::from([(
+                PathBuf::from("app.txt"),
+                SnapshotEntry {
+                    text: text.into(),
+                    bytes: text.len(),
+                    existed: true,
+                },
+            )]),
+            skipped: BTreeMap::new(),
+            stats: SnapshotStats::default(),
+        };
+        let report = diff_snapshots(
+            &snapshot("alpha old omega\nsame\n"),
+            &snapshot("alpha new omega\nsame\n"),
+            &DiffOptions {
+                context_lines: 1,
+                max_time: std::time::Duration::from_secs(1),
+                max_files: 10,
+                intra_line: true,
+            },
+        );
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            root,
+            10,
+            1.0,
+            InteractiveMode::Yolo,
+            false,
+        );
+        let mut entry = step("edit app", "edit app.txt", "");
+        entry.diff = Some(report);
+        ui.state.steps_log.push(entry);
+
+        let buffer = render_buffer(&ui.state, 120, 30);
+        let mut red = false;
+        let mut green = false;
+        let mut red_reverse = false;
+        let mut green_reverse = false;
+        for y in 0..buffer.area().height {
+            for x in 0..buffer.area().width {
+                let cell = &buffer[(x, y)];
+                let reversed = cell.modifier.contains(Modifier::REVERSED);
+                if cell.fg == RED {
+                    red = true;
+                    red_reverse |= reversed;
+                }
+                if cell.fg == GREEN {
+                    green = true;
+                    green_reverse |= reversed;
+                }
+            }
+        }
+        assert!(red, "removed diff rows must be red");
+        assert!(green, "added diff rows must be green");
+        assert!(red_reverse, "changed removed words need reverse spans");
+        assert!(green_reverse, "changed added words need reverse spans");
+    }
+
+    #[test]
+    fn confirm_card_prioritises_command_over_long_thought() {
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            PathBuf::from("/tmp/proj"),
+            10,
+            1.0,
+            InteractiveMode::Confirm,
+            false,
+        );
+        ui.state.begin_confirm(
+            "a very long thought paragraph that would otherwise fill the whole card and hide the command. ".repeat(20),
+            "echo THE_ACTUAL_COMMAND".into(),
+            crate::agent::assess_risk("echo THE_ACTUAL_COMMAND"),
+        );
+        let rendered = render_state_sized(&ui.state, 90, 22);
+        let card = &rendered[rendered
+            .find("pending command")
+            .expect("pinned card must be present")..];
+        let command_at = card
+            .find("$ echo THE_ACTUAL_COMMAND")
+            .expect("command must be visible in the pinned card");
+        let thought_at = card
+            .find("a very long thought")
+            .expect("thought should still be visible, but bounded");
+        assert!(command_at < thought_at, "{rendered}");
+    }
+
+    #[test]
+    fn ledger_output_and_diff_never_render_raw_ansi() {
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            PathBuf::from("/tmp/proj"),
+            10,
+            1.0,
+            InteractiveMode::Yolo,
+            false,
+        );
+        let mut entry = step(
+            "raw output",
+            "printf unsafe",
+            "before \x1b[41mHOSTILE\x1b[0m after\n",
+        );
+        entry.output_expanded = true;
+        ui.state.steps_log.push(entry);
+        let rendered = render_state_sized(&ui.state, 100, 30);
+        assert!(rendered.contains("before HOSTILE after"), "{rendered}");
+        assert!(!rendered.contains("[41m"), "{rendered}");
+    }
+
+    #[test]
+    fn ledger_expand_hint_only_appears_when_output_can_expand() {
+        let mut ui = LedgerUi::new(
+            "anthropic/claude-sonnet-4.5".into(),
+            PathBuf::from("/tmp/proj"),
+            50,
+            3.0,
+            InteractiveMode::Yolo,
+            true,
+        );
+        ui.state.steps_log.push(crate::tui::app::TranscriptStep {
+            thought: "Short output".into(),
+            command: "printf 'one\\ntwo\\nthree\\n'".into(),
+            returncode: Some(0),
+            output: "one\ntwo\nthree\n".into(),
+            duration_ms: 1,
+            timed_out: false,
+            output_expanded: false,
+            edited: false,
+            diff: None,
+        });
+        let rendered = render_state(&ui.state);
+        assert!(rendered.contains("three"), "{rendered}");
+        assert!(!rendered.contains("to expand"), "{rendered}");
     }
 
     #[test]

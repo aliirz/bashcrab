@@ -1,0 +1,12 @@
+---
+source: src/agent/change_diff.rs
+expression: snapshot_ansi(&report)
+---
+[1mapp.txt  +1 -1[0m
+[2m@@ -1,5 +1,5 @@[0m
+[2m  1   1 │  one[0m
+[31m  2     │ -[7mtwo[27m[0m
+[32m      2 │ +[7mTWO[27m[0m
+[2m  3   3 │  three[0m
+[2m  4   4 │  four[0m
+[2m  5   5 │  five[0m

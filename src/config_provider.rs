@@ -110,6 +110,9 @@ impl<T: Environment, C: Serialize + Send + Sync> Environment for Configured<T, C
     ) -> std::result::Result<CommandOutput, AgentFlowError> {
         self.inner.execute(action, cwd, timeout).await
     }
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        self.inner.cwd()
+    }
     fn get_template_vars(&self) -> HashMap<String, Value> {
         self.vars(self.inner.get_template_vars())
     }

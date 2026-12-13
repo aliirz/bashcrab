@@ -1,0 +1,898 @@
+//! Readable terminal rendering for the plain frontend.
+//!
+//! This module is deliberately UI-only: it never mutates messages, actions or
+//! trajectories. The Ledger and the git-diff collector can reuse the same
+//! primitives without going through [`crate::agent::PlainUi`].
+
+use std::io::IsTerminal;
+
+/// Terminal capabilities used by the plain renderer.
+///
+/// `interactive` means stdout **and** stderr are terminals. A piped stdout must
+/// never receive escape codes or a spinner, even if stderr is a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayCaps {
+    pub color: bool,
+    pub unicode: bool,
+    pub interactive: bool,
+}
+
+impl Default for DisplayCaps {
+    fn default() -> Self {
+        Self::detect()
+    }
+}
+
+impl DisplayCaps {
+    pub fn detect() -> Self {
+        Self::detect_with(
+            std::io::stdout().is_terminal(),
+            std::io::stderr().is_terminal(),
+        )
+    }
+
+    pub fn detect_with(stdout_tty: bool, stderr_tty: bool) -> Self {
+        let no_color = std::env::var_os("NO_COLOR").is_some();
+        let term = std::env::var("TERM").ok();
+        Self::resolve(stdout_tty, stderr_tty, no_color, term.as_deref())
+    }
+
+    /// Pure capability resolution (kept separate so tests need no env races).
+    pub fn resolve(stdout_tty: bool, stderr_tty: bool, no_color: bool, term: Option<&str>) -> Self {
+        let dumb = term
+            .map(|t| t.eq_ignore_ascii_case("dumb"))
+            .unwrap_or(false);
+        Self {
+            color: stdout_tty && !no_color && !dumb,
+            unicode: !dumb,
+            // TERM=dumb must never receive carriage-return spinner frames.
+            interactive: stdout_tty && stderr_tty && !dumb,
+        }
+    }
+
+    /// No colour, no spinner, ASCII glyphs. Used by tests and non-TTY logs.
+    pub fn plain() -> Self {
+        Self {
+            color: false,
+            unicode: false,
+            interactive: false,
+        }
+    }
+
+    /// ANSI colour + Unicode glyphs, but no transient spinner.
+    pub fn ansi() -> Self {
+        Self {
+            color: true,
+            unicode: true,
+            interactive: false,
+        }
+    }
+}
+
+const ACCENT: &str = "1;38;5;208";
+const THOUGHT: &str = "2";
+const COMMAND: &str = "1";
+const PROMPT: &str = "1;38;5;208";
+const GREEN: &str = "32";
+const GREEN_BOLD: &str = "1;32";
+const RED: &str = "31";
+const YELLOW: &str = "33";
+const YELLOW_DIM: &str = "2;33";
+const MUTED: &str = "2";
+
+/// Wrap `text` in an SGR style unless colour is disabled.
+pub fn paint(caps: DisplayCaps, code: &str, text: &str) -> String {
+    if caps.color && !text.is_empty() {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+pub fn format_clock(elapsed_secs: u64) -> String {
+    format!("{:02}:{:02}", elapsed_secs / 60, elapsed_secs % 60)
+}
+
+pub fn format_duration(duration_ms: u64) -> String {
+    if duration_ms < 1000 {
+        format!("{duration_ms} ms")
+    } else {
+        format!("{:.1} s", duration_ms as f64 / 1000.0)
+    }
+}
+
+/// Best-effort terminal width. `COLUMNS` is honoured even when stdout is piped,
+/// which keeps snapshots and non-TTY capture deterministic.
+pub fn terminal_width() -> usize {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(w, _)| w as usize)
+        .filter(|w| *w >= 20)
+        .or_else(|| {
+            std::env::var("COLUMNS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(80)
+        .max(20)
+}
+
+fn dash(caps: DisplayCaps) -> &'static str {
+    if caps.unicode {
+        "─"
+    } else {
+        "-"
+    }
+}
+
+/// One full-width step header: `── step 1 · $0.00 · 00:04 ──`.
+/// Callers print one blank line before it and nothing between it and the thought.
+pub fn step_header(
+    step: u64,
+    cost: f64,
+    elapsed_secs: u64,
+    width: usize,
+    caps: DisplayCaps,
+) -> String {
+    let dash = dash(caps);
+    let label = format!(
+        " step {step} · ${cost:.2} · {} ",
+        format_clock(elapsed_secs)
+    );
+    let prefix = format!("{dash}{dash}");
+    let used = prefix.chars().count() + label.chars().count();
+    let mut plain = format!("{prefix}{label}");
+    if width > used {
+        plain.push_str(&dash.repeat(width - used));
+    }
+    paint(caps, ACCENT, &plain)
+}
+
+/// Remove fenced code blocks from assistant prose. Commands are rendered once
+/// by [`command_lines`] from the structured action list, never from the fence.
+pub fn assistant_text(content: &str, actions: &[crate::model::Action]) -> String {
+    let mut out = String::new();
+    let mut lines = content.lines();
+    while let Some(line) = lines.next() {
+        if line.trim_start().starts_with("```") {
+            let mut body = Vec::new();
+            let close = lines.by_ref().find(|next| {
+                if next.trim() == "```" {
+                    true
+                } else {
+                    body.push(*next);
+                    false
+                }
+            });
+            let body = body.join("\n");
+            if close.is_some() && actions.iter().any(|a| a.command.trim() == body.trim()) {
+                continue;
+            }
+            out.push_str(line);
+            out.push('\n');
+            out.push_str(&body);
+            out.push('\n');
+            if let Some(end) = close {
+                out.push_str(end);
+                out.push('\n');
+            }
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.trim()
+        .trim_start_matches("THOUGHT:")
+        .trim_start_matches("Thought:")
+        .trim()
+        .to_string()
+}
+
+/// Remove terminal escape sequences and unsafe control characters from text
+/// that may have come from a model or command output. Printable text is kept.
+pub fn sanitize_terminal_text(input: &str) -> String {
+    crate::agent::change_diff::sanitize_terminal_text(input)
+}
+
+/// Command display keeps tabs (the terminal can render them) but removes ESC
+/// and other terminal controls. The executable command string is never changed;
+/// this is applied only to the copy sent to a terminal/UI.
+pub fn sanitize_command_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for character in input.chars() {
+        match character {
+            '\x1b' => out.push_str("\\x1b"),
+            '\n' => out.push('\n'),
+            '\t' => out.push('\t'),
+            character if character.is_control() || is_bidi_control(character) => {
+                out.extend(character.escape_unicode())
+            }
+            character => out.push(character),
+        }
+    }
+    out
+}
+
+fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Simple shell token classes. Spans always borrow the original line, so
+/// rendering them with SGR codes cannot change the visible command text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellStyle {
+    Plain,
+    Command,
+    Flag,
+    String,
+    Variable,
+    Operator,
+    Comment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellSpan<'a> {
+    pub text: &'a str,
+    pub style: ShellStyle,
+}
+
+fn is_operator_byte(byte: u8) -> bool {
+    matches!(byte, b'|' | b'&' | b';' | b'<' | b'>' | b'(' | b')')
+}
+
+/// Tokenize one (already sanitized) shell line for lightweight highlighting.
+/// Whitespace is preserved in spans so joining the text reproduces the input.
+pub fn shell_spans(line: &str) -> Vec<ShellSpan<'_>> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    let mut expect_command = true;
+
+    while i < bytes.len() {
+        let start = i;
+        match bytes[i] {
+            b' ' | b'\t' => {
+                i += 1;
+                while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                    i += 1;
+                }
+                spans.push(ShellSpan {
+                    text: &line[start..i],
+                    style: ShellStyle::Plain,
+                });
+            }
+            b'#' => {
+                // A comment starts only at a token boundary, not inside a word.
+                i = bytes.len();
+                spans.push(ShellSpan {
+                    text: &line[start..i],
+                    style: ShellStyle::Comment,
+                });
+            }
+            b'\'' | b'"' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < bytes.len() {
+                    if quote == b'"' && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == quote {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                spans.push(ShellSpan {
+                    text: &line[start..i],
+                    style: ShellStyle::String,
+                });
+                expect_command = false;
+            }
+            b'$' => {
+                i += 1;
+                if i < bytes.len() && bytes[i] == b'{' {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'}' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                } else {
+                    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                    {
+                        i += 1;
+                    }
+                }
+                spans.push(ShellSpan {
+                    text: &line[start..i],
+                    style: ShellStyle::Variable,
+                });
+                expect_command = false;
+            }
+            byte if is_operator_byte(byte) => {
+                i += 1;
+                while i < bytes.len() && is_operator_byte(bytes[i]) {
+                    i += 1;
+                }
+                let operator = &line[start..i];
+                spans.push(ShellSpan {
+                    text: operator,
+                    style: ShellStyle::Operator,
+                });
+                expect_command = matches!(operator, "|" | "||" | ";" | "&" | "&&" | "(");
+            }
+            _ => {
+                i += 1;
+                while i < bytes.len()
+                    && !matches!(bytes[i], b' ' | b'\t' | b'\'' | b'"' | b'$')
+                    && !is_operator_byte(bytes[i])
+                {
+                    i += 1;
+                }
+                let word = &line[start..i];
+                let style = if word.starts_with('-') && word.len() > 1 {
+                    ShellStyle::Flag
+                } else if expect_command {
+                    ShellStyle::Command
+                } else {
+                    ShellStyle::Plain
+                };
+                spans.push(ShellSpan { text: word, style });
+                if !word.starts_with('-') {
+                    expect_command = false;
+                }
+            }
+        }
+    }
+    spans
+}
+
+fn highlight_shell_line(line: &str, caps: DisplayCaps) -> String {
+    let mut out = String::new();
+    for span in shell_spans(line) {
+        let code = match span.style {
+            ShellStyle::Plain => None,
+            ShellStyle::Command => Some(COMMAND),
+            ShellStyle::Flag => Some("36"),
+            ShellStyle::String => Some("32"),
+            ShellStyle::Variable => Some("35"),
+            ShellStyle::Operator => Some("1;33"),
+            ShellStyle::Comment => Some(THOUGHT),
+        };
+        match code {
+            Some(code) => out.push_str(&paint(caps, code, span.text)),
+            None => out.push_str(span.text),
+        }
+    }
+    out
+}
+
+/// Dim, plain thought text (no code fence, no JSON).
+pub fn thought_lines(thought: &str, caps: DisplayCaps) -> Vec<String> {
+    sanitize_terminal_text(thought)
+        .lines()
+        .map(|line| paint(caps, THOUGHT, line))
+        .collect()
+}
+
+/// A command is shown exactly once, before any approval prompt, with a gutter
+/// for continuation lines. Colours add shell highlight spans; the visible text
+/// is the sanitized command exactly as submitted.
+pub fn command_lines(command: &str, caps: DisplayCaps) -> Vec<String> {
+    let gutter = if caps.unicode { "│" } else { "|" };
+    let mut out = Vec::new();
+    for (i, line) in command.lines().enumerate() {
+        let line = sanitize_command_text(line);
+        let highlighted = highlight_shell_line(&line, caps);
+        if i == 0 {
+            out.push(format!("{} {}", paint(caps, PROMPT, "$"), highlighted));
+        } else {
+            out.push(format!("{} {}", paint(caps, MUTED, gutter), highlighted));
+        }
+    }
+    if out.is_empty() {
+        out.push(paint(caps, PROMPT, "$"));
+    }
+    out
+}
+
+pub fn risk_line(summary: &str, caps: DisplayCaps) -> String {
+    let summary = sanitize_terminal_text(summary).replace(['\n', '\r'], " ");
+    format!("  {}", paint(caps, YELLOW_DIM, &format!("risk: {summary}")))
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct OutputMeta {
+    pub returncode: i32,
+    pub duration_ms: u64,
+    pub timed_out: bool,
+    pub lines: usize,
+}
+
+/// `✓ 0 · 15 ms · 12 lines`, or `✗ 2 · 1.2 s · 340 lines`.
+pub fn output_header(meta: OutputMeta, caps: DisplayCaps) -> String {
+    let (glyph, code) = if meta.timed_out {
+        (
+            if caps.unicode {
+                "⏱ timeout"
+            } else {
+                "timeout"
+            },
+            YELLOW,
+        )
+    } else if meta.returncode == 0 {
+        (if caps.unicode { "✓ 0" } else { "OK" }, GREEN)
+    } else {
+        (if caps.unicode { "✗" } else { "X" }, RED)
+    };
+    let status = if meta.timed_out || meta.returncode == 0 {
+        glyph.to_string()
+    } else {
+        format!("{glyph} {}", meta.returncode)
+    };
+    let status = paint(caps, code, &status);
+    let rest = paint(
+        caps,
+        MUTED,
+        &format!(
+            " · {} · {} line{}",
+            format_duration(meta.duration_ms),
+            meta.lines,
+            if meta.lines == 1 { "" } else { "s" }
+        ),
+    );
+    format!("{status}{rest}")
+}
+
+pub const PREVIEW_HEAD: usize = 5;
+pub const PREVIEW_TAIL: usize = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputPreview {
+    /// First and last lines of the output (without indentation).
+    pub lines: Vec<String>,
+    /// Number of omitted middle lines, if any.
+    pub omitted: Option<usize>,
+}
+
+pub fn output_preview(output: &str) -> OutputPreview {
+    let all: Vec<&str> = output.lines().collect();
+    if all.len() <= PREVIEW_HEAD + PREVIEW_TAIL {
+        return OutputPreview {
+            lines: all.into_iter().map(str::to_string).collect(),
+            omitted: None,
+        };
+    }
+    let omitted = all.len() - PREVIEW_HEAD - PREVIEW_TAIL;
+    let mut lines: Vec<String> = all[..PREVIEW_HEAD]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    lines.extend(
+        all[all.len() - PREVIEW_TAIL..]
+            .iter()
+            .map(|s| (*s).to_string()),
+    );
+    OutputPreview {
+        lines,
+        omitted: Some(omitted),
+    }
+}
+
+/// Render a bounded output preview. The full observation stays in the
+/// trajectory; the screen only sees head + tail + one marker line.
+pub fn output_lines(meta: OutputMeta, output: &str, caps: DisplayCaps) -> Vec<String> {
+    output_lines_with_location(meta, output, caps, None)
+}
+
+/// Like [`output_lines`], but the truncation marker names a real location that
+/// still contains the full output. The path is display-only and never enters a
+/// message or trajectory.
+pub fn output_lines_with_location(
+    meta: OutputMeta,
+    output: &str,
+    caps: DisplayCaps,
+    full_output_location: Option<&str>,
+) -> Vec<String> {
+    let mut out = vec![output_header(meta, caps)];
+    let preview = output_preview(output);
+    let head_len = preview.lines.len().min(PREVIEW_HEAD);
+    for line in &preview.lines[..head_len] {
+        out.push(format!("  {}", sanitize_terminal_text(line)));
+    }
+    if let Some(omitted) = preview.omitted {
+        let mut marker = format!(
+            "… {omitted} more line{}",
+            if omitted == 1 { "" } else { "s" }
+        );
+        if let Some(location) = full_output_location {
+            let location = sanitize_terminal_text(location).replace(['\n', '\r'], " ");
+            marker.push_str(&format!(" · full output: {location}"));
+        }
+        out.push(format!("  {}", paint(caps, MUTED, &marker)));
+        for line in &preview.lines[head_len..] {
+            out.push(format!("  {}", sanitize_terminal_text(line)));
+        }
+    } else {
+        for line in &preview.lines[head_len..] {
+            out.push(format!("  {}", sanitize_terminal_text(line)));
+        }
+    }
+    out
+}
+
+/// Bounded, sanitized state for the transient live output line. It never
+/// retains the full command output; collection remains the environment's job.
+#[derive(Debug, Default)]
+pub struct LastLinePreview {
+    current: String,
+}
+
+impl LastLinePreview {
+    const MAX_CURRENT_CHARS: usize = 1024;
+
+    /// Feed raw bytes. Returns the latest non-empty line when it changed.
+    pub fn push(&mut self, bytes: &[u8]) -> Option<String> {
+        let chunk = String::from_utf8_lossy(bytes);
+        let mut latest = None;
+        for character in chunk.chars() {
+            match character {
+                '\n' | '\r' => {
+                    if let Some(line) = self.take_current() {
+                        latest = Some(line);
+                    }
+                }
+                _ => {
+                    if self.current.len() < Self::MAX_CURRENT_CHARS {
+                        self.current.push(character);
+                    }
+                }
+            }
+        }
+        if let Some(line) = self.current_preview() {
+            latest = Some(line);
+        }
+        latest
+    }
+
+    fn take_current(&mut self) -> Option<String> {
+        let current = std::mem::take(&mut self.current);
+        preview_one_line(&current)
+    }
+
+    fn current_preview(&self) -> Option<String> {
+        preview_one_line(&self.current)
+    }
+}
+
+pub const LIVE_PREVIEW_MAX_CHARS: usize = 120;
+
+fn preview_one_line(input: &str) -> Option<String> {
+    let text = sanitize_terminal_text(input).replace(['\n', '\r'], " ");
+    let text = text.trim_end();
+    if text.is_empty() {
+        return None;
+    }
+    let truncated: String = text.chars().take(LIVE_PREVIEW_MAX_CHARS).collect();
+    if text.chars().count() > LIVE_PREVIEW_MAX_CHARS {
+        Some(format!("{truncated}…"))
+    } else {
+        Some(truncated)
+    }
+}
+
+/// Readable role label (`System:`, `User:`, `Exit:`), matching mini's labels.
+pub fn role_label(role: &str, caps: DisplayCaps) -> String {
+    let mut chars = role.chars();
+    let cap = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    };
+    paint(caps, GREEN_BOLD, &format!("{cap}:"))
+}
+
+pub fn warning_line(message: &str, caps: DisplayCaps) -> String {
+    format!(
+        "{} {}",
+        paint(caps, YELLOW, if caps.unicode { "⚠" } else { "!" }),
+        message
+    )
+}
+
+/// One-line end summary: `✓ Submitted · 2 steps · $0.0000 · 00:12 · trajectory: path`.
+pub fn summary_line(
+    exit_status: &str,
+    steps: u64,
+    cost: f64,
+    elapsed_secs: u64,
+    trajectory: Option<&str>,
+    caps: DisplayCaps,
+) -> String {
+    let ok = exit_status == "Submitted";
+    let glyph = if caps.unicode {
+        if ok {
+            "✓"
+        } else {
+            "✗"
+        }
+    } else if ok {
+        "OK"
+    } else {
+        "X"
+    };
+    let status = paint(
+        caps,
+        if ok { GREEN_BOLD } else { RED },
+        &format!("{glyph} {exit_status}"),
+    );
+    let rest = paint(
+        caps,
+        MUTED,
+        &format!(
+            " · {steps} step{} · ${cost:.4} · {}",
+            if steps == 1 { "" } else { "s" },
+            format_clock(elapsed_secs)
+        ),
+    );
+    match trajectory {
+        Some(path) => format!(
+            "{status}{rest}{}",
+            paint(caps, MUTED, &format!(" · trajectory: {path}"))
+        ),
+        None => format!("{status}{rest}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use insta::assert_snapshot;
+
+    fn plain_width() -> usize {
+        80
+    }
+
+    #[test]
+    fn caps_resolution_and_fallbacks() {
+        let ansi = DisplayCaps::resolve(true, true, false, Some("xterm"));
+        assert!(ansi.color && ansi.unicode && ansi.interactive);
+        let no_color = DisplayCaps::resolve(true, true, true, Some("xterm"));
+        assert!(!no_color.color && no_color.unicode && no_color.interactive);
+        let dumb = DisplayCaps::resolve(true, true, false, Some("dumb"));
+        assert!(!dumb.color && !dumb.unicode && !dumb.interactive);
+        let piped = DisplayCaps::resolve(false, true, false, Some("xterm"));
+        assert!(!piped.color && !piped.interactive);
+    }
+
+    #[test]
+    fn step_header_color_snapshot() {
+        let header = step_header(3, 0.12, 41, plain_width(), DisplayCaps::ansi());
+        assert_snapshot!("step_header_ansi", header);
+    }
+
+    #[test]
+    fn step_header_no_color_snapshot() {
+        let header = step_header(3, 0.12, 41, plain_width(), DisplayCaps::plain());
+        assert_snapshot!("step_header_no_color", header);
+    }
+
+    #[test]
+    fn command_and_risk_snapshot() {
+        let command = "printf 'a\\nb\\n' > calc.py && python3 -c 'print(42)'";
+        let mut text = command_lines(command, DisplayCaps::ansi()).join("\n");
+        text.push('\n');
+        text.push_str(&risk_line("writes files", DisplayCaps::ansi()));
+        assert_snapshot!("command_ansi", text);
+    }
+
+    #[test]
+    fn multiline_command_has_gutter() {
+        let lines = command_lines("cat > f <<'EOF'\nhello\nEOF", DisplayCaps::ansi());
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].contains("$"));
+        assert!(lines[1].contains("│"));
+        assert!(lines[1].contains("hello"));
+    }
+
+    #[test]
+    fn command_no_color_snapshot() {
+        let command = "printf 'a\\nb\\n' > calc.py && python3 -c 'print(42)'";
+        let mut text = command_lines(command, DisplayCaps::plain()).join("\n");
+        text.push('\n');
+        text.push_str(&risk_line("writes files", DisplayCaps::plain()));
+        assert_snapshot!("command_no_color", text);
+    }
+
+    #[test]
+    fn short_output_snapshot() {
+        let meta = OutputMeta {
+            returncode: 0,
+            duration_ms: 15,
+            timed_out: false,
+            lines: 1,
+        };
+        assert_snapshot!(
+            "output_short_ansi",
+            output_lines(meta, "5\n", DisplayCaps::ansi()).join("\n")
+        );
+    }
+
+    #[test]
+    fn long_output_is_bounded_snapshot() {
+        let output: String = (1..=500).map(|n| format!("line {n}\n")).collect();
+        let meta = OutputMeta {
+            returncode: 0,
+            duration_ms: 1200,
+            timed_out: false,
+            lines: 500,
+        };
+        let preview = output_preview(&output);
+        assert_eq!(
+            preview.lines,
+            (1..=5)
+                .chain(496..=500)
+                .map(|n| format!("line {n}"))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(preview.omitted, Some(490));
+        let rendered = output_lines(meta, &output, DisplayCaps::plain()).join("\n");
+        assert_eq!(rendered.lines().count(), 12);
+        assert!(rendered.contains("line 1\n") && rendered.contains("line 500"));
+        assert!(rendered.contains("… 490 more lines"));
+        assert_snapshot!("output_long_no_color", rendered);
+    }
+
+    #[test]
+    fn truncation_marker_can_name_full_output_location() {
+        let output: String = (1..=500).map(|n| format!("line {n}\n")).collect();
+        let meta = OutputMeta {
+            returncode: 0,
+            duration_ms: 1200,
+            timed_out: false,
+            lines: 500,
+        };
+        let rendered = output_lines_with_location(
+            meta,
+            &output,
+            DisplayCaps::plain(),
+            Some("/tmp/full output.txt"),
+        )
+        .join("\n");
+        assert!(rendered.contains("… 490 more lines · full output: /tmp/full output.txt"));
+        assert_eq!(rendered.matches("line 500").count(), 1);
+    }
+
+    fn strip_sgr(text: &str) -> String {
+        let mut out = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn shell_highlight_never_changes_visible_command_text() {
+        let command = "printf '%s\\n' \"a b\" | sed -n '1p' > out.txt # keep";
+        let rendered = command_lines(command, DisplayCaps::ansi()).join("\n");
+        assert_eq!(strip_sgr(&rendered), format!("$ {command}"));
+        assert!(rendered.contains("\x1b[36m"));
+        assert!(rendered.contains("\x1b[32m"));
+        assert!(rendered.contains("\x1b[1;33m"));
+    }
+
+    #[test]
+    fn command_approval_sanitizes_terminal_escapes_without_breaking_text() {
+        let command = "echo safe\x1b[2J\x1b]0;pwned\x07 rm -rf /tmp/x";
+        let rendered = command_lines(command, DisplayCaps::plain()).join("\n");
+        assert!(!rendered.contains('\x1b'));
+        assert!(!rendered.contains('\x07'));
+        assert!(
+            rendered.contains("[2J") && rendered.contains("]0;pwned"),
+            "an approval must not hide any printable command text: {rendered:?}"
+        );
+        assert!(rendered.ends_with("rm -rf /tmp/x"));
+    }
+
+    #[test]
+    fn live_last_line_is_sanitized_and_bounded() {
+        let mut preview = LastLinePreview::default();
+        assert_eq!(
+            preview.push(b"first\nsecond\x1b[31m"),
+            Some("second".into())
+        );
+        assert_eq!(
+            preview.push(b"-still-open"),
+            Some("second-still-open".into())
+        );
+        assert_eq!(preview.push(b"\r"), Some("second-still-open".into()));
+        assert_eq!(preview.push(b"third\n"), Some("third".into()));
+        let long = "x".repeat(LIVE_PREVIEW_MAX_CHARS + 10);
+        let line = preview.push(long.as_bytes()).unwrap();
+        assert_eq!(line.chars().count(), LIVE_PREVIEW_MAX_CHARS + 1);
+        assert!(line.ends_with('…'));
+    }
+
+    #[test]
+    fn failing_output_is_red_and_has_code() {
+        let meta = OutputMeta {
+            returncode: 2,
+            duration_ms: 34,
+            timed_out: false,
+            lines: 1,
+        };
+        let rendered = output_lines(meta, "boom\n", DisplayCaps::ansi()).join("\n");
+        assert!(rendered.contains("\x1b[31m✗ 2\x1b[0m"));
+        assert!(!rendered.contains("Tool:"));
+        assert_snapshot!("output_failing_ansi", rendered);
+    }
+
+    #[test]
+    fn timeout_is_yellow() {
+        let meta = OutputMeta {
+            returncode: 124,
+            duration_ms: 5000,
+            timed_out: true,
+            lines: 0,
+        };
+        let rendered = output_lines(meta, "", DisplayCaps::ansi()).join("\n");
+        assert!(rendered.contains("\x1b[33m⏱ timeout\x1b[0m"));
+    }
+
+    #[test]
+    fn assistant_text_strips_command_fence_but_keeps_answer() {
+        let content = "This repo adds numbers.\n\n```mswea_bash_command\necho hi\n```\n";
+        let actions = [crate::model::Action {
+            command: "echo hi".into(),
+            tool_call_id: None,
+        }];
+        assert_eq!(assistant_text(content, &actions), "This repo adds numbers.");
+        let answer = "Example:\n```rust\nfn main() {}\n```";
+        assert!(assistant_text(answer, &actions).contains("fn main() {}"));
+    }
+
+    #[test]
+    fn summary_color_snapshot() {
+        assert_snapshot!(
+            "summary_ansi",
+            summary_line(
+                "Submitted",
+                2,
+                0.0,
+                12,
+                Some("/tmp/run.traj.json"),
+                DisplayCaps::ansi()
+            )
+        );
+    }
+
+    #[test]
+    fn summary_no_color_snapshot() {
+        assert_snapshot!(
+            "summary_no_color",
+            summary_line(
+                "Submitted",
+                2,
+                0.0,
+                12,
+                Some("/tmp/run.traj.json"),
+                DisplayCaps::plain()
+            )
+        );
+    }
+}

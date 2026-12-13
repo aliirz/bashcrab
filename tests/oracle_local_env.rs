@@ -80,3 +80,23 @@ fn template_vars_include_uname_and_config() {
     assert!(vars.contains_key("release"));
     assert_eq!(vars.get("timeout").and_then(|v| v.as_u64()), Some(12));
 }
+
+#[test]
+fn cwd_exposed_only_for_real_local_worktree() {
+    let dir = tempdir().unwrap();
+    let nested = dir.path().join("work");
+    std::fs::create_dir_all(&nested).unwrap();
+    let env = LocalEnvironment::new(LocalEnvironmentConfig {
+        cwd: nested.to_string_lossy().into(),
+        ..Default::default()
+    });
+    assert_eq!(env.cwd().as_deref(), Some(nested.as_path()));
+
+    // An unconfigured local environment still reports the real process cwd,
+    // not a synthetic or empty path.
+    let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
+    assert_eq!(
+        env.cwd().as_deref(),
+        std::env::current_dir().ok().as_deref()
+    );
+}

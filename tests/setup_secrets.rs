@@ -500,7 +500,7 @@ fn first_run_setup_completes_on_a_real_tty_and_then_runs() {
     terminal.expect("API key setup not completed.");
     terminal.expect("Config finished.");
     terminal.expect("Building agent config from specs");
-    terminal.expect("finished: Submitted");
+    terminal.expect("✓ Submitted");
     terminal.finish(true);
 
     let env_path = terminal._home.path().join("config/bashcrab/.env");

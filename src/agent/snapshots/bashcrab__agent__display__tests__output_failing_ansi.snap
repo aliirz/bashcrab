@@ -1,0 +1,6 @@
+---
+source: src/agent/display.rs
+expression: rendered
+---
+[31m✗ 2[0m[2m · 34 ms · 1 line[0m
+  boom

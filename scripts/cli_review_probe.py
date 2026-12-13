@@ -75,8 +75,12 @@ class Terminal:
         assert termios.tcgetattr(self.master) == self.initial_termios, 'terminal settings were not restored'
 
 
+def probe_binary():
+    return str((Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'debug/bashcrab').resolve())
+
+
 def frontend_probes():
-    binary = str(Path('target/debug/bashcrab').resolve())
+    binary = probe_binary()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         env = synthetic_env(root)
@@ -114,11 +118,20 @@ def frontend_probes():
                 child.wait('Agent wants to finish')
                 before_finish = child.output.decode(errors='replace')
                 assert before_finish.index(answer) < before_finish.index('Agent wants to finish')
+                if submission:
+                    assert 'Submission:' in before_finish, 'user must see the result before deciding whether to continue'
                 child.send(b'\r')
                 transcript = child.done()
                 child.assert_restored()
+                clean = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', transcript)
                 assert answer in transcript
                 assert '\x1b[?1049h' not in transcript
+                # A transient status line must never accumulate in scrollback.
+                assert 'Waiting for the LM' not in clean
+                # Readable header and exactly-once command/output rendering.
+                assert 'step 1 · $' in clean
+                assert clean.count('$ cat README.md') == 1
+                assert '<returncode>' not in clean and '"returncode"' not in clean
                 data = json.loads(output.read_text())
                 assert data['info']['exit_status'] == 'Submitted'
                 assert data['info']['submission'] == submission, data['info']
@@ -179,6 +192,48 @@ def frontend_probes():
         finally:
             child.close()
 
+        # Nothing after the card's right edge may be approved sight unseen.
+        suffix = 'TAIL_MUST_BE_VISIBLE'
+        oversized = "echo '" + ('x' * 180) + suffix + "'"
+        fixture([('Long command.', oversized), ('Finished.', finish)])
+        child = Terminal(args + ['--tui'], env)
+        try:
+            child.wait('Execute 1 action(s)?')
+            assert suffix.encode() in child.output
+            child.send(b'reject long command\r')
+            child.wait('[Enter] run'); child.send(b'\r')
+            child.wait('Agent wants to finish'); child.send(b'\r')
+            child.done(); child.assert_restored()
+            assert 'UserRejection' in output.read_text()
+        finally:
+            child.close()
+
+        # A multi-action approval cannot fit a fixed card. The fallback lists
+        # the real actions separately, even if one contains a display delimiter.
+        marker = root / 'rejected-batch-ran'
+        batch = ["echo '1 action(s): left ; right'", f'touch {marker}']
+        fixture([('Batch.', 'true'), ('Finished.', finish)])
+        settings = json.loads(config.read_text())
+        settings['model']['outputs'][0] = {'role': 'assistant', 'content': None,
+            'extra': {'actions': [{'command': cmd} for cmd in batch]}}
+        config.write_text(json.dumps(settings))
+        child = Terminal(args + ['--tui'], env)
+        try:
+            child.wait('Execute 2 action(s)?')
+            preview = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', child.output).decode(errors='replace')
+            assert all(('$ ' + cmd) in preview for cmd in batch), preview
+            child.send(b'no thanks\r')
+            child.wait('[Enter] run')
+            child.send(b'\r')
+            child.wait('Agent wants to finish')
+            child.send(b'\r')
+            child.done(); child.assert_restored()
+            assert not marker.exists()
+            assert 'UserRejection' in output.read_text()
+            print('PASS Ledger batch: all actions visible and none executed after rejection')
+        finally:
+            child.close()
+
         for flags in ([], ['--tui']):
             fixture([('Must await approval.', 'echo must-not-run'), ('Finished.', finish)])
             child = Terminal(args + flags, env)
@@ -209,13 +264,15 @@ def frontend_probes():
             assert piped.returncode == 0, transcript
             assert 'Enter to confirm' in transcript and answer in transcript
             assert '\x1b[?1049h' not in transcript
+            assert '\x1b[' not in piped.stdout, 'piped stdout must not contain escape codes'
+            assert 'Waiting for the LM' not in transcript
             assert json.loads(output.read_text())['info']['exit_status'] == 'Submitted'
             print(f'PASS piped {label}: plain approval and finish fallback')
 
 
 def yolo_progress_probe():
     """--tui -y must show permanent live status and ordered commands/output."""
-    binary = str(Path('target/debug/bashcrab').resolve())
+    binary = probe_binary()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
@@ -240,7 +297,7 @@ def yolo_progress_probe():
         child = Terminal([binary, '-c', str(config), '-t', 'test', '-y', '--tui',
                           '-o', str(output)], env)
         try:
-            child.wait('Waiting for the LM to respond...')
+            child.wait('thinking')
             # The provider is deliberately delayed: the status is live, not post-response.
             assert not marker.exists()
             assert b'$ ' + first.encode() not in child.output
@@ -256,13 +313,17 @@ def yolo_progress_probe():
             child.wait('$ ' + second)
             child.wait('Agent wants to finish')
             transcript = child.output.decode(errors='replace')
+            clean = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', transcript)
             assert '\x1b[?1049h' not in transcript, 'YOLO progress must stay in scrollback'
-            assert transcript.count('Waiting for the LM to respond...') >= 2
-            assert transcript.index('Waiting for the LM to respond...') < transcript.index('$ ' + first)
-            assert transcript.index('$ ' + first) < transcript.index('  first-command-output')
-            assert transcript.index('  first-command-output') < transcript.index('$ ' + second)
-            assert transcript.index('$ ' + second) < transcript.index('  second-command-output')
-            assert transcript.index('  second-command-output') < transcript.index('Agent wants to finish')
+            # The status is transient and erased; commands/output appear once, in order.
+            assert 'Waiting for the LM' not in clean
+            assert clean.count('$ ' + first) == 1
+            assert clean.count('  first-command-output') == 1
+            assert clean.index('$ ' + first) < clean.index('  first-command-output')
+            assert clean.index('  first-command-output') < clean.index('$ ' + second)
+            submitted_answer = 'Submission:\r\nsecond-command-output'
+            assert clean.index('$ ' + second) < clean.index(submitted_answer)
+            assert clean.index(submitted_answer) < clean.index('Agent wants to finish')
             child.send(b'\r')
             transcript = child.done()
             child.assert_restored()
@@ -276,7 +337,7 @@ def yolo_progress_probe():
 
 
 def run():
-    binary = str(Path('target/debug/bashcrab').resolve())
+    binary = probe_binary()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)

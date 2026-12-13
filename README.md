@@ -79,6 +79,10 @@ and the finish prompt, and remain visible after pressing Enter to finish. An emp
 final submission does not hide earlier replies. `--tui` falls back to plain output
 for piped input or output; `run` always uses plain output.
 
+Local interactive runs show command progress and a unified diff of small text-file edits in the current Git worktree. The diff compares files immediately before and after the approved command, not against `HEAD`, so prior local edits do not appear as new changes. Bashcrab skips incomplete snapshots, symlinks, binary files and sensitive paths; it does not inspect the host repo for container or remote commands.
+
+Long command output shows the first and last five lines. In an interactive terminal, follow the `full output:` path for the rest. Piped runs do not write a separate output file. If the output wasn't already in the saved trajectory, Bashcrab writes a private `bashcrab-output-*` file in the system temp directory; you can remove it after inspection. Set `NO_COLOR=1` to disable colour in plain output.
+
 ## Config
 
 YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). The CLI loads `mini.yaml` by default. To parse fenced commands, pass both `-c mini_textbased.yaml` and `--model-class litellm_textbased`. The file alone changes the prompts, not the model class.
@@ -159,9 +163,9 @@ One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.exe
 
 Use `bashcrab --tui -t "…"` to open a scrolling **Ledger** for command approval:
 
-- Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds after 3 lines (`o` toggles).
-- Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, and a text field. Approval is text-entry first: `Enter` on empty input runs; any typed text rejects verbatim on `Enter` (so words beginning `e`, `y`, `m`, `r`, or `i` never trigger actions).
-- `Tab` on an empty field explicitly opts into shortcut mode (the card shows a visible hint): bare `Enter` run, `e` edit, `r` reject, `i` instruct, `m` cycle mode, `Shift-Y` run + YOLO. Press `Tab`/`Esc` to return to text entry.
+- Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds to the same first and last five lines as Plain (`o` toggles). Expanded output is bounded with an explicit omitted-line marker; `j`/`k` follows the selected step and `PgUp`/`PgDn` scrolls its output. Local worktree diff rows are red/green, with changed words shown in reverse video.
+- A single command that fits appears first in the pinned card, above the thought and risk indicator. Batches and oversized commands use a plain approval prompt so you can inspect every line in scrollback. Approval is text-entry first: `Enter` on empty input runs; any typed text rejects verbatim on `Enter` (so words beginning `e`, `y`, `m`, `r`, or `i` never trigger actions).
+- `Tab` on an empty field explicitly opts into shortcut mode (the card shows a visible hint): bare `Enter` run (non-destructive only), `e` edit, `r` reject, `i` instruct, `m` cycle mode, `Shift-Y` run + YOLO. Press `Tab`/`Esc` to return to text entry.
 - Slash commands match the plain frontend: `/y` switch to yolo and run, `/c` confirm, `/u` switch to human mode, `/h` help, `/m` multiline reject note (`Esc` then `Enter` submits). Destructive commands get a red border and require explicit typed `y` followed by `Enter`; empty `Enter` never confirms them. Bracketed paste is inserted as text and never executed immediately.
 - Edited commands keep their edited action in the saved trajectory (`edited by you` appears in the transcript). Editing a safe command into a destructive one re-enters the typed-`y` gate.
 - Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits and finish use the shared line prompts after leaving the alternate screen.

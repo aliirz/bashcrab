@@ -1,0 +1,6 @@
+---
+source: src/agent/display.rs
+expression: text
+---
+$ printf 'a\nb\n' > calc.py && python3 -c 'print(42)'
+  risk: writes files

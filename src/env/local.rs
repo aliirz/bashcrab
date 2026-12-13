@@ -64,7 +64,7 @@ impl LocalEnvironment {
         &self.config
     }
 
-    fn cwd(&self) -> PathBuf {
+    fn working_dir(&self) -> PathBuf {
         if self.config.cwd.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         } else {
@@ -81,11 +81,21 @@ impl Environment for LocalEnvironment {
         cwd: Option<&str>,
         timeout: Option<u64>,
     ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        self.execute_with_output(action, cwd, timeout, None).await
+    }
+
+    async fn execute_with_output(
+        &self,
+        action: &crate::model::Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+        on_output: Option<crate::env::OutputLineCallback>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
         let command = action.command.as_str();
         let cwd = if let Some(c) = cwd.filter(|s| !s.is_empty()) {
             PathBuf::from(c)
         } else {
-            self.cwd()
+            self.working_dir()
         };
         let timeout_secs = timeout.unwrap_or(self.config.timeout);
         debug!(%command, cwd = %cwd.display(), timeout_secs, "local execute");
@@ -96,6 +106,7 @@ impl Environment for LocalEnvironment {
             &cwd,
             &self.config.env,
             timeout_secs,
+            on_output,
         )
         .await
         {
@@ -110,6 +121,11 @@ impl Environment for LocalEnvironment {
 
         check_finished(&output)?;
         Ok(output)
+    }
+
+    fn cwd(&self) -> Option<PathBuf> {
+        // LocalEnvironment is the only backend that runs directly on the host.
+        Some(self.working_dir())
     }
 
     fn get_template_vars(&self) -> HashMap<String, Value> {
@@ -152,6 +168,7 @@ async fn run_with_timeout(
     cwd: &std::path::Path,
     extra_env: &HashMap<String, String>,
     timeout_secs: u64,
+    on_output: Option<crate::env::OutputLineCallback>,
 ) -> std::result::Result<CommandOutput, ExecError> {
     // Merge stderr into stdout so interleaved order matches mini (G09 / D333).
     let wrapped = format!("{{ {command}\n}} 2>&1");
@@ -188,7 +205,22 @@ async fn run_with_timeout(
 
     let mut stdout_task = tokio::spawn(async move {
         let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf).await;
+        let mut chunk = [0u8; 8192];
+        let mut preview = crate::agent::display::LastLinePreview::default();
+        loop {
+            match stdout.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(callback) = on_output.as_ref() {
+                        if let Some(line) = preview.push(&chunk[..n]) {
+                            callback(&line);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
         buf
     });
 

@@ -351,43 +351,49 @@ async fn run_cli() -> Result<()> {
     agent_cfg.mode = mode;
     let output_path = agent_cfg.output_path.clone();
 
-    if use_tui {
-        let result = run_with_tui(
+    let outcome = if use_tui {
+        run_with_tui(
             model,
-            env,
+            env.clone(),
             agent_cfg,
             mode,
             config.agent.confirm_exit,
             &task,
         )
-        .await?;
-        println!(
-            "finished: {} (trajectory: {})",
-            result.get("exit_status").map(|s| s.as_str()).unwrap_or("?"),
-            output_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "(none)".into())
-        );
-        exit_for_status(result.get("exit_status").map(|s| s.as_str()).unwrap_or(""));
+        .await
     } else {
         // Confirm by default; yolo only with `-y` (or config mode=yolo).
         let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
-            Box::new(PlainUi::yolo())
+            let mut p = PlainUi::yolo();
+            if interactive_agent {
+                p.enable_change_snapshots();
+            }
+            if let Some(path) = &output_path {
+                p.set_trajectory_path(path.clone());
+            }
+            Box::new(p)
         } else {
             let mut p = PlainUi::confirm();
             p.mode = mode;
+            if interactive_agent {
+                p.enable_change_snapshots();
+            }
+            if let Some(path) = &output_path {
+                p.set_trajectory_path(path.clone());
+            }
             Box::new(p)
         };
-        let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
+        let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, ui);
         agent.set_interactive(interactive_agent);
-        let result = agent.run(&task).await?;
-        if let Some(path) = &output_path {
-            println!("Saved trajectory to '{}'", path.display());
-        }
-        let status = result.get("exit_status").map(|s| s.as_str()).unwrap_or("");
-        exit_for_status(status);
+        agent.run(&task).await.map_err(Into::into)
+    };
+    // process::exit skips destructors. Wait on environment teardown on both
+    // success and failure, without replacing the original status or error.
+    if let Err(error) = env.cleanup().await {
+        eprintln!("warning: environment cleanup failed: {error}");
     }
+    let result = outcome?;
+    exit_for_status(result.get("exit_status").map(|s| s.as_str()).unwrap_or(""));
 }
 
 fn default_config_path() -> String {
@@ -428,31 +434,24 @@ async fn run_with_tui(
         .and_then(|v| v.as_str())
         .unwrap_or("model")
         .to_string();
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // Show the environment's real working directory, not the CLI process cwd.
+    let cwd = env
+        .cwd()
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
     let step_limit = agent_cfg.step_limit;
     let cost_limit = agent_cfg.cost_limit;
     let output_path = agent_cfg.output_path.clone();
 
-    let ledger = create_ledger_ui(model_name, cwd, step_limit, cost_limit, mode, confirm_exit);
+    let mut ledger = create_ledger_ui(model_name, cwd, step_limit, cost_limit, mode, confirm_exit);
+    if let Some(path) = &output_path {
+        ledger.set_trajectory_path(path.clone());
+    }
 
     let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
     agent.set_interactive(true);
-    let result = agent.run(task).await?;
-
-    eprintln!(
-        "\nbashcrab summary: status={} steps={} cost=${:.4}",
-        result.get("exit_status").map(|s| s.as_str()).unwrap_or(""),
-        agent.n_calls,
-        agent.cost
-    );
-    if let Some(path) = output_path {
-        eprintln!(
-            "trajectory: {}  (open with bashcrab-extra inspect)",
-            path.display()
-        );
-    }
-    Ok(result)
+    agent.run(task).await.map_err(Into::into)
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {

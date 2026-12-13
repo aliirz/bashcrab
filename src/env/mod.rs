@@ -28,6 +28,10 @@ use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Optional sink for a bounded, sanitized last output line while a command is
+/// still running. Callbacks must not retain or mutate the collected bytes.
+pub type OutputLineCallback = Box<dyn Fn(&str) + Send + Sync>;
+
 /// Abstraction over where bash commands run.
 #[async_trait]
 pub trait Environment: Send + Sync {
@@ -40,6 +44,19 @@ pub trait Environment: Send + Sync {
         cwd: Option<&str>,
         timeout: Option<u64>,
     ) -> std::result::Result<CommandOutput, AgentFlowError>;
+
+    /// Execute exactly as [`Environment::execute`], optionally reporting the
+    /// latest sanitized output line. Environments that cannot stream keep the
+    /// same behaviour by ignoring the callback and calling `execute`.
+    async fn execute_with_output(
+        &self,
+        action: &Action,
+        cwd: Option<&str>,
+        timeout: Option<u64>,
+        _on_output: Option<OutputLineCallback>,
+    ) -> std::result::Result<CommandOutput, AgentFlowError> {
+        self.execute(action, cwd, timeout).await
+    }
 
     /// Convenience: execute a bare command string with default cwd/timeout.
     async fn execute_command(
@@ -55,6 +72,15 @@ pub trait Environment: Send + Sync {
             None,
         )
         .await
+    }
+
+    /// Working directory for local-worktree change snapshots.
+    ///
+    /// Default `None`: sandboxed, remote and benchmark targets do not expose a
+    /// host path, so the UI must not attempt snapshots. Only environments that
+    /// really execute in a local directory override this.
+    fn cwd(&self) -> Option<std::path::PathBuf> {
+        None
     }
 
     /// Template variables (cwd, uname fields, env, …).
