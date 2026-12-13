@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as tmp:
         for frontend in ('--tui', '--no-tui'):
             for errors in (1, 3):
                 server.errors = errors; server.requests = []
-                config = root / 'config.json'; trajectory = root / 'trajectory.json'
+                config = root / 'config.yaml'; trajectory = root / 'trajectory.json'
                 config.write_text(json.dumps({
                     'agent': {'system_template': 'Synthetic fixture', 'instance_template': '{{task}}', 'cost_limit': 0, 'confirm_exit': False, 'max_consecutive_format_errors': 3},
                     'model': {'model_class': 'openrouter', 'model_name': 'fixture', 'base_url': f'http://127.0.0.1:{server.server_port}'},
