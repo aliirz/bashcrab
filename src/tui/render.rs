@@ -200,8 +200,9 @@ fn append_output_lines(lines: &mut Vec<Line<'static>>, output: &str, expanded: b
         push_output_line(lines, line, is_diff, width);
     }
     if let Some(omitted) = preview.omitted {
+        let note = crate::agent::display::format_omission_note(omitted, &preview.hidden_files);
         lines.push(Line::from(Span::styled(
-            format!("    … {omitted} more lines  (o to expand)"),
+            format!("    {note}  (o to expand)"),
             Style::default().fg(MUTED),
         )));
         for line in &preview.lines[head_len..] {
