@@ -79,6 +79,53 @@ def probe_binary():
     return str((Path(os.environ.get('CARGO_TARGET_DIR', 'target')) / 'debug/bashcrab').resolve())
 
 
+def task_typing_probe(binary=None):
+    """A complete bare launch: observe the edit, not just the submitted result."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        config = root / 'fixture.yaml'
+        config.write_text(json.dumps({
+            'agent': {'mode': 'yolo', 'system_template': 'test', 'instance_template': '{{task}}',
+                      'cost_limit': 0, 'confirm_exit': False},
+            'model': {'model_name': 'fixture', 'model_class': 'deterministic', 'outputs': [
+                {'content': '```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```'}]},
+        }))
+        env = synthetic_env(root) | {'BASHCRAB_MINI_CONFIG_PATH': str(config)}
+        launch = [binary or probe_binary()]
+        child = Terminal(launch, env)
+        try:
+            child.wait('What do you want to do?')
+            child.wait('Submit message:')
+            # The completion gate is deliberately independent of how the editor
+            # draws the text (incremental echo vs. repainting a row).
+            child.send(b'pull latest\x1b')
+            child.wait('[Esc armed')
+            draft = child.output.split(b'What do you want to do?', 1)[1]
+            assert draft.count(b'Submit message:') == 1, f'toolbar printed {draft.count(b"Submit message:")} times'
+            assert draft.count(b'\n') < 8, f'typing one line appended {draft.count(bytes([10]))} screen rows'
+            assert b'Loading global config from' not in child.output and b'Building agent config from specs' not in child.output
+            child.send(b'\r')
+            child.done(); child.assert_restored()
+            traj = json.loads((root / 'last_mini_run.traj.json').read_text())
+            assert traj['messages'][1]['content'] == 'pull latest', traj['messages'][1]
+            print('PASS bare launch: typing pull latest stays in place, one hint, exact task submitted')
+        finally:
+            child.close()
+
+        # Mid-line Unicode editing: remove the wide glyph, not a UTF-8 byte.
+        child = Terminal(launch, env)
+        try:
+            child.wait('Submit message:')
+            child.send('one\rcafé猫!'.encode() + b'\x1b[D\x7f' + ' ✓'.encode() + b'\x1b')
+            child.wait('[Esc armed')
+            child.send(b'\r'); child.done(); child.assert_restored()
+            traj = json.loads((root / 'last_mini_run.traj.json').read_text())
+            assert traj['messages'][1]['content'] == 'one\ncafé ✓!'
+            print('PASS multiline UTF-8 edit: cursor and backspace preserve exact task')
+        finally:
+            child.close()
+
+
 def frontend_probes():
     binary = probe_binary()
     with tempfile.TemporaryDirectory() as directory:
@@ -427,7 +474,7 @@ def run():
                         prompt_end = len(child.output)
                         if comment.startswith(b'/m'):
                             child.send(b'/m\n')
-                            child.wait('───', since=prompt_end)
+                            child.wait('Submit message:', since=prompt_end)
                             child.send(b'multiline note\x1b')
                             child.wait('[Esc armed', since=prompt_end)
                             child.send(b'\r')
@@ -543,6 +590,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--frontend-only', action='store_true')
     frontend_only = parser.parse_args().frontend_only
+    task_typing_probe()
     frontend_probes()
     model_switch_probe()
     yolo_progress_probe()

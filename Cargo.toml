@@ -39,6 +39,7 @@ minijinja = { version = "2", features = ["json", "loader"] }
 nix = { version = "0.29", features = ["process", "signal", "term"] }
 parquet = { version = "53.4", default-features = false, features = ["arrow", "snap", "zstd"] }
 ratatui = "0.29"
+unicode-width = "0.2"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
