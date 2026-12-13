@@ -14,13 +14,13 @@ With Rust 1.89 or newer:
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach e3e8e04
+git switch --detach a7a884a
 cargo install --path . --locked
 ```
 
 ## Try a read-only task
 
-[Set up a model](@/install.md), then ask a question about the checkout:
+[Set up a model](@/install.md), then ask a question about the checkout. Typing `/model` at the task prompt opens the same picker.
 
 ```sh
 bashcrab --tui -m openrouter/anthropic/claude-sonnet-4.5 \
