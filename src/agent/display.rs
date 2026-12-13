@@ -636,7 +636,10 @@ fn push_hidden_file(hidden_files: &mut Vec<String>, name: String) {
 
 /// Format the truncation marker shared by plain mode and `--tui`.
 pub fn format_omission_note(omitted: usize, hidden_files: &[String]) -> String {
-    let mut note = format!("… {omitted} more line{}", if omitted == 1 { "" } else { "s" });
+    let mut note = format!(
+        "… {omitted} more line{}",
+        if omitted == 1 { "" } else { "s" }
+    );
     if !hidden_files.is_empty() {
         let listed = hidden_files
             .iter()
