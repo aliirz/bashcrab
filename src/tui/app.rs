@@ -26,6 +26,8 @@ pub enum Phase {
         kind: NoteKind,
     },
     EditCommand,
+    /// `/m` on the confirm card: collect a multiline reject note.
+    ConfirmMultiline,
     /// User types a bash command (human mode).
     HumanCommand,
 }
@@ -83,6 +85,11 @@ pub struct LedgerState {
     pub help_visible: bool,
     decision: Option<ConfirmDecision>,
     pub limits_snapshot: Option<(u64, u32, f64, f64)>,
+    /// Confirm card: Tab on an empty text field opted into bare shortcuts.
+    pub shortcut_mode: bool,
+    multiline_esc_armed: bool,
+    /// Edited command waiting for an extra destructive confirmation.
+    edited_command: Option<String>,
     /// Completed human-mode command waiting to be taken by the UI loop.
     human_line: Option<String>,
 }
@@ -129,6 +136,9 @@ impl LedgerUi {
                 help_visible: false,
                 decision: None,
                 limits_snapshot: None,
+                shortcut_mode: false,
+                multiline_esc_armed: false,
+                edited_command: None,
                 human_line: None,
             },
         }
@@ -233,6 +243,10 @@ impl LedgerState {
         self.phase = Phase::Confirm;
         self.decision = None;
         self.input_buf.clear();
+        self.shortcut_mode = false;
+        self.multiline_esc_armed = false;
+        self.edited_command = None;
+        self.status_flash = None;
     }
 
     pub fn begin_limits_prompt(&mut self, steps: u64, step_limit: u32, cost: f64, cost_limit: f64) {
@@ -261,7 +275,28 @@ impl LedgerState {
         self.pending = None;
         self.phase = Phase::Idle;
         self.input_buf.clear();
+        self.shortcut_mode = false;
+        self.multiline_esc_armed = false;
+        self.edited_command = None;
         self.limits_snapshot = None;
+    }
+
+    /// Append terminal pasted text without treating embedded newlines as Enter.
+    pub fn handle_paste(&mut self, text: &str) {
+        match self.phase {
+            Phase::Confirm => {
+                // A paste is text entry, even if the user had opted into shortcuts.
+                self.shortcut_mode = false;
+                self.input_buf.push_str(text);
+                self.status_flash =
+                    Some("paste is text — Enter on text rejects; Enter on empty runs".into());
+            }
+            Phase::ConfirmMultiline
+            | Phase::EditCommand
+            | Phase::InputNote { .. }
+            | Phase::HumanCommand => self.input_buf.push_str(text),
+            _ => {}
+        }
     }
 
     pub fn take_human_line(&mut self) -> Option<String> {
@@ -281,6 +316,11 @@ impl LedgerState {
                 self.help_visible = false;
             }
             return None;
+        }
+
+        // Approval cards are text-entry first. Shortcuts require an explicit Tab.
+        if matches!(self.phase, Phase::Confirm | Phase::ConfirmMultiline) {
+            return self.handle_confirm_input(key);
         }
 
         // Input modes for notes / edit
@@ -389,108 +429,372 @@ impl LedgerState {
             _ => {}
         }
 
-        // Confirm card keys
-        if self.phase == Phase::Confirm {
-            if let Some(pending) = &self.pending {
-                if pending.awaiting_typed_y {
-                    match key.code {
-                        KeyCode::Char('y') => {
-                            self.finalize_run(false);
-                            return Some(ConfirmDecision::Run);
-                        }
-                        KeyCode::Char('Y') => {
-                            self.mode = InteractiveMode::Yolo;
-                            self.finalize_run(false);
-                            return Some(ConfirmDecision::RunAndYolo);
-                        }
-                        KeyCode::Char('r') => {
-                            self.phase = Phase::InputNote {
-                                kind: NoteKind::Reject,
-                            };
-                            self.input_buf.clear();
-                            return None;
-                        }
-                        KeyCode::Char('e') => {
-                            self.input_buf = pending.command.clone();
-                            self.phase = Phase::EditCommand;
-                            return None;
-                        }
-                        KeyCode::Char('i') => {
-                            self.phase = Phase::InputNote {
-                                kind: NoteKind::Instruct,
-                            };
-                            self.input_buf.clear();
-                            return None;
-                        }
-                        KeyCode::Enter => {
-                            self.status_flash = Some("destructive — type y to confirm".into());
-                            return None;
-                        }
-                        _ => return None,
-                    }
-                }
-            }
-
-            match key.code {
-                KeyCode::Enter => {
-                    self.finalize_run(false);
-                    return Some(ConfirmDecision::Run);
-                }
-                KeyCode::Char('Y') => {
-                    self.mode = InteractiveMode::Yolo;
-                    self.finalize_run(false);
-                    return Some(ConfirmDecision::RunAndYolo);
-                }
-                KeyCode::Char('e') => {
-                    if let Some(p) = &self.pending {
-                        self.input_buf = p.command.clone();
-                    }
-                    // Ctrl-E opens $EDITOR — plain `e` edits inline
-                    if key.modifiers.contains(KeyModifiers::CONTROL) {
-                        if let Some(edited) = open_in_editor(&self.input_buf) {
-                            self.input_buf = edited;
-                        }
-                    }
-                    self.phase = Phase::EditCommand;
-                    return None;
-                }
-                KeyCode::Char('r') => {
-                    self.phase = Phase::InputNote {
-                        kind: NoteKind::Reject,
-                    };
-                    self.input_buf.clear();
-                    return None;
-                }
-                KeyCode::Char('i') => {
-                    self.phase = Phase::InputNote {
-                        kind: NoteKind::Instruct,
-                    };
-                    self.input_buf.clear();
-                    return None;
-                }
-                KeyCode::Char('y') => {
-                    // copy pending command
-                    if let Some(p) = &self.pending {
-                        self.status_flash = Some(format!("copied: {}", truncate(&p.command, 60)));
-                    }
-                    return None;
-                }
-                _ => {}
-            }
-        }
-
         None
     }
 
-    fn finalize_run(&mut self, edited: bool) {
+    fn handle_confirm_input(&mut self, key: KeyEvent) -> Option<ConfirmDecision> {
+        match self.phase {
+            Phase::ConfirmMultiline => return self.handle_confirm_multiline_input(key),
+            Phase::Confirm => {}
+            _ => return None,
+        }
+
+        // Ctrl-E is an explicit editor command; all other letters are text here.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('e')) {
+            if let Some(p) = &self.pending {
+                self.input_buf = p.command.clone();
+            }
+            if let Some(edited) = open_in_editor(&self.input_buf) {
+                self.input_buf = edited;
+                self.phase = Phase::EditCommand;
+                self.shortcut_mode = false;
+            }
+            return None;
+        }
+
+        if key.code == KeyCode::Tab {
+            if self.input_buf.is_empty() {
+                self.shortcut_mode = !self.shortcut_mode;
+                self.status_flash = Some(if self.shortcut_mode {
+                    "shortcut mode: Enter run · e edit · r reject · i instruct · m mode · Tab text"
+                        .into()
+                } else {
+                    "text entry: type to reject · Enter on empty runs".into()
+                });
+            } else {
+                self.status_flash =
+                    Some("Tab enters shortcuts only when the text field is empty".into());
+            }
+            return None;
+        }
+
+        if self.shortcut_mode {
+            return self.handle_confirm_shortcut(key);
+        }
+
+        match key.code {
+            KeyCode::Enter => {
+                let text = std::mem::take(&mut self.input_buf);
+                self.commit_confirm_text(text)
+            }
+            KeyCode::Esc => {
+                self.input_buf.clear();
+                self.status_flash = Some("cleared — Enter on empty runs".into());
+                None
+            }
+            KeyCode::Backspace => {
+                self.input_buf.pop();
+                None
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                self.input_buf.push(c);
+                self.status_flash = None;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_confirm_shortcut(&mut self, key: KeyEvent) -> Option<ConfirmDecision> {
+        let destructive = self
+            .pending
+            .as_ref()
+            .map(|p| p.risk.requires_typed_confirm)
+            .unwrap_or(false);
+
+        match key.code {
+            KeyCode::Enter => {
+                if destructive {
+                    self.status_flash = Some("destructive — type y, then Enter to confirm".into());
+                    None
+                } else {
+                    Some(self.complete_run(false))
+                }
+            }
+            KeyCode::Char('e') => {
+                if let Some(p) = &self.pending {
+                    self.input_buf = p.command.clone();
+                }
+                self.shortcut_mode = false;
+                self.phase = Phase::EditCommand;
+                None
+            }
+            KeyCode::Char('r') => {
+                self.phase = Phase::InputNote {
+                    kind: NoteKind::Reject,
+                };
+                self.input_buf.clear();
+                self.shortcut_mode = false;
+                None
+            }
+            KeyCode::Char('i') => {
+                self.phase = Phase::InputNote {
+                    kind: NoteKind::Instruct,
+                };
+                self.input_buf.clear();
+                self.shortcut_mode = false;
+                None
+            }
+            KeyCode::Char('Y') => {
+                if destructive {
+                    // Even shortcuts must make destructive confirmation deliberate.
+                    self.input_buf = "Y".into();
+                    self.shortcut_mode = false;
+                    self.status_flash =
+                        Some("destructive — press Enter to confirm the typed Y".into());
+                    None
+                } else {
+                    self.mode = InteractiveMode::Yolo;
+                    Some(self.complete_run(true))
+                }
+            }
+            KeyCode::Char('y') => {
+                if destructive {
+                    self.input_buf = "y".into();
+                    self.shortcut_mode = false;
+                    self.status_flash =
+                        Some("destructive — press Enter to confirm the typed y".into());
+                    None
+                } else if let Some(p) = &self.pending {
+                    self.status_flash = Some(format!("copied: {}", truncate(&p.command, 60)));
+                    None
+                } else {
+                    None
+                }
+            }
+            KeyCode::Char('m') => {
+                self.mode = self.mode.cycle();
+                self.status_flash = Some(format!("mode → {}", self.mode.as_str()));
+                None
+            }
+            KeyCode::Char('?') => {
+                self.help_visible = true;
+                None
+            }
+            KeyCode::Char(' ') => {
+                self.paused = !self.paused;
+                self.status_flash = Some(if self.paused {
+                    "paused".into()
+                } else {
+                    "resumed".into()
+                });
+                None
+            }
+            KeyCode::Esc => {
+                self.shortcut_mode = false;
+                self.status_flash = Some("text entry: type to reject · Enter on empty runs".into());
+                None
+            }
+            KeyCode::Backspace if self.input_buf.is_empty() => {
+                self.shortcut_mode = false;
+                self.status_flash = Some("text entry: type to reject · Enter on empty runs".into());
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn handle_confirm_multiline_input(&mut self, key: KeyEvent) -> Option<ConfirmDecision> {
+        match key.code {
+            KeyCode::Esc => {
+                self.multiline_esc_armed = !self.multiline_esc_armed;
+                self.status_flash = Some(if self.multiline_esc_armed {
+                    "[Esc armed — press Enter to submit]".into()
+                } else {
+                    crate::prompt_user::MULTILINE_TOOLBAR.into()
+                });
+                None
+            }
+            KeyCode::Enter if self.multiline_esc_armed => {
+                let text = std::mem::take(&mut self.input_buf);
+                self.multiline_esc_armed = false;
+                // PlainUi's destructive branch treats any multiline body as a reject.
+                let destructive = self
+                    .pending
+                    .as_ref()
+                    .map(|p| p.risk.requires_typed_confirm)
+                    .unwrap_or(false);
+                if destructive {
+                    self.reject_pending(text)
+                } else {
+                    self.commit_confirm_text(text)
+                }
+            }
+            KeyCode::Enter => {
+                self.input_buf.push('\n');
+                self.multiline_esc_armed = false;
+                self.status_flash = Some(crate::prompt_user::MULTILINE_TOOLBAR.into());
+                None
+            }
+            KeyCode::Backspace => {
+                self.input_buf.pop();
+                None
+            }
+            KeyCode::Char(c)
+                if !key.modifiers.contains(KeyModifiers::CONTROL)
+                    && !key.modifiers.contains(KeyModifiers::ALT) =>
+            {
+                self.input_buf.push(c);
+                self.multiline_esc_armed = false;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn begin_confirm_multiline(&mut self) {
+        self.phase = Phase::ConfirmMultiline;
+        self.input_buf.clear();
+        self.multiline_esc_armed = false;
+        self.shortcut_mode = false;
+        self.status_flash = Some(crate::prompt_user::MULTILINE_TOOLBAR.into());
+    }
+
+    fn commit_confirm_text(&mut self, text: String) -> Option<ConfirmDecision> {
+        use crate::agent::slash::{handle_slash_line, SlashOutcome};
+
+        let destructive = self
+            .pending
+            .as_ref()
+            .map(|p| p.risk.requires_typed_confirm)
+            .unwrap_or(false);
+        let trimmed = text.trim().to_string();
+        crate::prompt_user::record_history(&text);
+
+        if destructive {
+            match handle_slash_line(self.mode, &trimmed) {
+                SlashOutcome::Help => {
+                    self.status_flash = Some(crate::agent::slash::help_text(self.mode));
+                    None
+                }
+                SlashOutcome::Multiline => {
+                    self.begin_confirm_multiline();
+                    None
+                }
+                SlashOutcome::AlreadyInMode { message } => {
+                    self.status_flash = Some(message);
+                    None
+                }
+                SlashOutcome::Switched {
+                    mode,
+                    line,
+                    message,
+                } => {
+                    self.mode = mode;
+                    self.status_flash = Some(message);
+                    if line == "/u" {
+                        self.switch_to_human()
+                    } else {
+                        // `/y` still requires the explicit typed y for destructive.
+                        None
+                    }
+                }
+                SlashOutcome::Passthrough(_) => {
+                    if text == "y" || text == "Y" {
+                        Some(self.complete_run(false))
+                    } else if text.is_empty() {
+                        self.status_flash =
+                            Some("destructive — type y, then Enter to confirm".into());
+                        None
+                    } else {
+                        self.reject_pending(text)
+                    }
+                }
+            }
+        } else {
+            match handle_slash_line(self.mode, &trimmed) {
+                SlashOutcome::Help => {
+                    self.status_flash = Some(crate::agent::slash::help_text(self.mode));
+                    None
+                }
+                SlashOutcome::Multiline => {
+                    self.begin_confirm_multiline();
+                    None
+                }
+                SlashOutcome::AlreadyInMode { message } => {
+                    self.status_flash = Some(message);
+                    None
+                }
+                SlashOutcome::Switched {
+                    mode,
+                    line,
+                    message,
+                } => {
+                    self.mode = mode;
+                    self.status_flash = Some(message);
+                    match line.as_str() {
+                        "/y" => Some(self.complete_run(true)),
+                        "/u" => self.switch_to_human(),
+                        "/c" => Some(self.complete_run(false)),
+                        _ => None,
+                    }
+                }
+                SlashOutcome::Passthrough(_) => {
+                    if text.is_empty() {
+                        Some(self.complete_run(false))
+                    } else {
+                        // Keep the user's text exactly as typed (including whitespace).
+                        self.reject_pending(text)
+                    }
+                }
+            }
+        }
+    }
+
+    fn reject_pending(&mut self, text: String) -> Option<ConfirmDecision> {
+        self.pending = None;
+        self.phase = Phase::Idle;
+        self.shortcut_mode = false;
+        self.multiline_esc_armed = false;
+        self.edited_command = None;
+        self.remove_pending_step();
+        Some(ConfirmDecision::Reject(text))
+    }
+
+    fn switch_to_human(&mut self) -> Option<ConfirmDecision> {
+        self.pending = None;
+        self.phase = Phase::Idle;
+        self.shortcut_mode = false;
+        self.multiline_esc_armed = false;
+        self.edited_command = None;
+        self.remove_pending_step();
+        Some(ConfirmDecision::SwitchToHuman)
+    }
+
+    fn remove_pending_step(&mut self) {
+        if self
+            .steps_log
+            .last()
+            .map(|s| s.returncode.is_none())
+            .unwrap_or(false)
+        {
+            self.steps_log.pop();
+            self.selected = self.selected.min(self.steps_log.len().saturating_sub(1));
+        }
+    }
+
+    fn complete_run(&mut self, run_and_yolo: bool) -> ConfirmDecision {
+        let edited_pending = self.edited_command.is_some();
         if let Some(p) = self.pending.take() {
             if let Some(last) = self.steps_log.last_mut() {
                 last.command = p.command;
                 last.thought = p.thought;
-                last.edited = edited;
+                last.edited = last.edited || edited_pending;
             }
         }
         self.phase = Phase::Idle;
+        self.shortcut_mode = false;
+        self.multiline_esc_armed = false;
+        if let Some(edited) = self.edited_command.take() {
+            ConfirmDecision::Edit(edited)
+        } else if run_and_yolo {
+            ConfirmDecision::RunAndYolo
+        } else {
+            ConfirmDecision::Run
+        }
     }
 
     fn handle_note_input(&mut self, key: KeyEvent, kind: NoteKind) -> Option<ConfirmDecision> {
@@ -551,22 +855,39 @@ impl LedgerState {
         match key.code {
             KeyCode::Esc => {
                 self.phase = Phase::Confirm;
+                self.input_buf.clear();
+                self.shortcut_mode = false;
                 None
             }
             KeyCode::Enter => {
                 let edited = self.input_buf.clone();
+                let risk = crate::agent::assess_risk(&edited);
                 if let Some(last) = self.steps_log.last_mut() {
                     last.command = edited.clone();
                     last.edited = true;
                 }
                 if let Some(p) = &mut self.pending {
                     p.command = edited.clone();
-                    p.risk = crate::agent::assess_risk(&edited);
-                    p.awaiting_typed_y = p.risk.requires_typed_confirm;
+                    p.risk = risk.clone();
+                    p.awaiting_typed_y = risk.requires_typed_confirm;
                 }
-                self.phase = Phase::Idle;
-                self.pending = None;
-                Some(ConfirmDecision::Edit(edited))
+                if risk.requires_typed_confirm {
+                    // Editing into a destructive command cannot bypass typed-y.
+                    self.edited_command = Some(edited);
+                    self.phase = Phase::Confirm;
+                    self.input_buf.clear();
+                    self.shortcut_mode = false;
+                    self.status_flash = Some(
+                        "edited command is destructive — type y, then Enter to confirm".into(),
+                    );
+                    None
+                } else {
+                    self.phase = Phase::Idle;
+                    self.pending = None;
+                    self.shortcut_mode = false;
+                    self.edited_command = None;
+                    Some(ConfirmDecision::Edit(edited))
+                }
             }
             KeyCode::Char('e') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some(edited) = open_in_editor(&self.input_buf) {
@@ -680,4 +1001,262 @@ fn open_in_editor(initial: &str) -> Option<String> {
         return None;
     }
     std::fs::read_to_string(&path).ok()
+}
+
+#[cfg(test)]
+mod approval_text_entry_tests {
+    use super::*;
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_text(state: &mut LedgerState, text: &str) {
+        for c in text.chars() {
+            assert!(state.handle_key(key(KeyCode::Char(c))).is_none());
+        }
+    }
+
+    fn safe() -> LedgerState {
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            PathBuf::from("/tmp"),
+            10,
+            1.0,
+            InteractiveMode::Confirm,
+            false,
+        );
+        ui.state.begin_confirm(
+            "Read something".into(),
+            "echo safe".into(),
+            crate::agent::assess_risk("echo safe"),
+        );
+        ui.state
+    }
+
+    fn destructive() -> LedgerState {
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            PathBuf::from("/tmp"),
+            10,
+            1.0,
+            InteractiveMode::Confirm,
+            false,
+        );
+        let command = "rm -rf /tmp/bashcrab-synthetic";
+        ui.state.begin_confirm(
+            "Destructive fixture".into(),
+            command.into(),
+            crate::agent::assess_risk(command),
+        );
+        ui.state
+    }
+
+    #[test]
+    fn typed_shortcut_letters_are_text_not_actions() {
+        for word in ["exit", "yolo", "mode", "run", "instruct", "edit"] {
+            let mut state = safe();
+            type_text(&mut state, word);
+            assert_eq!(state.input_buf, word);
+            assert_eq!(state.phase, Phase::Confirm);
+            assert!(state.pending.is_some());
+            assert_eq!(state.mode, InteractiveMode::Confirm);
+            let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+            assert!(matches!(decision, ConfirmDecision::Reject(ref text) if text == word));
+        }
+    }
+
+    #[test]
+    fn safe_empty_enter_confirms_and_nonempty_rejects_verbatim() {
+        let mut state = safe();
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Enter)),
+            Some(ConfirmDecision::Run)
+        ));
+
+        let mut state = safe();
+        type_text(&mut state, "  do not run  ");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(
+            decision,
+            ConfirmDecision::Reject(ref text) if text == "  do not run  "
+        ));
+        assert!(state.pending.is_none());
+
+        let mut state = safe();
+        type_text(&mut state, "   ");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::Reject(ref text) if text == "   "));
+    }
+
+    #[test]
+    fn tab_needs_empty_input_and_preserves_bare_m_and_e() {
+        let mut state = safe();
+        type_text(&mut state, "x");
+        assert!(state.handle_key(key(KeyCode::Tab)).is_none());
+        assert!(!state.shortcut_mode);
+        state.handle_key(key(KeyCode::Backspace));
+        assert!(state.handle_key(key(KeyCode::Tab)).is_none());
+        assert!(state.shortcut_mode);
+        assert!(state
+            .status_flash
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains("shortcut"));
+
+        assert!(state.handle_key(key(KeyCode::Char('m'))).is_none());
+        assert_eq!(state.mode, InteractiveMode::Step);
+        assert!(state.handle_key(key(KeyCode::Char('e'))).is_none());
+        assert_eq!(state.phase, Phase::EditCommand);
+        assert_eq!(state.input_buf, "echo safe");
+    }
+
+    #[test]
+    fn shortcut_edit_returns_edit_and_retains_trajectory() {
+        let mut state = safe();
+        state.handle_key(key(KeyCode::Tab));
+        state.handle_key(key(KeyCode::Char('e')));
+        state.input_buf.clear();
+        type_text(&mut state, "echo edited");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(
+            decision,
+            ConfirmDecision::Edit(ref text) if text == "echo edited"
+        ));
+        let last = state.steps_log.last().unwrap();
+        assert_eq!(last.command, "echo edited");
+        assert!(last.edited);
+    }
+
+    #[test]
+    fn editing_into_destructive_command_requires_typed_confirmation() {
+        let mut state = safe();
+        state.handle_key(key(KeyCode::Tab));
+        state.handle_key(key(KeyCode::Char('e')));
+        state.input_buf.clear();
+        let edited = "rm -rf /tmp/bashcrab-edited";
+        type_text(&mut state, edited);
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(state.phase, Phase::Confirm);
+        assert!(state.pending.as_ref().unwrap().risk.requires_typed_confirm);
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        type_text(&mut state, "y");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::Edit(ref text) if text == edited));
+        assert_eq!(state.steps_log.last().unwrap().command, edited);
+        assert!(state.steps_log.last().unwrap().edited);
+    }
+
+    #[test]
+    fn slash_commands_match_plain_ui() {
+        let mut state = safe();
+        type_text(&mut state, "/h");
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(state.phase, Phase::Confirm);
+        assert!(state
+            .status_flash
+            .as_deref()
+            .unwrap_or_default()
+            .contains("/y to switch to yolo mode"));
+
+        let mut state = safe();
+        type_text(&mut state, "/c");
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(state.phase, Phase::Confirm);
+        assert_eq!(
+            state.status_flash.as_deref(),
+            Some("Already in confirm mode.")
+        );
+
+        let mut state = safe();
+        type_text(&mut state, "/y");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::RunAndYolo));
+        assert_eq!(state.mode, InteractiveMode::Yolo);
+        assert_eq!(
+            state.status_flash.as_deref(),
+            Some("Switched to yolo mode.")
+        );
+
+        let mut state = safe();
+        type_text(&mut state, "/u");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::SwitchToHuman));
+        assert_eq!(state.mode, InteractiveMode::Human);
+        assert_eq!(
+            state.status_flash.as_deref(),
+            Some("Switched to human mode.")
+        );
+    }
+
+    #[test]
+    fn slash_m_enters_multiline_and_rejects_with_body() {
+        let mut state = safe();
+        type_text(&mut state, "/m");
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(state.phase, Phase::ConfirmMultiline);
+        type_text(&mut state, "look");
+        state.handle_key(key(KeyCode::Enter));
+        type_text(&mut state, "carefully");
+        state.handle_key(key(KeyCode::Esc));
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(
+            decision,
+            ConfirmDecision::Reject(ref text) if text == "look\ncarefully"
+        ));
+    }
+
+    #[test]
+    fn destructive_requires_explicit_typed_confirmation() {
+        let mut state = destructive();
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(state.phase, Phase::Confirm);
+        assert!(state.pending.is_some());
+
+        type_text(&mut state, "no");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::Reject(ref text) if text == "no"));
+
+        let mut state = destructive();
+        type_text(&mut state, "y");
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Enter)),
+            Some(ConfirmDecision::Run)
+        ));
+
+        let mut state = destructive();
+        type_text(&mut state, "/y");
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert_eq!(state.mode, InteractiveMode::Yolo);
+        type_text(&mut state, "y");
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Enter)),
+            Some(ConfirmDecision::Run)
+        ));
+
+        let mut state = destructive();
+        state.handle_key(key(KeyCode::Tab));
+        assert!(state.handle_key(key(KeyCode::Char('y'))).is_none());
+        assert!(state.pending.is_some());
+        assert_eq!(state.input_buf, "y");
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Enter)),
+            Some(ConfirmDecision::Run)
+        ));
+    }
+
+    #[test]
+    fn paste_is_text_and_never_executes_immediately() {
+        let mut state = safe();
+        state.handle_paste("exit\nrm -rf /tmp/nope");
+        assert_eq!(state.input_buf, "exit\nrm -rf /tmp/nope");
+        assert_eq!(state.phase, Phase::Confirm);
+        assert!(state.pending.is_some());
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(
+            decision,
+            ConfirmDecision::Reject(ref text) if text == "exit\nrm -rf /tmp/nope"
+        ));
+    }
 }

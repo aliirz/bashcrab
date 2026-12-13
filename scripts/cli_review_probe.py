@@ -128,19 +128,44 @@ def frontend_probes():
             finally:
                 child.close()
 
+        # Text on a Ledger card is feedback, not a sequence of shortcuts.
+        marker = root / 'rejected-command-ran'
+        fixture([('Must not execute.', f'touch {marker}'), ('Finished.', finish)])
+        child = Terminal(args + ['--tui'], env)
+        try:
+            child.wait('[Enter] run')
+            start = len(child.output)
+            child.send(b'no thanks\r')
+            child.wait('[Enter] run', since=start)
+            child.send(b'\r')
+            child.wait('Agent wants to finish')
+            child.send(b'\r')
+            child.done()
+            assert not marker.exists(), 'Ledger executed a rejected action'
+            messages = json.loads(output.read_text())['messages']
+            assert any(m.get('extra', {}).get('interrupt_type') == 'UserRejection'
+                       and m['content'].endswith('no thanks') for m in messages)
+            child.assert_restored()
+        finally:
+            child.close()
+
         original, edited = 'echo original-command', 'echo edited-command'
         fixture([('Inspect the fixture.', original), ('Finished.', finish)])
         child = Terminal(args + ['--tui'], env)
         try:
             child.wait('[Enter] run')
             assert b'\x1b[?1049h' in child.output, '--tui must enter alternate screen'
+            # Approval is text entry by default; Tab explicitly opts into shortcuts.
+            child.send(b'\t')
+            child.wait('shortcut mode')
             child.send(b'e')
             child.wait('[Enter] save & run')
             edit_end = len(child.output)
             child.send(b'\x7f' * len(original) + edited.encode() + b'\r')
+            # Saving the edit authorizes that action only. The submission is a separate action.
             child.wait('[Enter] run', since=edit_end)
             child.send(b'\r')
-            child.wait('Agent wants to finish')  # Finish uses the shared line prompt.
+            child.wait('Agent wants to finish', since=edit_end)  # Shared line prompt.
             child.send(b'\r')
             transcript = child.done()
             child.assert_restored()
@@ -285,7 +310,8 @@ def run():
             edited = 'echo edited-command'
             child = launch([original, finish], yolo=False)
             try:
-                child.wait('[Enter] run'); child.send(b'e')
+                child.wait('[Enter] run'); child.send(b'\t')
+                child.wait('shortcut mode'); child.send(b'e')
                 child.wait('[Enter] save & run')
                 edit_end = len(child.output)
                 child.send(b'\x7f' * len(original) + edited.encode() + b'\r')
@@ -338,7 +364,7 @@ def run():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--frontend-only', action='store_true')
-    if parser.parse_args().frontend_only:
-        frontend_probes()
-    else:
+    frontend_only = parser.parse_args().frontend_only
+    frontend_probes()
+    if not frontend_only:
         run()

@@ -154,7 +154,10 @@ One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.exe
 Use `bashcrab --tui -t "…"` to open a scrolling **Ledger** for command approval:
 
 - Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds after 3 lines (`o` toggles).
-- Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, `[Enter] run` / `[e] edit` / `[r] reject` / `[i] instruct`. Destructive commands get a red border and need typed `y`.
+- Pending command sits in a heavy-bordered card pinned above the input: thought, full command, local risk read, and a text field. Approval is text-entry first: `Enter` on empty input runs; any typed text rejects verbatim on `Enter` (so words beginning `e`, `y`, `m`, `r`, or `i` never trigger actions).
+- `Tab` on an empty field explicitly opts into shortcut mode (the card shows a visible hint): bare `Enter` run, `e` edit, `r` reject, `i` instruct, `m` cycle mode, `Shift-Y` run + YOLO. Press `Tab`/`Esc` to return to text entry.
+- Slash commands match the plain frontend: `/y` switch to yolo and run, `/c` confirm, `/u` switch to human mode, `/h` help, `/m` multiline reject note (`Esc` then `Enter` submits). Destructive commands get a red border and require explicit typed `y` followed by `Enter`; empty `Enter` never confirms them. Bracketed paste is inserted as text and never executed immediately.
+- Edited commands keep their edited action in the saved trajectory (`edited by you` appears in the transcript). Editing a safe command into a destructive one re-enters the typed-`y` gate.
 - Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits and finish use the shared line prompts after leaving the alternate screen.
 - Ledger is the only TUI (no visual/`-v` UI — mini v2 removed it).
 - If Ledger cannot initialize or read/draw an approval card, the run stops without executing the pending command. Terminal settings are restored when the card closes, including on initialization errors.
