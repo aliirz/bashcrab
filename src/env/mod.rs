@@ -117,7 +117,7 @@ pub fn environment_aliases() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
-fn normalize_env_class(spec: &str) -> String {
+pub(crate) fn normalize_env_class(spec: &str) -> String {
     let leaf = spec.rsplit([':', '.']).next().unwrap_or(spec).trim();
     let leaf = leaf
         .strip_suffix("Environment")

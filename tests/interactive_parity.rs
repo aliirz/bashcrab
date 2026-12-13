@@ -257,3 +257,62 @@ fn default_output_traj_under_global_config_when_run_starts() {
     assert_eq!(expected, dir.path().join("last_mini_run.traj.json"));
     std::env::remove_var("BASHCRAB_GLOBAL_CONFIG_DIR");
 }
+
+#[test]
+fn eof_at_confirm_prompt_saves_eoferror_and_exits_one() {
+    let dir = tempdir().unwrap();
+    let config = dir.path().join("eof.yaml");
+    std::fs::write(
+        &config,
+        r#"agent:
+  mode: confirm
+  system_template: "system"
+  instance_template: "{{task}}"
+  cost_limit: 0
+  confirm_exit: false
+model:
+  model_class: deterministic
+  model_name: synthetic
+  outputs:
+    - role: assistant
+      content: pending action
+      extra:
+        actions:
+          - command: echo this-must-not-run
+environment:
+  cwd: "."
+"#,
+    )
+    .unwrap();
+    let trajectory = dir.path().join("eof.traj.json");
+
+    let output = Command::new(cargo_bin("bashcrab"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path().join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", dir.path().join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("BASHCRAB_SILENT_STARTUP", "1")
+        .env("MSWEA_SILENT_STARTUP", "1")
+        .current_dir(dir.path())
+        .args(["-c", config.to_str().unwrap(), "-o"])
+        .arg(&trajectory)
+        .args(["-t", "EOF regression"])
+        .write_stdin("")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "EOF must exit nonzero");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Aborted."), "stderr:\n{stderr}");
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&trajectory).unwrap()).unwrap();
+    assert_eq!(saved["info"]["exit_status"], "EOFError");
+    let last = saved["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["role"], "exit");
+    assert_eq!(last["extra"]["exit_status"], "EOFError");
+    assert_eq!(last["extra"]["traceback"], "EOFError");
+}

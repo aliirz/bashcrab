@@ -12,7 +12,8 @@
 
 use crate::agent::{AgentConfig, DefaultAgent};
 use crate::config::AppConfig;
-use crate::env::{get_environment, DockerEnvironment, Environment};
+use crate::config::EnvironmentSection;
+use crate::env::{get_environment, normalize_env_class, DockerEnvironment, Environment};
 // DockerEnvironment retained for typed `copy_submission_docker` helper.
 use crate::error::{BashcrabError, Result};
 use crate::model::{Action, Model};
@@ -29,6 +30,42 @@ pub const IMAGE_TAG: &str = "task_cleanroom_v6";
 
 /// Default wall-time limit from mini `programbench.yaml`.
 pub const DEFAULT_WALL_TIME_SECONDS: u64 = 21600;
+
+/// Mini's ProgramBench git identity setup command. Only run inside sandboxed
+/// environments (Docker/Singularity/etc.), never against the host repo.
+const GIT_IDENTITY_COMMAND: &str =
+    r#"git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me""#;
+
+/// Per-process git identity for the host-local environment. These affect only
+/// child processes and never write to repository/user git config.
+const GIT_IDENTITY_ENV: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "mini-swe-agent"),
+    ("GIT_AUTHOR_EMAIL", "mini-swe-agent@proton.me"),
+    ("GIT_COMMITTER_NAME", "mini-swe-agent"),
+    ("GIT_COMMITTER_EMAIL", "mini-swe-agent@proton.me"),
+];
+
+/// Configure ProgramBench's mini git identity. Returns whether mini's setup
+/// command should be executed after constructing the environment.
+///
+/// Local environments inherit the caller's filesystem, so running `git config`
+/// there would rewrite the real repository's `.git/config`. Use per-process
+/// author/committer variables instead. Sandbox/container environments retain
+/// mini's literal setup command because it only mutates the sandbox.
+fn configure_git_identity(section: &mut EnvironmentSection) -> bool {
+    let class = normalize_env_class(section.environment_class.as_deref().unwrap_or("local"));
+    if class == "local" {
+        for (key, value) in GIT_IDENTITY_ENV {
+            section
+                .env
+                .entry(key.to_string())
+                .or_insert_with(|| value.to_string());
+        }
+        false
+    } else {
+        true
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ProgramBenchArgs {
@@ -313,23 +350,27 @@ async fn process_instance(
     if inst_config.environment.environment_class.is_none() {
         inst_config.environment.environment_class = Some("docker".into());
     }
+    // Configure identity before creating the environment (local env snapshots
+    // its env map at construction).
+    let run_git_identity_command = configure_git_identity(&mut inst_config.environment);
 
     let mut extra_info = json!({});
     let (agent_opt, exit_status) = match get_environment(&inst_config.environment).await {
         Ok(env) => {
-            let _ = env
-                .execute(
-                    &Action {
-                        command:
-                            // Match mini programbench.py exactly (string parity).
-                            r#"git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me""#
-                                .into(),
-                tool_call_id: None,
-                    },
-                    None,
-                    None,
-                )
-                .await;
+            if run_git_identity_command {
+                let _ = env
+                    .execute(
+                        &Action {
+                            command:
+                                // Match mini programbench.py exactly (string parity).
+                                GIT_IDENTITY_COMMAND.into(),
+                            tool_call_id: None,
+                        },
+                        None,
+                        None,
+                    )
+                    .await;
+            }
 
             let model = build_model(&inst_config)?;
             let mut agent_cfg = AgentConfig::from(&inst_config.agent);
@@ -656,8 +697,29 @@ mod tests {
     #[test]
     fn git_identity_matches_mini() {
         // String parity with mini programbench.py process_instance.
-        let cmd = r#"git config user.name "mini-swe-agent" && git config user.email "mini-swe-agent@proton.me""#;
-        assert!(cmd.contains("mini-swe-agent@proton.me"));
-        assert!(include_str!("mod.rs").contains(cmd));
+        assert!(GIT_IDENTITY_COMMAND.contains("mini-swe-agent@proton.me"));
+        assert!(include_str!("mod.rs").contains(GIT_IDENTITY_COMMAND));
+    }
+
+    #[test]
+    fn local_git_identity_uses_env_without_running_git_config() {
+        let mut section = EnvironmentSection {
+            environment_class: Some("local".into()),
+            ..Default::default()
+        };
+        assert!(!configure_git_identity(&mut section));
+        for (key, value) in GIT_IDENTITY_ENV {
+            assert_eq!(section.env.get(key).map(String::as_str), Some(value));
+        }
+    }
+
+    #[test]
+    fn sandbox_git_identity_keeps_setup_command() {
+        let mut section = EnvironmentSection {
+            environment_class: Some("docker".into()),
+            ..Default::default()
+        };
+        assert!(configure_git_identity(&mut section));
+        assert!(section.env.is_empty());
     }
 }

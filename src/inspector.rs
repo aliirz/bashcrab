@@ -258,8 +258,10 @@ impl InspectorState {
     }
 
     fn title(&self) -> String {
-        if self.files.is_empty() {
-            return "Trajectory Inspector — no data".into();
+        // Mini uses the no-data title whenever the loaded step list is empty,
+        // even when the trajectory file itself exists.
+        if self.files.is_empty() || self.steps.is_empty() {
+            return "Trajectory Inspector - No Data".into();
         }
         let name = self.files[self.i_file]
             .file_name()
@@ -271,11 +273,7 @@ impl InspectorState {
             self.i_file + 1,
             self.files.len(),
             name,
-            if self.steps.is_empty() {
-                0
-            } else {
-                self.i_step + 1
-            },
+            self.i_step + 1,
             self.steps.len()
         )
     }

@@ -85,7 +85,9 @@ fn d074_d081_d084_setup_strings() {
 #[test]
 fn d074_bashcrab_e_alias_lists_subcommands() {
     // mini-extra prints the docstring list on stdout when no subcommand is given.
+    let dir = tempdir().unwrap();
     Command::new(cargo_bin("bashcrab-e"))
+        .current_dir(dir.path())
         .assert()
         .success()
         .stdout(predicate::str::contains("config"))
@@ -97,6 +99,7 @@ fn d074_bashcrab_e_alias_lists_subcommands() {
 
 #[test]
 fn d436_bashcrab_extra_all_five_subcommands() {
+    let dir = tempdir().unwrap();
     for cmd in [
         "config",
         "inspect",
@@ -105,6 +108,7 @@ fn d436_bashcrab_extra_all_five_subcommands() {
         "programbench",
     ] {
         Command::new(cargo_bin("bashcrab-extra"))
+            .current_dir(dir.path())
             .args([cmd, "--help"])
             .assert()
             .success();
@@ -265,7 +269,9 @@ fn d433_config_flag_help_mentions_default_not_used() {
 
 #[test]
 fn d436_unknown_extra_subcommand_prints_list() {
+    let dir = tempdir().unwrap();
     Command::new(cargo_bin("bashcrab-extra"))
+        .current_dir(dir.path())
         .arg("not-a-real-cmd")
         .assert()
         .success()

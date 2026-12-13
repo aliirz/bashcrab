@@ -190,3 +190,144 @@ fn fixture_image_naming_and_filter() {
         "docker.io/swebench/sweb.eval.x86_64.org_1776_repo_1776_1:latest"
     );
 }
+
+fn extra_batch_command(root: &std::path::Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("bashcrab-extra"));
+    cmd.env_clear()
+        .env("HOME", root)
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", root.join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", root.join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("BASHCRAB_SILENT_STARTUP", "1")
+        .env("MSWEA_SILENT_STARTUP", "1")
+        .current_dir(root);
+    cmd
+}
+
+#[tokio::test]
+async fn swebench_batch_cli_end_to_end_with_progress() {
+    let server = MockServer::start().await;
+    let responder = ScriptedModel {
+        calls: AtomicUsize::new(0),
+        commands: vec![
+            "echo cli-one > solved.txt".into(),
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho cli-demo-1".into(),
+            "echo cli-two > greeting.txt".into(),
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho cli-demo-2".into(),
+        ],
+    };
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(responder)
+        .mount(&server)
+        .await;
+
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/swebench_tiny.json");
+    let root = tempdir().unwrap();
+    let out = root.path().join("out");
+    let output = extra_batch_command(root.path())
+        .args([
+            "swebench",
+            "--subset",
+            fixture.to_str().unwrap(),
+            "--split",
+            "test",
+            "--output",
+            out.to_str().unwrap(),
+            "--workers",
+            "2",
+            "--model",
+            "test/mock",
+            "--base-url",
+            &server.uri(),
+            "--environment-class",
+            "local",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "swebench CLI failed\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        stderr.contains("[bashcrab swebench] Overall Progress"),
+        "missing batch progress line:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Step") && stderr.contains("($0.00)"),
+        "missing per-instance Step N ($x) progress:\n{stderr}"
+    );
+
+    let preds: HashMap<String, Value> =
+        serde_json::from_str(&std::fs::read_to_string(out.join("preds.json")).unwrap()).unwrap();
+    assert_eq!(preds.len(), 2);
+    for id in ["bashcrab__demo-1", "bashcrab__demo-2"] {
+        let traj: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join(id).join(format!("{id}.traj.json"))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(traj["info"]["exit_status"], "Submitted");
+    }
+}
+
+#[tokio::test]
+async fn swebench_single_cli_end_to_end() {
+    let server = MockServer::start().await;
+    let responder = ScriptedModel {
+        calls: AtomicUsize::new(0),
+        commands: vec![
+            "echo single > solved.txt".into(),
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\necho single-done".into(),
+        ],
+    };
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(responder)
+        .mount(&server)
+        .await;
+
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/swebench_tiny.json");
+    let root = tempdir().unwrap();
+    let traj = root.path().join("single.traj.json");
+    let output = extra_batch_command(root.path())
+        .args([
+            "swebench-single",
+            "--subset",
+            fixture.to_str().unwrap(),
+            "--split",
+            "test",
+            "--instance",
+            "bashcrab__demo-1",
+            "--model",
+            "test/mock",
+            "--base-url",
+            &server.uri(),
+            "--environment-class",
+            "local",
+            "--yolo",
+            "--output",
+            traj.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "swebench-single CLI failed\nstdout:\n{}\nstderr:\n{stderr}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("exit_status=Submitted"),
+        "stdout:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&traj).unwrap()).unwrap();
+    assert_eq!(saved["info"]["exit_status"], "Submitted");
+    assert_eq!(saved["instance_id"], "bashcrab__demo-1");
+}

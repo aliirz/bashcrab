@@ -2,7 +2,6 @@
 
 use crate::error::{BashcrabError, Result};
 use std::time::Duration;
-use tracing::warn;
 
 /// Mini exception classes that abort the retry loop immediately
 /// (`LitellmModel.abort_exceptions`) plus Bashcrab config/interrupt errors.
@@ -53,7 +52,11 @@ where
                 Err(e) => {
                     attempt += 1;
                     let backoff = backoff_duration(attempt, initial_backoff_ms);
-                    warn!(attempt, ?backoff, error = %e, "model request failed; retrying");
+                    // Mini `before_sleep_log`: the log record is exactly this text,
+                    // with no tracing timestamp/level prefix and no ANSI styling.
+                    let warning = retry_warning_text(&e, backoff);
+                    eprintln!("{warning}");
+                    crate::utils::log::write_to_file_handlers("WARNING", &warning);
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => {
                             return Err(BashcrabError::Other("interrupted".into()));
@@ -64,6 +67,54 @@ where
             }
         }
     }
+}
+
+/// Tenacity's `before_sleep_log` message (`sec_format="%.3g"`).
+pub fn retry_warning_text(err: &BashcrabError, backoff: Duration) -> String {
+    let (class, message) = match err {
+        BashcrabError::Api { class, message } => (class.as_str(), message.as_str()),
+        BashcrabError::Http(e) if e.is_timeout() => ("APITimeoutError", "Request timed out."),
+        BashcrabError::Http(_) => ("APIConnectionError", "Connection error."),
+        other => {
+            return format!(
+                "Retrying <unknown> in {} seconds as it raised {}: {}.",
+                tenacity_secs(backoff),
+                other.exception_name(),
+                other
+            );
+        }
+    };
+    format!(
+        "Retrying <unknown> in {} seconds as it raised {class}: {message}.",
+        tenacity_secs(backoff)
+    )
+}
+
+/// Format seconds like Python's `%.3g`, as tenacity does for its warning.
+fn tenacity_secs(backoff: Duration) -> String {
+    let secs = backoff.as_secs_f64();
+    if secs == 0.0 {
+        return "0".into();
+    }
+    let mut text = if secs >= 100.0 {
+        format!("{secs:.0}")
+    } else if secs >= 10.0 {
+        format!("{secs:.1}")
+    } else if secs >= 1.0 {
+        format!("{secs:.2}")
+    } else {
+        let decimals = (-secs.log10()).ceil().max(0.0) as usize + 2;
+        format!("{secs:.decimals$}")
+    };
+    if text.contains('.') {
+        while text.ends_with('0') {
+            text.pop();
+        }
+        if text.ends_with('.') {
+            text.pop();
+        }
+    }
+    text
 }
 
 /// `MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` (default 10).
@@ -128,5 +179,20 @@ mod tests {
     fn production_backoff_uses_seconds() {
         assert_eq!(backoff_duration(1, 500), Duration::from_secs(4));
         assert_eq!(backoff_duration(4, 500), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn tenacity_warning_text_has_exception_class_and_message() {
+        let err = BashcrabError::api(
+            "BadRequestError",
+            "litellm.BadRequestError: OpenAIException - bad model",
+        );
+        assert_eq!(
+            retry_warning_text(&err, Duration::from_secs(8)),
+            "Retrying <unknown> in 8 seconds as it raised BadRequestError: litellm.BadRequestError: OpenAIException - bad model."
+        );
+        assert_eq!(tenacity_secs(Duration::from_millis(20)), "0.02");
+        assert_eq!(tenacity_secs(Duration::from_micros(1250)), "0.00125");
+        assert_eq!(tenacity_secs(Duration::from_millis(1)), "0.001");
     }
 }

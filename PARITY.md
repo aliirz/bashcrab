@@ -72,7 +72,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G31 | Docker/env config wiring | **Partial** |
 | G32 | Portkey / Requesty / provider-prefix routing | **Done** (`portkey`+`portkey_response`, `requesty`; default **`litellm`** via liter-llm 3.0.4; prefixes `anthropic/`/`openai/`/`gemini/`/`deepseek/` routed by liter-llm; `openrouter/<model>` → native OpenRouter; `LITELLM_MODEL_REGISTRY_PATH` / `litellm_model_name_override`) |
 | G33 | Roulette / Interleaving / Deterministic | **Done** (`model_class` deterministic / roulette / interleaving) |
-| G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential; abort 400/401/403/404/422; retry only 408/429/5xx+transport — aligned with live #10) |
+| G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential; 400 retried, 401/404/context-window abort; OpenAI liter-llm uses the SDK's inner `max_retries=2` for 429/5xx, while native OpenRouter and other providers keep outer retries only; retry warning matches tenacity's `before_sleep_log` text) |
 | G35 | StrictUndefined | **Done** |
 | G36 | Extra template vars; mode / whitelist / confirm_exit; macOS uname | **Done** |
 | G37 | Trajectory save deep-merge; exception_str/traceback; save on early error | **Done** |

@@ -62,10 +62,6 @@ impl Terminal {
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join(".env"), format!("SYNTHETIC_API_KEY='{SECRET}'\n")).unwrap();
         }
-        let pty = openpty(None, None).unwrap();
-        let slave = File::from(pty.slave);
-        let master = File::from(pty.master);
-        let original = tcgetattr(&slave).unwrap();
         let mut cmd = if fixture {
             let mut cmd = isolated_command(&home, std::env::current_exe().unwrap());
             cmd.args([
@@ -82,6 +78,47 @@ impl Terminal {
         if existing {
             cmd.env("SYNTHETIC_API_KEY", ENV_SECRET);
         }
+        Self::spawn_with_home(home, cmd)
+    }
+
+    /// First run of the main binary without MSWEA_CONFIGURED, on a real PTY.
+    fn first_run() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("first-run.yaml");
+        std::fs::write(
+            &config,
+            r#"agent:
+  mode: yolo
+  system_template: "system"
+  instance_template: "{{task}}"
+  cost_limit: 0
+  confirm_exit: false
+model:
+  model_class: deterministic
+  model_name: synthetic
+  outputs:
+    - role: assistant
+      content: finished
+      extra:
+        actions:
+          - command: "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo first-run-done"
+environment:
+  cwd: "."
+"#,
+        )
+        .unwrap();
+        let mut cmd = isolated_command(&home, env!("CARGO_BIN_EXE_bashcrab"));
+        cmd.args(["-c", config.to_str().unwrap(), "-o"])
+            .arg(home.path().join("first-run.traj.json"))
+            .args(["-t", "first-run setup regression"]);
+        Self::spawn_with_home(home, cmd)
+    }
+
+    fn spawn_with_home(home: TempDir, mut cmd: Command) -> Self {
+        let pty = openpty(None, None).unwrap();
+        let slave = File::from(pty.slave);
+        let master = File::from(pty.master);
+        let original = tcgetattr(&slave).unwrap();
         cmd.stdin(slave.try_clone().unwrap())
             .stdout(slave.try_clone().unwrap())
             .stderr(slave.try_clone().unwrap());
@@ -450,4 +487,27 @@ fn piped_input_ignores_tty_hint_and_blank_preserves_stored_key() {
         text.starts_with(&original),
         "blank piped input changed the stored credential"
     );
+}
+
+#[test]
+fn first_run_setup_completes_on_a_real_tty_and_then_runs() {
+    let mut terminal = Terminal::first_run();
+    terminal.expect("To get started, we need to set up your global config file.");
+    terminal.expect("Enter your default model");
+    terminal.send("\n");
+    terminal.expect("Enter your API key name");
+    terminal.send("\n");
+    terminal.expect("API key setup not completed.");
+    terminal.expect("Config finished.");
+    terminal.expect("Building agent config from specs");
+    terminal.expect("finished: Submitted");
+    terminal.finish(true);
+
+    let env_path = terminal._home.path().join("config/bashcrab/.env");
+    let env_text = std::fs::read_to_string(env_path).unwrap();
+    assert!(env_text.contains("MSWEA_CONFIGURED='true'"));
+    let traj_path = terminal._home.path().join("first-run.traj.json");
+    let traj: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(traj_path).unwrap()).unwrap();
+    assert_eq!(traj["info"]["exit_status"], "Submitted");
 }
