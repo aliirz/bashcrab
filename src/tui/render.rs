@@ -1,6 +1,7 @@
 //! Ledger view rendering.
 
 use crate::agent::change_diff::{DiffLine, DiffLineKind};
+use crate::agent::display::price;
 use crate::tui::app::{LedgerState, Phase};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -446,7 +447,9 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 RED,
                 vec![
                     Line::from(format!(
-                        "steps {steps}/{step_limit}   cost ${cost:.2}/${cost_limit:.2}"
+                        "steps {steps}/{step_limit}   cost {}/{}",
+                        price(cost),
+                        price(cost_limit)
                     )),
                     Line::from(Span::styled(
                         "[r] raise limits   [q] stop",
@@ -615,9 +618,9 @@ fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
     };
 
     let cost_label = if state.cost_limit <= 0.0 {
-        format!("${:.3}", state.cost)
+        price(state.cost)
     } else {
-        format!("${:.3}/${:.2}", state.cost, state.cost_limit)
+        format!("{}/{}", price(state.cost), price(state.cost_limit))
     };
 
     let (mode_label, mode_color) = match state.mode {
@@ -867,7 +870,7 @@ mod tests {
         let collapsed = render_state(&ui.state);
         assert!(collapsed.contains("CONFIRM") || collapsed.contains("YOLO"));
         assert!(collapsed.contains("step 3/50"), "{collapsed}");
-        assert!(collapsed.contains("$0.120/$3.00"), "{collapsed}");
+        assert!(collapsed.contains("$0.1200/$3.0000"), "{collapsed}");
         assert!(
             !collapsed.contains("o fold"),
             "footer hints belong in ? help:

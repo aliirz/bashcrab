@@ -379,7 +379,14 @@ impl DefaultAgent {
             Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
         } else {
             match self.query().await {
-                Ok(message) => self.execute_actions(message).await,
+                Ok(message) => {
+                    // Report this reply's own cost after the call, not the
+                    // spend that preceded it (which is all `on_step` can know).
+                    if let Some(step_cost) = message.extra.cost {
+                        self.ui.on_step_cost(self.n_calls, step_cost, self.cost);
+                    }
+                    self.execute_actions(message).await
+                }
                 Err(e) => Err(e),
             }
         };

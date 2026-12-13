@@ -122,6 +122,12 @@ pub trait UiSink: Send {
 
     fn on_step(&mut self, _next_call: u64, _cost: f64) {}
 
+    /// Called once per completed reply with that reply's own cost and the new
+    /// running total. Unlike [`Self::on_step`], which runs before the query and
+    /// can only report spend so far, this reports the cost the call actually
+    /// added. Display only: the numbers come from `extra.cost` unchanged.
+    fn on_step_cost(&mut self, _step: u64, _step_cost: f64, _total: f64) {}
+
     async fn confirm_command(
         &mut self,
         thought: &str,
@@ -518,6 +524,21 @@ fn atty_stdin() -> bool {
 impl UiSink for PlainUi {
     fn wants_live_output(&self) -> bool {
         self.caps.interactive && self.spinner.is_some()
+    }
+
+    fn on_step_cost(&mut self, _step: u64, step_cost: f64, total: f64) {
+        // Non-interactive runs (`run`, CI, library users) keep their existing
+        // transcript; only a visible terminal gets the extra cost line.
+        if !self.caps.interactive {
+            return;
+        }
+        self.stop_status();
+        let line = format!(
+            "  step cost {} · total {}",
+            display::price(step_cost),
+            display::price(total)
+        );
+        self.print_lines(&[display::paint(self.caps, "2", &line)]);
     }
 
     fn on_step(&mut self, next_call: u64, cost: f64) {

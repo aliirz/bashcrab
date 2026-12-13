@@ -79,6 +79,15 @@ impl UiSink for LedgerUi {
         }
     }
 
+    /// Between cards the Ledger has no transcript, so the plain progress sink
+    /// prints the per-call cost line. During a card the footer already shows the
+    /// running total with the same sub-cent price format.
+    fn on_step_cost(&mut self, step: u64, step_cost: f64, total: f64) {
+        if self.state.pending.is_none() {
+            self.live_progress.on_step_cost(step, step_cost, total);
+        }
+    }
+
     fn on_event(&mut self, event: AgentEvent) {
         // Ledger cards replace the screen. Between cards (YOLO, whitelisted
         // commands, model waits), leave permanent plain progress in scrollback.

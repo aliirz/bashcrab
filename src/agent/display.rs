@@ -117,6 +117,26 @@ pub fn terminal_width() -> usize {
         .max(20)
 }
 
+/// One money format for every screen: enough precision that cheap models move.
+///
+/// A flash-class reply costs a fraction of a cent, so `{cost:.2}` stays at
+/// `$0.00` for dozens of steps. Round costs keep four decimals; small metered
+/// replies keep up to eight; values below `1e-8` switch to exponent form.
+/// Display only — `extra.cost` and the trajectory keep the raw `f64`.
+pub fn price(cost: f64) -> String {
+    if cost != 0.0 && cost.abs() < 1e-8 {
+        return format!("${cost:.3e}");
+    }
+    let mut text = format!("${cost:.8}");
+    for _ in 0..4 {
+        if !text.ends_with('0') {
+            break;
+        }
+        text.pop();
+    }
+    text
+}
+
 fn dash(caps: DisplayCaps) -> &'static str {
     if caps.unicode {
         "─"
@@ -136,7 +156,8 @@ pub fn step_header(
 ) -> String {
     let dash = dash(caps);
     let label = format!(
-        " step {step} · ${cost:.2} · {} ",
+        " step {step} · {} · {} ",
+        price(cost),
         format_clock(elapsed_secs)
     );
     let prefix = format!("{dash}{dash}");
@@ -635,8 +656,9 @@ pub fn summary_line(
         caps,
         MUTED,
         &format!(
-            " · {steps} step{} · ${cost:.4} · {}",
+            " · {steps} step{} · {} · {}",
             if steps == 1 { "" } else { "s" },
+            price(cost),
             format_clock(elapsed_secs)
         ),
     );
@@ -680,6 +702,35 @@ mod tests {
     fn step_header_no_color_snapshot() {
         let header = step_header(3, 0.12, 41, plain_width(), DisplayCaps::plain());
         assert_snapshot!("step_header_no_color", header);
+    }
+
+    #[test]
+    fn price_keeps_sub_cent_precision() {
+        // Round costs keep four decimals so a column of steps still lines up.
+        assert_eq!(price(0.0), "$0.0000");
+        assert_eq!(price(0.12), "$0.1200");
+        assert_eq!(price(1.5), "$1.5000");
+        // A cheap model moves per step instead of sitting on `$0.00`.
+        assert_eq!(price(0.0004), "$0.0004");
+        assert_eq!(price(0.0498), "$0.0498");
+        assert_eq!(price(0.00000001), "$0.00000001");
+        // Below the smallest printed decimal, keep the value readable.
+        let tiny = price(1e-9);
+        assert!(tiny.starts_with("$1.000"), "{tiny}");
+        assert!(tiny.ends_with("e-9"), "{tiny}");
+    }
+
+    #[test]
+    fn cheap_model_step_header_moves() {
+        let early = step_header(1, 0.0004, 12, 80, DisplayCaps::plain());
+        let later = step_header(151, 0.0498, 120, 80, DisplayCaps::plain());
+        assert!(early.contains("$0.0004"), "{early}");
+        assert!(later.contains("$0.0498"), "{later}");
+        assert_ne!(
+            early.split('·').nth(1),
+            later.split('·').nth(1),
+            "the header must not look flat across steps"
+        );
     }
 
     #[test]
