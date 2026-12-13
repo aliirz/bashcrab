@@ -19,9 +19,9 @@ import http.server
 
 
 class Terminal:
-    def __init__(self, args, env):
+    def __init__(self, args, env, rows=40, columns=160):
         self.master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
         self.initial_termios = termios.tcgetattr(slave)
         def controlling_terminal():
             os.setsid()
@@ -245,7 +245,9 @@ def frontend_probes():
         fixture([('Long command.', oversized), ('Finished.', finish)])
         child = Terminal(args + ['--tui'], env)
         try:
-            child.wait('Execute 1 action(s)?')
+            child.wait('pending command')
+            child.wait(suffix)  # Wrapped second row, no silent plain fallback.
+            assert b'Execute 1 action(s)?' not in child.output
             assert suffix.encode() in child.output
             child.send(b'reject long command\r')
             child.wait('[Enter] run'); child.send(b'\r')

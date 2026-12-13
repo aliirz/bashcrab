@@ -170,3 +170,4 @@ jobs:
       - run: cargo test --locked --doc
       - run: python scripts/ledger_startup_probe.py
       - run: python scripts/format_error_display_probe.py
+      - run: python scripts/ledger_command_probe.py

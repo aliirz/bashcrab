@@ -83,6 +83,9 @@ pub struct LedgerState {
     /// (j/k, o) resets it so the selected step stays visible; PgUp/PgDn move
     /// through the selected output.
     pub transcript_scroll: usize,
+    /// Wrapped command row offset; display-only, never edits the action.
+    pub command_scroll: usize,
+    pub command_page_size: usize,
     pub pending: Option<PendingConfirm>,
     pub input_buf: String,
     pub status_flash: Option<String>,
@@ -149,6 +152,8 @@ impl LedgerUi {
                 steps_log: Vec::new(),
                 selected: 0,
                 transcript_scroll: 0,
+                command_scroll: 0,
+                command_page_size: 1,
                 pending: None,
                 input_buf: String::new(),
                 status_flash: None,
@@ -268,6 +273,7 @@ impl LedgerState {
     }
 
     pub fn begin_confirm(&mut self, thought: String, command: String, risk: RiskAssessment) {
+        self.command_scroll = 0;
         self.steps_log.push(TranscriptStep {
             thought: thought.clone(),
             command: command.clone(),
@@ -540,6 +546,18 @@ impl LedgerState {
             Phase::ConfirmMultiline => return self.handle_confirm_multiline_input(key),
             Phase::Confirm => {}
             _ => return None,
+        }
+
+        match key.code {
+            KeyCode::PageDown => {
+                self.command_scroll = self.command_scroll.saturating_add(self.command_page_size);
+                return None;
+            }
+            KeyCode::PageUp => {
+                self.command_scroll = self.command_scroll.saturating_sub(self.command_page_size);
+                return None;
+            }
+            _ => {}
         }
 
         // Ctrl-E is an explicit editor command; all other letters are text here.
