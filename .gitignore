@@ -30,3 +30,11 @@ rustc-ice-*.txt
 
 # upstream reference clone (local only)
 vendor/
+
+# python probes
+__pycache__/
+*.pyc
+
+# scratch files from local agent runs
+greeting.txt
+solved.txt

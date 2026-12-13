@@ -12,16 +12,26 @@ Check `rustc --version` for **1.89 or newer**. The checkout below matches this e
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach e3e8e04
+git switch --detach a7a884a
 cargo install --path . --locked
 bashcrab --version
 ```
 
 If your shell cannot find the command, add Cargo’s binary directory (usually `~/.cargo/bin`) to your `PATH`.
 
+Shell completion covers the flags and config names:
+
+```sh
+bashcrab --install-completion
+```
+
+`--show-completion` prints the script instead of installing it, for a shell it does not detect.
+
 ## Connect a model
 
-On a terminal, the first interactive run asks for a default model and an API key, then writes both to the global `.env` file. Run the setup again, or change a single value, with `bashcrab-extra`:
+On a terminal, the first interactive run asks for your setup. When no model is configured, bashcrab fetches OpenRouter's public model list and lets you pick one, then asks for `OPENROUTER_API_KEY` if the environment does not already have it. Both choices go into the global `.env` file.
+
+Change the default later with `/model` at a prompt, or manage the file with `bashcrab-extra`:
 
 ```sh
 bashcrab-extra config setup

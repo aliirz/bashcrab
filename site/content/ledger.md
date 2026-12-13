@@ -29,6 +29,10 @@ Review the history before approving the next action: files persist, but a `cd` i
 
 Confirm is the starting mode. **m** cycles the display through confirm, step, yolo and human. Without `--tui`, the same modes print as plain output.
 
+## Commands at a prompt
+
+At an approval field or the task prompt, a slash command changes the session instead of rejecting the command. `/h` prints the list. `/model` opens the model picker and keeps the prompt you were at, so the next request uses the model you choose. `/c`, `/y` and `/u` switch confirm, yolo and human mode, and `/m` starts a multiline comment.
+
 ## Stop or steer a run
 
 **Ctrl+C** once pauses the agent and asks for a comment. Type one to send the agent back with it, or leave it empty to continue. Press **Ctrl+C** a second time to end the run; the trajectory is still saved. A saved command records the text you approved, including any edit you made before running it.
