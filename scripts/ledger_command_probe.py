@@ -8,7 +8,8 @@ from cli_parity_probe import synthetic_env
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
-    thought_command = '\n'.join(f'echo ROW_{n}_END' for n in range(1, 9))
+    markers = [chr(ord('A') + n) * 16 for n in range(8)]
+    thought_command = '\n'.join('echo ' + marker for marker in markers)
     cases = [
         (thought_command, 80, 20, True),
         (thought_command, 120, 40, True),
@@ -32,10 +33,12 @@ with tempfile.TemporaryDirectory() as tmp:
             if card:
                 child.wait('PgUp/PgDn')
                 if command == thought_command:
-                    for first in (1, 3, 5, 7):
-                        child.wait(f'ROW_{first}_END')
-                        child.wait(f'ROW_{first + 1}_END')
-                        if first < 7:
+                    since = 0
+                    for first in (0, 2, 4, 6):
+                        child.wait(markers[first], since=since)
+                        child.wait(markers[first + 1], since=since)
+                        if first < 6:
+                            since = len(child.output)
                             child.send(b'\x1b[6~')
                 else:
                     child.send(b'\x1b[6~' * 20)
