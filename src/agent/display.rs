@@ -125,7 +125,23 @@ fn dash(caps: DisplayCaps) -> &'static str {
     }
 }
 
-/// One full-width step header: `── step 1 · $0.00 · 00:04 ──`.
+/// Format a dollar cost with enough precision to show sub-cent changes.
+pub fn format_cost(cost: f64) -> String {
+    if cost != 0.0 && cost.abs() < 1e-8 {
+        return format!("${cost:.3e}");
+    }
+    let mut text = format!("${cost:.8}");
+    // Keep four decimals for round costs, more for small metered replies.
+    for _ in 0..4 {
+        if !text.ends_with('0') {
+            break;
+        }
+        text.pop();
+    }
+    text
+}
+
+/// One full-width step header: `── step 1 · $0.0000 · 00:04 ──`.
 /// Callers print one blank line before it and nothing between it and the thought.
 pub fn step_header(
     step: u64,
@@ -136,7 +152,8 @@ pub fn step_header(
 ) -> String {
     let dash = dash(caps);
     let label = format!(
-        " step {step} · ${cost:.2} · {} ",
+        " step {step} · {} · {} ",
+        format_cost(cost),
         format_clock(elapsed_secs)
     );
     let prefix = format!("{dash}{dash}");
@@ -635,8 +652,9 @@ pub fn summary_line(
         caps,
         MUTED,
         &format!(
-            " · {steps} step{} · ${cost:.4} · {}",
+            " · {steps} step{} · {} · {}",
             if steps == 1 { "" } else { "s" },
+            format_cost(cost),
             format_clock(elapsed_secs)
         ),
     );
@@ -668,6 +686,14 @@ mod tests {
         assert!(!dumb.color && !dumb.unicode && !dumb.interactive);
         let piped = DisplayCaps::resolve(false, true, false, Some("xterm"));
         assert!(!piped.color && !piped.interactive);
+    }
+
+    #[test]
+    fn format_cost_shows_sub_cent_precision() {
+        assert_eq!(format_cost(0.0), "$0.0000");
+        assert_eq!(format_cost(0.12), "$0.1200");
+        assert_eq!(format_cost(0.000012), "$0.000012");
+        assert_eq!(format_cost(5e-9), "$5.000e-9");
     }
 
     #[test]
