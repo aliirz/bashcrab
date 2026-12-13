@@ -187,7 +187,15 @@ async fn run_cli() -> Result<()> {
         return Ok(());
     }
 
-    bashcrab::global_config::print_startup();
+    // A bare terminal launch goes straight to task entry. Keep the diagnostic
+    // preamble for explicit CLI invocations (including help), pipes and CI.
+    let bare_terminal =
+        std::env::args_os().len() == 1 && io::stdin().is_terminal() && io::stdout().is_terminal();
+    if bare_terminal {
+        ensure_global_config_dir()?;
+    } else {
+        bashcrab::global_config::print_startup();
+    }
     if !io::stdin().is_terminal() {
         eprintln!("Warning: Input is not a terminal (fd=0).");
     }
@@ -244,7 +252,9 @@ async fn run_cli() -> Result<()> {
         .map(|s| bashcrab::utils::python_repr(s))
         .collect::<Vec<_>>()
         .join(", ");
-    println!("Building agent config from specs: [{specs}]");
+    if !bare_terminal {
+        println!("Building agent config from specs: [{specs}]");
+    }
     validate_class_flags(cli.model_class.as_deref(), cli.agent_class.as_deref(), None)?;
 
     let mut config = if cli.config.is_empty() {

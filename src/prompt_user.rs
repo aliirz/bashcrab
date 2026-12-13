@@ -360,6 +360,298 @@ fn split_prompt_lines(text: &str) -> Vec<String> {
     text.split('\n').map(|s| s.to_string()).collect()
 }
 
+/// Hint printed once when the terminal cannot host the inline raw editor.
+const COOKED_FALLBACK_HINT: &str =
+    "Interactive editor unavailable; enter text and finish with a blank line.";
+
+/// Inline status shown after Esc at the task prompt.
+const ESC_ARMED_HINT: &str = "[Esc armed — press Enter to submit]";
+
+fn raw_editor_available() -> bool {
+    raw_editor_available_with(
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+        io::stderr().is_terminal(),
+        std::env::var("TERM").ok().as_deref(),
+    )
+}
+
+fn raw_editor_available_with(
+    stdin_tty: bool,
+    stdout_tty: bool,
+    stderr_tty: bool,
+    term: Option<&str>,
+) -> bool {
+    let dumb = term
+        .map(|value| value.eq_ignore_ascii_case("dumb"))
+        .unwrap_or(false);
+    stdin_tty && stdout_tty && stderr_tty && !dumb
+}
+
+fn sanitize_char(c: char) -> char {
+    if c == '\n' || c == '\r' || c == '\t' {
+        ' '
+    } else if c.is_control()
+        || matches!(
+            c,
+            '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+    {
+        '?'
+    } else {
+        c
+    }
+}
+
+/// Make history/draft text safe to write to a terminal without changing its
+/// character count (so byte cursors and search offsets remain valid).
+fn sanitize_terminal_text(text: &str) -> String {
+    text.chars()
+        .map(|c| if c == '\n' { '\n' } else { sanitize_char(c) })
+        .collect()
+}
+
+fn sanitize_terminal_line(text: &str) -> String {
+    text.chars().map(sanitize_char).collect()
+}
+
+fn floor_char_boundary(text: &str, mut index: usize) -> usize {
+    index = index.min(text.len());
+    while index > 0 && !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn prev_char_boundary(text: &str, index: usize) -> usize {
+    let index = floor_char_boundary(text, index);
+    text[..index]
+        .char_indices()
+        .next_back()
+        .map(|(i, _)| i)
+        .unwrap_or(0)
+}
+
+fn next_char_boundary(text: &str, index: usize) -> usize {
+    let index = floor_char_boundary(text, index);
+    text[index..]
+        .chars()
+        .next()
+        .map(|c| index + c.len_utf8())
+        .unwrap_or(text.len())
+}
+
+fn char_index_for_byte(text: &str, index: usize) -> usize {
+    text[..floor_char_boundary(text, index)].chars().count()
+}
+
+fn char_display_width(c: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
+fn text_display_width(chars: &[char]) -> usize {
+    chars.iter().copied().map(char_display_width).sum()
+}
+
+#[derive(Debug)]
+struct LineViewport {
+    text: String,
+    cursor_col: usize,
+    start_char: usize,
+}
+
+/// Render only the visible part of one logical line. A spare column is kept for
+/// the real terminal cursor so even a full-width viewport cannot wrap.
+fn line_viewport(line: &str, cursor_byte: usize, width: usize, hscroll: usize) -> LineViewport {
+    let width = width.max(1);
+    let chars: Vec<char> = line.chars().map(sanitize_char).collect();
+    let cursor_char = char_index_for_byte(line, cursor_byte);
+    let mut start = hscroll.min(cursor_char).min(chars.len());
+
+    // Keep the cursor strictly inside the row. If it is at end-of-line this
+    // leaves a real cursor cell instead of parking on the terminal's last
+    // column with a pending wrap.
+    let mut cursor_col = text_display_width(&chars[start..cursor_char]);
+    while start < cursor_char && cursor_col >= width {
+        cursor_col -= char_display_width(chars[start]);
+        start += 1;
+    }
+    let mut end = start;
+    let mut used = 0usize;
+    while end < chars.len() {
+        let cell = char_display_width(chars[end]);
+        if used + cell > width {
+            break;
+        }
+        used += cell;
+        end += 1;
+    }
+
+    LineViewport {
+        text: chars[start..end].iter().collect(),
+        cursor_col,
+        start_char: start,
+    }
+}
+
+fn fit_status(text: &str, width: usize) -> String {
+    let width = width.max(1);
+    let safe = sanitize_terminal_line(text);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in safe.chars() {
+        let cell = char_display_width(c);
+        if used + cell > width {
+            break;
+        }
+        out.push(c);
+        used += cell;
+    }
+    out
+}
+
+fn editor_terminal_width() -> usize {
+    crossterm::terminal::size()
+        .ok()
+        .map(|(w, _)| w as usize)
+        .filter(|w| *w >= 4)
+        .or_else(|| {
+            std::env::var("COLUMNS")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+        })
+        .unwrap_or(80)
+        .max(4)
+}
+
+fn editor_prefix(lines: &[String], row: usize, width: usize) -> String {
+    if lines.len() > 1 {
+        fit_status(
+            &format!("{}/{} > ", row + 1, lines.len()),
+            width.saturating_sub(1),
+        )
+    } else {
+        "> ".to_string()
+    }
+}
+
+#[derive(Debug)]
+struct RawUi {
+    width: usize,
+    status: Option<String>,
+}
+
+impl RawUi {
+    fn new() -> Self {
+        Self {
+            width: editor_terminal_width(),
+            status: None,
+        }
+    }
+
+    fn print_toolbar(&mut self) -> io::Result<()> {
+        let mut err = io::stderr();
+        writeln!(err, "{MULTILINE_TOOLBAR}")?;
+        err.flush()
+    }
+
+    fn render(
+        &mut self,
+        lines: &[String],
+        row: usize,
+        col: usize,
+        hint: Option<&str>,
+        hscroll: &mut usize,
+    ) -> io::Result<()> {
+        self.width = editor_terminal_width();
+        let prefix = editor_prefix(lines, row, self.width);
+        let prefix_width = prefix.chars().map(char_display_width).sum::<usize>();
+        let view_width = self.width.saturating_sub(prefix_width).max(1);
+        let view = line_viewport(&lines[row], col, view_width, *hscroll);
+        *hscroll = view.start_char;
+        let cursor_col = (prefix_width + view.cursor_col).min(self.width.saturating_sub(1));
+        let status = hint
+            .filter(|text| !text.is_empty())
+            .map(|text| fit_status(text, self.width));
+
+        let mut err = io::stderr();
+        write!(err, "\r\x1b[2K{prefix}{}", view.text)?;
+
+        match (status, self.status.take()) {
+            (Some(text), _) => {
+                write!(err, "\r\n\r\x1b[2K{text}\x1b[1A")?;
+                self.status = Some(text);
+            }
+            (None, Some(_)) => {
+                write!(err, "\r\n\r\x1b[2K\x1b[1A")?;
+            }
+            (None, None) => {}
+        }
+
+        write!(err, "\r")?;
+        if cursor_col > 0 {
+            write!(err, "\x1b[{cursor_col}C")?;
+        }
+        err.flush()
+    }
+
+    /// Fast path for ordinary typing at end-of-line whose new cell still fits in
+    /// the existing viewport. No row clear, cursor move, or newline is needed.
+    fn append_char_in_place(
+        &mut self,
+        lines: &[String],
+        row: usize,
+        col: usize,
+        hscroll: usize,
+        c: char,
+    ) -> io::Result<bool> {
+        if self.status.is_some()
+            || row >= lines.len()
+            || col != lines[row].len()
+            || sanitize_char(c) != c
+        {
+            return Ok(false);
+        }
+        let prefix = editor_prefix(lines, row, self.width);
+        let prefix_width = prefix.chars().map(char_display_width).sum::<usize>();
+        let view_width = self.width.saturating_sub(prefix_width).max(1);
+        let view = line_viewport(&lines[row], col, view_width, hscroll);
+        if view.cursor_col + char_display_width(c) < view_width {
+            let mut err = io::stderr();
+            write!(err, "{c}")?;
+            err.flush()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn finish_submission(&mut self, text: &str) -> io::Result<()> {
+        let mut err = io::stderr();
+        if self.status.take().is_some() {
+            write!(err, "\r\n\r\x1b[2K\x1b[1A")?;
+        }
+        write!(err, "\r\x1b[2K")?;
+        let safe = sanitize_terminal_text(text);
+        for (i, line) in safe.split('\n').enumerate() {
+            if i > 0 {
+                write!(err, "\r\n")?;
+            }
+            write!(err, "{line}")?;
+        }
+        write!(err, "\r\n")?;
+        err.flush()
+    }
+
+    fn finish_cancel(&mut self) -> io::Result<()> {
+        let mut err = io::stderr();
+        if self.status.take().is_some() {
+            write!(err, "\r\n\r\x1b[2K\x1b[1A")?;
+        }
+        write!(err, "\r\x1b[2K\r\n")?;
+        err.flush()
+    }
+}
+
 /// Multiline prompt with Esc→Enter submit, history arrows, Ctrl+R search (TTY).
 ///
 /// Non-TTY / raw-mode failure: blank-line (or EOF) terminated join — used by tests/pipes.
@@ -374,13 +666,13 @@ pub fn task_prompt(model_shortcut: bool) -> io::Result<String> {
     let hist_path = interactive_history_path();
     let history = load_file_history(&hist_path);
 
-    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+    if !raw_editor_available() {
+        eprintln!("{COOKED_FALLBACK_HINT}");
         let text = multiline_prompt_piped()?;
         let _ = append_file_history(&hist_path, &text);
         return Ok(text);
     }
 
-    eprintln!("{MULTILINE_TOOLBAR}");
     match multiline_prompt_raw(&history, model_shortcut) {
         Ok(text) => {
             let _ = append_file_history(&hist_path, &text);
@@ -388,7 +680,8 @@ pub fn task_prompt(model_shortcut: bool) -> io::Result<String> {
         }
         Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
         Err(_) => {
-            // Fall back if raw mode unavailable.
+            // Fall back if raw mode unavailable or the terminal disappeared.
+            eprintln!("{COOKED_FALLBACK_HINT}");
             let text = multiline_prompt_piped()?;
             let _ = append_file_history(&hist_path, &text);
             Ok(text)
@@ -423,22 +716,44 @@ fn multiline_prompt_piped() -> io::Result<String> {
 fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<String> {
     enable_raw_mode()?;
     let result = (|| -> io::Result<String> {
+        let mut ui = RawUi::new();
+        // The owner PTY probes use this toolbar as the raw-mode readiness
+        // signal, so it is emitted once, after raw mode is active, and never
+        // redrawn with the editor.
+        ui.print_toolbar()?;
+
         let mut lines: Vec<String> = vec![String::new()];
         let mut row = 0usize;
         let mut col = 0usize;
+        let mut hscroll = 0usize;
         let mut esc_armed = false;
         let mut hist_idx: Option<usize> = None;
         let mut search: Option<IncrementalSearch> = None;
         let mut scratch_before_hist: Option<Vec<String>> = None;
 
-        eprint!("\r\n");
-        redraw(&lines, row, col, esc_armed, None)?;
+        ui.render(&lines, row, col, None, &mut hscroll)?;
 
         loop {
             if !event::poll(Duration::from_millis(500))? {
                 continue;
             }
-            let Event::Key(key) = event::read()? else {
+            let event = event::read()?;
+            if let Event::Resize(width, _) = event {
+                ui.width = (width as usize).max(4);
+                let prompt = search
+                    .as_ref()
+                    .filter(|engine| engine.is_active())
+                    .map(IncrementalSearch::prompt_line);
+                ui.render(
+                    &lines,
+                    row,
+                    col,
+                    prompt.as_deref().or(esc_armed.then_some(ESC_ARMED_HINT)),
+                    &mut hscroll,
+                )?;
+                continue;
+            }
+            let Event::Key(key) = event else {
                 continue;
             };
             if key.kind != KeyEventKind::Press {
@@ -453,7 +768,15 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                     IncrementalSearch::new(history, &draft, cursor)
                 });
                 engine.ctrl_r();
-                redraw_search(&mut lines, &mut row, &mut col, esc_armed, engine)?;
+                hscroll = 0;
+                redraw_search(
+                    &mut ui,
+                    &mut lines,
+                    &mut row,
+                    &mut col,
+                    &mut hscroll,
+                    engine,
+                )?;
                 continue;
             }
             if ctrl && key.code == KeyCode::Char('s') {
@@ -463,7 +786,15 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                     IncrementalSearch::new(history, &draft, cursor)
                 });
                 engine.ctrl_s();
-                redraw_search(&mut lines, &mut row, &mut col, esc_armed, engine)?;
+                hscroll = 0;
+                redraw_search(
+                    &mut ui,
+                    &mut lines,
+                    &mut row,
+                    &mut col,
+                    &mut hscroll,
+                    engine,
+                )?;
                 continue;
             }
 
@@ -476,6 +807,7 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                         esc_armed = false;
                         hist_idx = None;
                         apply_editor_text(&text, cursor, &mut lines, &mut row, &mut col);
+                        hscroll = 0;
                         done = true;
                     }
                     KeyCode::Esc | KeyCode::Enter => {
@@ -484,6 +816,7 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                         esc_armed = false;
                         hist_idx = None;
                         apply_editor_text(&text, cursor, &mut lines, &mut row, &mut col);
+                        hscroll = 0;
                         done = true;
                     }
                     KeyCode::Backspace => engine.backspace(),
@@ -493,9 +826,17 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                     _ => {}
                 }
                 if done {
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
                 } else {
-                    redraw_search(&mut lines, &mut row, &mut col, esc_armed, &engine)?;
+                    hscroll = 0;
+                    redraw_search(
+                        &mut ui,
+                        &mut lines,
+                        &mut row,
+                        &mut col,
+                        &mut hscroll,
+                        &engine,
+                    )?;
                     search = Some(engine);
                 }
                 continue;
@@ -503,12 +844,13 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
 
             if ctrl && key.code == KeyCode::Char('c') {
                 crate::agent::record_ctrl_c();
+                let _ = ui.finish_cancel();
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
             match key.code {
                 KeyCode::Esc => {
                     esc_armed = true;
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    ui.render(&lines, row, col, Some(ESC_ARMED_HINT), &mut hscroll)?;
                 }
                 KeyCode::Enter
                     if esc_armed
@@ -517,18 +859,17 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                 {
                     // Esc, then Enter → submit (D432).
                     let text = lines.join("\n");
-                    eprint!("\r\n");
-                    let _ = io::stderr().flush();
+                    ui.finish_submission(&text)?;
                     return Ok(text);
                 }
                 KeyCode::Enter => {
                     esc_armed = false;
-                    // Insert newline.
                     let rest = lines[row].split_off(col);
                     lines.insert(row + 1, rest);
                     row += 1;
                     col = 0;
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    hscroll = 0;
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
                 }
                 KeyCode::Up => {
                     if hist_idx.is_none() {
@@ -548,7 +889,8 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                         row = lines.len() - 1;
                         col = lines[row].len();
                         esc_armed = false;
-                        redraw(&lines, row, col, esc_armed, None)?;
+                        hscroll = 0;
+                        ui.render(&lines, row, col, None, &mut hscroll)?;
                     }
                 }
                 KeyCode::Down => {
@@ -568,55 +910,90 @@ fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<
                         row = lines.len() - 1;
                         col = lines[row].len();
                         esc_armed = false;
-                        redraw(&lines, row, col, esc_armed, None)?;
+                        hscroll = 0;
+                        ui.render(&lines, row, col, None, &mut hscroll)?;
                     }
                 }
                 KeyCode::Left => {
                     esc_armed = false;
+                    let old_row = row;
                     if col > 0 {
-                        col -= 1;
+                        col = prev_char_boundary(&lines[row], col);
                     } else if row > 0 {
                         row -= 1;
                         col = lines[row].len();
                     }
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    if row != old_row {
+                        hscroll = 0;
+                    }
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
                 }
                 KeyCode::Right => {
                     esc_armed = false;
+                    let old_row = row;
                     if col < lines[row].len() {
-                        col += 1;
+                        col = next_char_boundary(&lines[row], col);
                     } else if row + 1 < lines.len() {
                         row += 1;
                         col = 0;
                     }
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    if row != old_row {
+                        hscroll = 0;
+                    }
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
                 }
                 KeyCode::Backspace => {
                     esc_armed = false;
                     hist_idx = None;
+                    let old_row = row;
                     if col > 0 {
-                        lines[row].remove(col - 1);
-                        col -= 1;
+                        let start = prev_char_boundary(&lines[row], col);
+                        lines[row].drain(start..col);
+                        col = start;
                     } else if row > 0 {
                         let cur = lines.remove(row);
                         row -= 1;
                         col = lines[row].len();
                         lines[row].push_str(&cur);
                     }
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    if row != old_row {
+                        hscroll = 0;
+                    }
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Delete => {
                     esc_armed = false;
                     hist_idx = None;
+                    let old_row = row;
+                    if col < lines[row].len() {
+                        let end = next_char_boundary(&lines[row], col);
+                        lines[row].drain(col..end);
+                    } else if row + 1 < lines.len() {
+                        let next = lines.remove(row + 1);
+                        lines[row].push_str(&next);
+                    }
+                    if row != old_row {
+                        hscroll = 0;
+                    }
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    esc_armed = false;
+                    hist_idx = None;
+                    if ui.append_char_in_place(&lines, row, col, hscroll, c)? {
+                        lines[row].insert(col, c);
+                        col += c.len_utf8();
+                        continue;
+                    }
                     lines[row].insert(col, c);
-                    col += 1;
-                    redraw(&lines, row, col, esc_armed, None)?;
+                    col += c.len_utf8();
+                    ui.render(&lines, row, col, None, &mut hscroll)?;
                 }
                 _ => {}
             }
         }
     })();
-    disable_raw_mode()?;
+    let _ = disable_raw_mode();
     result
 }
 
@@ -634,44 +1011,17 @@ fn apply_editor_text(
 }
 
 fn redraw_search(
+    ui: &mut RawUi,
     lines: &mut Vec<String>,
     row: &mut usize,
     col: &mut usize,
-    esc_armed: bool,
+    hscroll: &mut usize,
     engine: &IncrementalSearch,
 ) -> io::Result<()> {
     let (preview, cursor) = engine.preview();
     apply_editor_text(&preview, cursor, lines, row, col);
     let prompt = engine.prompt_line();
-    redraw(lines, *row, *col, esc_armed, Some(prompt.as_str()))
-}
-
-fn redraw(
-    lines: &[String],
-    row: usize,
-    col: usize,
-    esc_armed: bool,
-    search_prompt: Option<&str>,
-) -> io::Result<()> {
-    // Clear a few lines and redraw buffer + toolbar (best-effort terminal UX).
-    eprint!("\r\n───\r\n");
-    for (i, line) in lines.iter().enumerate() {
-        if i == row {
-            let safe = col.min(line.len());
-            let (a, b) = line.split_at(safe);
-            eprint!("{a}|{b}\r\n");
-        } else {
-            eprint!("{line}\r\n");
-        }
-    }
-    if let Some(prompt) = search_prompt.filter(|p| !p.is_empty()) {
-        eprint!("{prompt}\r\n");
-    } else if esc_armed {
-        eprint!("[Esc armed — press Enter to submit]\r\n");
-    }
-    eprint!("{MULTILINE_TOOLBAR}\r\n");
-    let _ = io::stderr().flush();
-    Ok(())
+    ui.render(lines, *row, *col, Some(&prompt), hscroll)
 }
 
 #[cfg(test)]
@@ -776,5 +1126,77 @@ mod tests {
         let p = interactive_history_path();
         assert_eq!(p, dir.path().join("interactive_history.txt"));
         std::env::remove_var("BASHCRAB_GLOBAL_CONFIG_DIR");
+    }
+    #[test]
+    fn raw_editor_requires_all_ttys_and_a_non_dumb_terminal() {
+        assert!(raw_editor_available_with(
+            true,
+            true,
+            true,
+            Some("xterm-256color")
+        ));
+        assert!(!raw_editor_available_with(false, true, true, Some("xterm")));
+        assert!(!raw_editor_available_with(true, false, true, Some("xterm")));
+        assert!(!raw_editor_available_with(true, true, false, Some("xterm")));
+        assert!(!raw_editor_available_with(true, true, true, Some("dumb")));
+        assert!(!raw_editor_available_with(true, true, true, Some("DUMB")));
+    }
+
+    #[test]
+    fn history_text_is_sanitized_before_terminal_rendering() {
+        let hostile = "safe\x1b[31mred\x1b[0m\tend\u{7}";
+        let clean = sanitize_terminal_text(hostile);
+        assert!(!clean.contains('\u{1b}'));
+        assert!(!clean.contains('\u{7}'));
+        assert!(clean.contains("safe"));
+        assert!(clean.contains("red"));
+        assert_eq!(clean.chars().count(), hostile.chars().count());
+    }
+
+    #[test]
+    fn utf8_cursor_helpers_never_split_characters() {
+        let text = "aé中🙂b";
+        let mut cursor = 0usize;
+        for expected in ["a", "aé", "aé中", "aé中🙂", "aé中🙂b"] {
+            cursor = next_char_boundary(text, cursor);
+            assert_eq!(&text[..cursor], expected);
+        }
+        assert_eq!(cursor, text.len());
+
+        let mut cursor = text.len();
+        for expected in ["aé中🙂", "aé中", "aé", "a", ""] {
+            cursor = prev_char_boundary(text, cursor);
+            assert_eq!(&text[..cursor], expected);
+        }
+
+        let mut line = "xé中y".to_string();
+        let end = next_char_boundary(&line, 1);
+        line.drain(1..end);
+        assert_eq!(line, "x中y");
+    }
+
+    #[test]
+    fn combining_mark_does_not_advance_the_terminal_cursor() {
+        let text = "e\u{301}猫";
+        assert_eq!(line_viewport(text, text.len(), 12, 0).cursor_col, 3);
+    }
+
+    #[test]
+    fn single_row_viewport_stays_bounded_and_shows_the_real_cursor() {
+        let text = "alpha beta gamma delta";
+        let cursor = text.find("gamma").unwrap();
+        let view = line_viewport(text, cursor, 16, 0);
+        assert!(view.text.chars().count() <= 16);
+        assert!(view.cursor_col < 16);
+        assert!(view.text.contains("gamma"));
+
+        let end = line_viewport(text, text.len(), 9, 0);
+        assert!(end.text.chars().count() <= 9);
+        assert!(
+            end.cursor_col < 9,
+            "leave a real cursor cell without wrapping"
+        );
+        assert!(end.start_char > 0);
+        assert!(end.text.ends_with("delta"));
     }
 }
