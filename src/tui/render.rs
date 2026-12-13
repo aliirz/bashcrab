@@ -804,7 +804,7 @@ mod tests {
 
     #[test]
     fn command_wrap_and_paging_reveal_tail_without_editing_action() {
-        let command = format!("echo {}TAIL", "界x".repeat(40));
+        let command = format!("echo {}TAIL", "界x".repeat(100));
         let (rows, _) = command_page(&command, 40, false);
         assert_eq!(rows.concat(), command);
         assert!(rows
