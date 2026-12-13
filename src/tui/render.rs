@@ -873,7 +873,7 @@ mod tests {
         let collapsed = render_state(&ui.state);
         assert!(collapsed.contains("CONFIRM") || collapsed.contains("YOLO"));
         assert!(collapsed.contains("step 3/50"), "{collapsed}");
-        assert!(collapsed.contains("$0.120/$3.00"), "{collapsed}");
+        assert!(collapsed.contains("$0.1200/$3.0000"), "{collapsed}");
         assert!(
             !collapsed.contains("o fold"),
             "footer hints belong in ? help:
