@@ -6,7 +6,7 @@ description = "How bashcrab relates to mini-swe-agent, from this repository’s 
 
 <p class="lede">Inspired by <a href="https://mini-swe-agent.com/latest/">mini-swe-agent</a>. Same core bet — bash only, linear history, independent shells — in a Rust binary with plain scrollback or a Ledger.</p>
 
-Ali uses bashcrab day to day in place of mini (and similar harnesses). The table is the UI and runtime delta from the README, not a product bake-off. Nothing here invents claims about other tools.
+The table is the UI and runtime delta from the README. Nothing here invents claims about other tools.
 
 | | mini-swe-agent | bashcrab |
 |---|---|---|

@@ -1,12 +1,12 @@
 +++
 title = "Overview"
-description = "A bash-only coding agent in Rust, inspired by mini-swe-agent. The harness Ali uses day to day — plain scrollback or the Ledger TUI."
+description = "A minimal coding-agent harness written in Rust, inspired by mini-swe-agent. Only tool: bash. Approve each command in plain scrollback or the Ledger TUI."
 sort_by = "weight"
 +++
 
 <p class="lede">Inspired by <a href="https://mini-swe-agent.com/latest/">mini-swe-agent</a>. Written in Rust.</p>
 
-bashcrab is a personal coding harness: give it a task in your checkout, read what it wants to run, and approve each command. Plain output is the default. Add `--tui` for the Ledger, where you can edit a command or send a note back before anything runs. Others are welcome to use it; the pages here are mainly so you can see how it works.
+bashcrab is a minimal coding-agent harness. Its only tool is bash. Give it a task in your checkout, read what it wants to run, and approve each command. Plain output is the default. Add `--tui` for the Ledger, where you can edit a command or send a note back before anything runs.
 
 {{ figure(src="/img/plain-scrollback.png", alt="Terminal transcript of bashcrab in plain mode: the agent proposes cat README.md, waits for Enter to confirm, then prints the README and submits a short answer.", caption="Plain scrollback from a deterministic fixture run — no API key. Each command still asks before it runs.", width="985", height="680") }}
 
