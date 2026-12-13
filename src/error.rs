@@ -36,6 +36,12 @@ pub enum BashcrabError {
     #[error("{message}")]
     Api { class: String, message: String },
 
+    /// Portkey SDK status/connection failure. The class/message are what
+    /// `portkey_ai` raised, and unlike litellm's abort list every SDK failure
+    /// here is retried by mini's Portkey tenacity loop.
+    #[error("{message}")]
+    PortkeyApi { class: String, message: String },
+
     #[error("environment error: {0}")]
     Environment(String),
 
@@ -53,6 +59,14 @@ impl BashcrabError {
     /// Build a provider/API error carrying a mini exception class name.
     pub fn api(class: impl Into<String>, message: impl Into<String>) -> Self {
         Self::Api {
+            class: class.into(),
+            message: message.into(),
+        }
+    }
+
+    /// Build a retryable Portkey SDK error carrying its exception class name.
+    pub fn portkey_api(class: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::PortkeyApi {
             class: class.into(),
             message: message.into(),
         }
