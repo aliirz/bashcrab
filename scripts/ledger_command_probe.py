@@ -8,7 +8,10 @@ from cli_parity_probe import synthetic_env
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
+    thought_command = '\n'.join(f'echo ROW_{n}_END' for n in range(1, 9))
     cases = [
+        (thought_command, 80, 20, True),
+        (thought_command, 120, 40, True),
         ('echo ' + 'wide-' * 30 + 'TAIL_WIDE', 40, 16, True),
         ('\n'.join('echo line-' + str(n) for n in range(8)) + '\necho TAIL_MULTI', 80, 16, True),
         ('echo\t' + '界' * 70 + 'TAIL_UNICODE', 40, 13, True),
@@ -21,15 +24,22 @@ with tempfile.TemporaryDirectory() as tmp:
         config.write_text(json.dumps({
             'agent': {'system_template': 'Synthetic fixture', 'instance_template': '{{task}}', 'cost_limit': 0, 'confirm_exit': False},
             'model': {'model_class': 'deterministic', 'model_name': 'fixture', 'outputs': [
-                {'content': '', 'extra': {'actions': [{'command': action} for action in (cmd if isinstance(cmd, list) else [cmd])]}} for cmd in (command, finish)]},
+                {'content': 'Synthetic thought', 'extra': {'actions': [{'command': action} for action in (cmd if isinstance(cmd, list) else [cmd])]}} for cmd in (command, finish)]},
         }))
         child = Terminal([probe_binary(), '--tui', '-t', 'command probe', '-c', str(config), '-o', str(output)], synthetic_env(root), rows=height, columns=width)
         try:
             child.wait('pending command' if card else 'using the line prompt')
             if card:
                 child.wait('PgUp/PgDn')
-                child.send(b'\x1b[6~' * 20)
-                child.wait('TAIL_')
+                if command == thought_command:
+                    for first in (1, 3, 5, 7):
+                        child.wait(f'ROW_{first}_END')
+                        child.wait(f'ROW_{first + 1}_END')
+                        if first < 7:
+                            child.send(b'\x1b[6~')
+                else:
+                    child.send(b'\x1b[6~' * 20)
+                    child.wait('TAIL_')
                 assert b'Execute 1 action(s)?' not in child.output, child.output
             else:
                 child.wait('Enter to confirm')

@@ -375,6 +375,12 @@ fn command_page(command: &str, width: u16, has_thought: bool) -> (Vec<String>, u
     (rows, page)
 }
 
+pub(super) fn command_page_size(state: &LedgerState, width: u16) -> usize {
+    state.pending.as_ref().map_or(1, |pending| {
+        command_page(&pending.command, width, !pending.thought.trim().is_empty()).1
+    })
+}
+
 pub(super) fn max_command_scroll(state: &LedgerState, width: u16) -> usize {
     state.pending.as_ref().map_or(0, |pending| {
         let (rows, page) =
@@ -828,6 +834,7 @@ mod tests {
             first.contains("pending command") && first.contains("PgUp/PgDn"),
             "{first}"
         );
+        ui.state.command_page_size = command_page_size(&ui.state, 40);
         ui.state.input_buf = "keep this comment".into();
         for _ in 0..10 {
             assert!(ui
@@ -847,6 +854,47 @@ mod tests {
         ui.state
             .handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
         assert!(ui.state.command_scroll < max_command_scroll(&ui.state, 40));
+    }
+
+    #[test]
+    fn thought_card_paging_visits_every_command_row() {
+        for (width, height) in [(80, 20), (120, 40)] {
+            let rows: Vec<_> = (1..=8).map(|n| format!("echo ROW_{n}_END")).collect();
+            let command = rows.join("\n");
+            let mut ui = LedgerUi::new(
+                "fixture".into(),
+                PathBuf::from("."),
+                0,
+                0.0,
+                InteractiveMode::Confirm,
+                false,
+            );
+            ui.state.begin_confirm(
+                "A thought takes a card row".into(),
+                command.clone(),
+                crate::agent::assess_risk(&command),
+            );
+            ui.state.command_page_size = command_page_size(&ui.state, width);
+            assert_eq!(ui.state.command_page_size, 2);
+            let mut screens = String::new();
+            for start in [0, 2, 4, 6] {
+                assert_eq!(ui.state.command_scroll, start);
+                screens.push_str(&render_state_sized(&ui.state, width, height));
+                ui.state
+                    .handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+                ui.state.command_scroll = ui
+                    .state
+                    .command_scroll
+                    .min(max_command_scroll(&ui.state, width));
+            }
+            for row in &rows {
+                assert!(screens.contains(row), "missing {row}: {screens}");
+            }
+            ui.state
+                .handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+            assert_eq!(ui.state.command_scroll, 4);
+            assert_eq!(ui.state.pending.as_ref().unwrap().command, command);
+        }
     }
 
     #[test]

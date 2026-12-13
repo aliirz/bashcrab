@@ -85,6 +85,7 @@ pub struct LedgerState {
     pub transcript_scroll: usize,
     /// Wrapped command row offset; display-only, never edits the action.
     pub command_scroll: usize,
+    pub command_page_size: usize,
     pub pending: Option<PendingConfirm>,
     pub input_buf: String,
     pub status_flash: Option<String>,
@@ -152,6 +153,7 @@ impl LedgerUi {
                 selected: 0,
                 transcript_scroll: 0,
                 command_scroll: 0,
+                command_page_size: 1,
                 pending: None,
                 input_buf: String::new(),
                 status_flash: None,
@@ -548,11 +550,11 @@ impl LedgerState {
 
         match key.code {
             KeyCode::PageDown => {
-                self.command_scroll = self.command_scroll.saturating_add(3);
+                self.command_scroll = self.command_scroll.saturating_add(self.command_page_size);
                 return None;
             }
             KeyCode::PageUp => {
-                self.command_scroll = self.command_scroll.saturating_sub(3);
+                self.command_scroll = self.command_scroll.saturating_sub(self.command_page_size);
                 return None;
             }
             _ => {}

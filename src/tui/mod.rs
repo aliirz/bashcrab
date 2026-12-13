@@ -59,6 +59,7 @@ impl TerminalGuard {
 
     fn draw(&mut self, state: &mut app::LedgerState) -> io::Result<()> {
         let width = self.terminal.size()?.width;
+        state.command_page_size = render::command_page_size(state, width);
         state.command_scroll = state
             .command_scroll
             .min(render::max_command_scroll(state, width));
