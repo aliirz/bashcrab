@@ -13,9 +13,9 @@
 [![CI](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml/badge.svg)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/badge/coverage-lcov%20artifact-informational)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 
-A **100% Rust port** of [mini-swe-agent](https://mini-swe-agent.com/latest/) v2.4.6. The only intentional UI exception is bashcrab’s Ledger TUI (plus risk line / typed-`y` destructive gate); interactive **behaviour** still matches mini’s modes, slash commands, messages, and Ctrl+C. See [`PORT_MAP.md`](PORT_MAP.md).
+A Rust coding agent inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). Use plain terminal scrollback or opt into the Ledger command approval cards with `--tui`. For the status of compatibility with mini v2.4.6, see [`PORT_MAP.md`](PORT_MAP.md).
 
-The model’s only tool is **bash**. There is no tool-calling API: the model replies with reasoning plus exactly one fenced bash block, the harness parses it, runs it, and feeds the output back. History is linear. Every step is an independent subprocess.
+The model’s only tool is **bash**. By default the model requests commands through tool calls; text-based model classes use fenced commands instead. Each command runs in an independent subprocess, and its output goes back into the conversation.
 
 ## Install
 
@@ -40,15 +40,17 @@ Exit status names in trajectories preserve the exception class name.
 ## Quickstart (OpenRouter)
 
 ```bash
-export OPENROUTER_API_KEY=sk-or-...
-bashcrab -m anthropic/claude-sonnet-4.5 -t "Add a README section about install"
+# With OPENROUTER_API_KEY set, launch from the repo you want to work on:
+bashcrab -m openrouter/openai/gpt-4o
+# Or supply the first task on the command line:
+bashcrab -m openrouter/openai/gpt-4o -t "Explain how to run the tests"
 ```
 
 Non-interactive / CI:
 
 ```bash
 # `run` uses plain output; -y skips per-command confirmation.
-bashcrab run -t "Fix the failing test" -m anthropic/claude-sonnet-4.5 -y -o out.traj.json
+bashcrab run -t "Fix the failing test" -m openrouter/openai/gpt-4o -y -o out.traj.json
 ```
 
 Any OpenAI-compatible endpoint works:
@@ -56,6 +58,8 @@ Any OpenAI-compatible endpoint works:
 ```bash
 bashcrab --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
 ```
+
+**Only use trusted endpoints and config files.** With `openai/…` or `anthropic/…` and a custom API base, the model client sends the matching provider credential to that URL. Use a gateway-specific key for a proxy rather than reusing a production key.
 
 ## Modes
 
@@ -65,7 +69,8 @@ bashcrab --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
 | `-y` / `--yolo` | Run without confirmation |
 | `--tui` | Opt into Ledger command approval cards when stdin and stdout are terminals |
 | `--no-tui` | Explicit plain output (retained for compatibility; also used by `run`) |
-| TUI `Shift-Y` | Run this command and switch to YOLO |
+| TUI `Tab`, then `m` or `e` | From an empty approval field, enter shortcut mode to cycle the mode or edit the command |
+| TUI `Shift-Y` in shortcut mode | Run a non-destructive command and switch to YOLO |
 
 Assistant replies appear as they arrive in ordinary scrollback, before command approval
 and the finish prompt, and remain visible after pressing Enter to finish. An empty
@@ -74,7 +79,7 @@ for piped input or output; `run` always uses plain output.
 
 ## Config
 
-YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). Builtin default is textbased fences (` ```mswea_bash_command `), matching mini’s `mini_textbased.yaml` / `default.yaml`.
+YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). The CLI loads `mini.yaml` by default. Use `--model-class litellm_textbased` with a text-based configuration to parse fenced commands.
 
 ```bash
 bashcrab -c config/default.yaml -c my-overrides.yaml -m openai/gpt-4o
@@ -92,8 +97,7 @@ agent:
   instance_template: |
     Please solve this issue: {{task}}
 model:
-  model_name: anthropic/claude-sonnet-4.5
-  base_url: https://openrouter.ai/api/v1
+  model_name: openrouter/openai/gpt-4o
   cost_tracking: default         # or ignore_errors / MSWEA_COST_TRACKING=ignore_errors for free/local
   action_regex: "```mswea_bash_command\\s*\\n(.*?)\\n```"
 environment:

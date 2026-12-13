@@ -110,6 +110,26 @@ async fn n13_ledger_queue_and_edit_note_never_enter_model_history() {
 }
 
 #[tokio::test]
+async fn editing_a_batch_never_executes_the_unedited_commands() {
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("original-ran");
+    let mut ui = ScriptUi::new(InteractiveMode::Confirm);
+    ui.edit = Some("echo requested-edit".into());
+    let batch = json!({"role":"assistant", "extra":{"actions":[
+        {"command":format!("touch '{}'", marker.display())},{"command":"echo second"}]}});
+    let mut a = agent(vec![batch, finish()], ui);
+    assert_eq!(
+        a.run("test batch editing").await.unwrap()["exit_status"],
+        "Submitted"
+    );
+    assert!(!marker.exists());
+    assert!(a
+        .messages
+        .iter()
+        .any(|m| m.content_str().contains("cannot edit multiple actions")));
+}
+
+#[tokio::test]
 async fn d037_repeated_interruptions_resume_and_preserve_prior_outputs() {
     let interrupted = json!({"extra":{"actions":[{"raise":{"type":"KeyboardInterrupt"}}]}});
     let mut ui = ScriptUi::new(InteractiveMode::Yolo);
@@ -284,6 +304,8 @@ fn d260_d433_startup_precedes_help_without_running_setup() {
         .unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with(&format!("bashcrab {}\n", bashcrab::VERSION)));
+    assert!(!text.to_lowercase().contains("mini-swe-agent"));
     assert!(text.find("Loading global config from").unwrap() < text.find("Usage:").unwrap());
     assert!(text.contains("Task/problem statement"));
     assert!(!text.contains("Enter your default model"));

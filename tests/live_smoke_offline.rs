@@ -1,4 +1,4 @@
-//! Smoke-script regression: fake only Cargo; run the real Python fixture checks.
+//! Offline smoke regression: replace the provider and container transport; run real fixture checks.
 #![cfg(unix)]
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
@@ -24,6 +24,19 @@ esac
 printf '{"info":{"exit_status":"%s"}}' "$status" > "${!#}"
 "#).unwrap();
         fs::set_permissions(&cargo, fs::Permissions::from_mode(0o700)).unwrap();
+        let docker = tmp.path().join("docker");
+        fs::write(
+            &docker,
+            r#"#!/usr/bin/env bash
+set -eu
+[[ " $* " == *' --network=none '* && " $* " == *' --cap-drop=ALL '* ]]
+while [[ $1 != '-v' ]]; do shift; done
+cd "${2%:/work:ro}"
+exec python3 -B test_adder.py
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&docker, fs::Permissions::from_mode(0o700)).unwrap();
         let result = Command::new("bash")
             .arg(root.join("scripts/live_smoke.sh"))
             .env_clear()

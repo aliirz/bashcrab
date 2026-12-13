@@ -225,9 +225,9 @@ impl UiSink for PlainUi {
             }
             AgentEvent::MessageAdded { role, content } => {
                 if role == "assistant" {
-                    // D325: match mini InteractiveAgent header branding.
+                    // Keep the step and cost visible under our own CLI name.
                     println!(
-                        "\nmini-swe-agent (step {}, ${:.2}):\n{}",
+                        "\nbashcrab (step {}, ${:.2}):\n{}",
                         self.steps_so_far(),
                         self.cost_so_far(),
                         content

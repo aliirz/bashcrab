@@ -35,6 +35,18 @@ pub fn draw_ledger(frame: &mut Frame<'_>, state: &LedgerState) {
 
     if state.help_visible {
         draw_help_overlay(frame, area);
+    } else if let Some(help) = state
+        .status_flash
+        .as_deref()
+        .filter(|s| s.starts_with("Current mode:"))
+    {
+        // Slash help spans several lines; the two-line input field would hide the commands.
+        let popup = centered(area, 90, 10);
+        frame.render_widget(ratatui::widgets::Clear, popup);
+        frame.render_widget(
+            Paragraph::new(help).block(Block::default().borders(Borders::ALL).title(" /h ")),
+            popup,
+        );
     }
 
     if matches!(state.phase, Phase::Summary { .. }) {
