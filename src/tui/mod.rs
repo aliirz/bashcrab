@@ -121,6 +121,53 @@ impl UiSink for LedgerUi {
         self.event_loop_until_decision().await
     }
 
+    async fn confirm_commands(
+        &mut self,
+        thought: &str,
+        commands: &[String],
+        risk: &RiskAssessment,
+    ) -> ConfirmDecision {
+        if let [command] = commands {
+            if self.state.mode == InteractiveMode::Yolo && !risk.requires_typed_confirm {
+                return self.confirm_command(thought, command, risk).await;
+            }
+            let (width, height) = match crossterm::terminal::size() {
+                Ok(size) => size,
+                Err(error) => return self.approval_failed(error),
+            };
+            let text = crate::agent::display::sanitize_command_text(command);
+            let fits = height >= 17
+                && text.lines().count() <= 3
+                && text.lines().all(|line| {
+                    !line.contains('\t')
+                        && ratatui::text::Line::from(line)
+                            .width()
+                            .max(line.chars().count())
+                            <= usize::from(width.saturating_sub(4))
+                });
+            if fits {
+                return self.confirm_command(thought, command, risk).await;
+            }
+        }
+        // A fixed-height card cannot guarantee a whole batch is visible. Plain
+        // scrollback renders the actual strings separately before accepting input.
+        let mut prompt = self.line_prompt();
+        if risk.requires_typed_confirm && prompt.mode() == InteractiveMode::Yolo {
+            prompt.set_mode(InteractiveMode::Confirm);
+        }
+        let rendered = prompt.mode() != InteractiveMode::Yolo;
+        let decision = prompt.confirm_commands(thought, commands, risk).await;
+        let keep_yolo = self.state.mode == InteractiveMode::Yolo && risk.requires_typed_confirm;
+        self.finish_line_prompt(&prompt);
+        if keep_yolo {
+            self.state.mode = InteractiveMode::Yolo;
+        }
+        if rendered {
+            self.live_progress.remember_approval_preview(commands);
+        }
+        decision
+    }
+
     async fn on_limits_exceeded(
         &mut self,
         steps: u64,

@@ -404,6 +404,10 @@ impl PlainUi {
 
     /// Approval preview receives the real action strings, never a re-parsed
     /// delimiter-joined display. Each distinct command is rendered once.
+    pub(crate) fn remember_approval_preview(&mut self, commands: &[String]) {
+        self.shown_commands.extend(commands.iter().cloned());
+    }
+
     fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
         for command in commands {
             self.print_lines(&display::command_lines(command, self.caps));
@@ -554,9 +558,12 @@ impl UiSink for PlainUi {
                     timed_out,
                     lines,
                 };
-                let location = if lines > display::PREVIEW_HEAD + display::PREVIEW_TAIL {
+                let location = if lines <= display::PREVIEW_HEAD + display::PREVIEW_TAIL {
+                    None
+                } else if self.caps.interactive {
                     self.full_output_location(&output)
                 } else {
+                    // No duplicate output files for pipes, CI or library users.
                     None
                 };
                 self.print_lines(&display::output_lines_with_location(
@@ -658,7 +665,11 @@ impl UiSink for PlainUi {
                 // D064/D065 — mini InteractiveAgent confirm wording, coloured.
                 print!(
                     "{} {} {} or {} to show available commands\n{} ",
-                    display::paint(self.caps, "1;33", "Execute 1 action(s)?"),
+                    display::paint(
+                        self.caps,
+                        "1;33",
+                        &format!("Execute {} action(s)?", commands.len())
+                    ),
                     display::paint(self.caps, "32", "Enter to confirm,"),
                     display::paint(self.caps, "31", "type comment to reject,"),
                     display::paint(self.caps, "34", "/h"),

@@ -21,14 +21,14 @@ expression: content
 
 
 ┌ pending command ─────────────────────────────────────────────────────────────────────────────────┐
-│Read the README                                                                                   │
 │$ cat README.md                                                                                   │
+│Read the README                                                                                   │
 │risk: looks safe                                                                                  │
-│[Enter] run · type feedback to reject · Tab shortcuts                                             │
+│text entry · [Enter] runs on empty input · typed text rejects · Tab on empty for shortcuts        │
 │                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ────────────────────────────────────────────────────────────────────────────────────────────────────
-confirm> type text to reject · Enter on empty runs · Tab shortcuts
+confirm> type text to reject · Enter on empty runs · Tab on empty for shortcuts
 
  CONFIRM   anthropic/claude-sonnet…                      step 3/50 ░░░░░░░░ │ $0.120/$3.00 │ 01:35

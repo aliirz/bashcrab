@@ -192,6 +192,48 @@ def frontend_probes():
         finally:
             child.close()
 
+        # Nothing after the card's right edge may be approved sight unseen.
+        suffix = 'TAIL_MUST_BE_VISIBLE'
+        oversized = "echo '" + ('x' * 180) + suffix + "'"
+        fixture([('Long command.', oversized), ('Finished.', finish)])
+        child = Terminal(args + ['--tui'], env)
+        try:
+            child.wait('Execute 1 action(s)?')
+            assert suffix.encode() in child.output
+            child.send(b'reject long command\r')
+            child.wait('[Enter] run'); child.send(b'\r')
+            child.wait('Agent wants to finish'); child.send(b'\r')
+            child.done(); child.assert_restored()
+            assert 'UserRejection' in output.read_text()
+        finally:
+            child.close()
+
+        # A multi-action approval cannot fit a fixed card. The fallback lists
+        # the real actions separately, even if one contains a display delimiter.
+        marker = root / 'rejected-batch-ran'
+        batch = ["echo '1 action(s): left ; right'", f'touch {marker}']
+        fixture([('Batch.', 'true'), ('Finished.', finish)])
+        settings = json.loads(config.read_text())
+        settings['model']['outputs'][0] = {'role': 'assistant', 'content': None,
+            'extra': {'actions': [{'command': cmd} for cmd in batch]}}
+        config.write_text(json.dumps(settings))
+        child = Terminal(args + ['--tui'], env)
+        try:
+            child.wait('Execute 2 action(s)?')
+            preview = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', child.output).decode(errors='replace')
+            assert all(('$ ' + cmd) in preview for cmd in batch), preview
+            child.send(b'no thanks\r')
+            child.wait('[Enter] run')
+            child.send(b'\r')
+            child.wait('Agent wants to finish')
+            child.send(b'\r')
+            child.done(); child.assert_restored()
+            assert not marker.exists()
+            assert 'UserRejection' in output.read_text()
+            print('PASS Ledger batch: all actions visible and none executed after rejection')
+        finally:
+            child.close()
+
         for flags in ([], ['--tui']):
             fixture([('Must await approval.', 'echo must-not-run'), ('Finished.', finish)])
             child = Terminal(args + flags, env)

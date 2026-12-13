@@ -71,7 +71,9 @@ fn check_approval_display(message: Value, commands: &[&str]) {
         message["extra"]["actions"]
     );
 
-    let prompt = stdout.find("Execute 1 action(s)?").expect(&stdout);
+    let prompt = stdout
+        .find(&format!("Execute {} action(s)?", commands.len()))
+        .expect(&stdout);
     // New readable step header: full-width rule with step, cost and elapsed.
     assert!(
         stdout[..prompt].contains("step 1 · $0.00"),

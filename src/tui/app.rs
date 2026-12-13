@@ -76,6 +76,10 @@ pub struct LedgerState {
     pub phase: Phase,
     pub steps_log: Vec<TranscriptStep>,
     pub selected: usize,
+    /// Offset from the selected step's first transcript row. Navigation
+    /// (j/k, o) resets it so the selected step stays visible; PgUp/PgDn move
+    /// through the selected output.
+    pub transcript_scroll: usize,
     pub pending: Option<PendingConfirm>,
     pub input_buf: String,
     pub status_flash: Option<String>,
@@ -130,6 +134,7 @@ impl LedgerUi {
                 phase: Phase::Idle,
                 steps_log: Vec::new(),
                 selected: 0,
+                transcript_scroll: 0,
                 pending: None,
                 input_buf: String::new(),
                 status_flash: None,
@@ -184,6 +189,9 @@ impl LedgerState {
                         last.output = output;
                         last.duration_ms = duration_ms;
                         last.timed_out = timed_out;
+                        if self.selected == self.steps_log.len().saturating_sub(1) {
+                            self.transcript_scroll = 0;
+                        }
                         return;
                     }
                 }
@@ -199,6 +207,7 @@ impl LedgerState {
                     diff: None,
                 });
                 self.selected = self.steps_log.len().saturating_sub(1);
+                self.transcript_scroll = 0;
             }
             AgentEvent::DiffAvailable { command, report } => {
                 if let Some(step) = self
@@ -237,6 +246,7 @@ impl LedgerState {
             diff: None,
         });
         self.selected = self.steps_log.len().saturating_sub(1);
+        self.transcript_scroll = 0;
     }
 
     pub fn begin_confirm(&mut self, thought: String, command: String, risk: RiskAssessment) {
@@ -252,6 +262,7 @@ impl LedgerState {
             diff: None,
         });
         self.selected = self.steps_log.len().saturating_sub(1);
+        self.transcript_scroll = 0;
         let awaiting = risk.requires_typed_confirm;
         self.pending = Some(PendingConfirm {
             thought,
@@ -414,19 +425,31 @@ impl LedgerState {
                 return None;
             }
             KeyCode::Char('o') => {
-                if let Some(step) = self.steps_log.get_mut(self.selected) {
-                    step.output_expanded = !step.output_expanded;
-                }
+                self.toggle_selected_output();
                 return None;
             }
             KeyCode::Char('j') | KeyCode::Down => {
-                if self.selected + 1 < self.steps_log.len() {
-                    self.selected += 1;
-                }
+                self.select_next();
                 return None;
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.selected = self.selected.saturating_sub(1);
+                self.select_previous();
+                return None;
+            }
+            KeyCode::PageDown => {
+                self.scroll_transcript_down();
+                return None;
+            }
+            KeyCode::PageUp => {
+                self.scroll_transcript_up();
+                return None;
+            }
+            KeyCode::Home => {
+                self.transcript_scroll = 0;
+                return None;
+            }
+            KeyCode::End => {
+                self.transcript_scroll = usize::MAX;
                 return None;
             }
             KeyCode::Char('y')
@@ -449,6 +472,35 @@ impl LedgerState {
         }
 
         None
+    }
+
+    fn select_next(&mut self) {
+        if self.selected + 1 < self.steps_log.len() {
+            self.selected += 1;
+            self.transcript_scroll = 0;
+        }
+    }
+
+    fn select_previous(&mut self) {
+        if self.selected > 0 {
+            self.selected -= 1;
+            self.transcript_scroll = 0;
+        }
+    }
+
+    fn toggle_selected_output(&mut self) {
+        if let Some(step) = self.steps_log.get_mut(self.selected) {
+            step.output_expanded = !step.output_expanded;
+            self.transcript_scroll = 0;
+        }
+    }
+
+    fn scroll_transcript_down(&mut self) {
+        self.transcript_scroll = self.transcript_scroll.saturating_add(10);
+    }
+
+    fn scroll_transcript_up(&mut self) {
+        self.transcript_scroll = self.transcript_scroll.saturating_sub(10);
     }
 
     fn handle_confirm_input(&mut self, key: KeyEvent) -> Option<ConfirmDecision> {
@@ -474,11 +526,22 @@ impl LedgerState {
         if key.code == KeyCode::Tab {
             if self.input_buf.is_empty() {
                 self.shortcut_mode = !self.shortcut_mode;
+                let destructive = self
+                    .pending
+                    .as_ref()
+                    .map(|p| p.risk.requires_typed_confirm)
+                    .unwrap_or(false);
                 self.status_flash = Some(if self.shortcut_mode {
-                    "shortcut mode: Enter run · e edit · r reject · i instruct · m mode · Tab text"
-                        .into()
+                    if destructive {
+                        "shortcut mode: y then Enter confirm · e edit · r reject · i instruct · m mode · Tab text"
+                            .into()
+                    } else {
+                        "shortcut mode: Enter run · e edit · r reject · i instruct · m mode · Tab text"
+                            .into()
+                    }
                 } else {
-                    "text entry: type to reject · Enter on empty runs".into()
+                    "text entry: type to reject · Enter on empty runs · Tab on empty for shortcuts"
+                        .into()
                 });
             } else {
                 self.status_flash =
@@ -602,14 +665,48 @@ impl LedgerState {
                 });
                 None
             }
+            KeyCode::Char('o') => {
+                self.toggle_selected_output();
+                None
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.select_next();
+                None
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.select_previous();
+                None
+            }
+            KeyCode::PageDown => {
+                self.scroll_transcript_down();
+                None
+            }
+            KeyCode::PageUp => {
+                self.scroll_transcript_up();
+                None
+            }
+            KeyCode::Home => {
+                self.transcript_scroll = 0;
+                None
+            }
+            KeyCode::End => {
+                self.transcript_scroll = usize::MAX;
+                None
+            }
             KeyCode::Esc => {
                 self.shortcut_mode = false;
-                self.status_flash = Some("text entry: type to reject · Enter on empty runs".into());
+                self.status_flash = Some(
+                    "text entry: type to reject · Enter on empty runs · Tab on empty for shortcuts"
+                        .into(),
+                );
                 None
             }
             KeyCode::Backspace if self.input_buf.is_empty() => {
                 self.shortcut_mode = false;
-                self.status_flash = Some("text entry: type to reject · Enter on empty runs".into());
+                self.status_flash = Some(
+                    "text entry: type to reject · Enter on empty runs · Tab on empty for shortcuts"
+                        .into(),
+                );
                 None
             }
             _ => None,
@@ -792,6 +889,7 @@ impl LedgerState {
         {
             self.steps_log.pop();
             self.selected = self.selected.min(self.steps_log.len().saturating_sub(1));
+            self.transcript_scroll = 0;
         }
     }
 
@@ -1073,7 +1171,7 @@ mod approval_text_entry_tests {
 
     #[test]
     fn typed_shortcut_letters_are_text_not_actions() {
-        for word in ["exit", "yolo", "mode", "run", "instruct", "edit"] {
+        for word in ["exit", "yolo", "mode", "run", "instruct", "edit", "jko"] {
             let mut state = safe();
             type_text(&mut state, word);
             assert_eq!(state.input_buf, word);
@@ -1263,6 +1361,54 @@ mod approval_text_entry_tests {
             state.handle_key(key(KeyCode::Enter)),
             Some(ConfirmDecision::Run)
         ));
+    }
+
+    #[test]
+    fn shortcut_navigation_is_non_accepting_and_keeps_typed_y_gate() {
+        let mut state = destructive();
+        state.handle_key(key(KeyCode::Tab));
+        assert!(state.shortcut_mode);
+        for code in [
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('o'),
+            KeyCode::PageDown,
+            KeyCode::PageUp,
+            KeyCode::Down,
+            KeyCode::Up,
+        ] {
+            assert!(state.handle_key(key(code)).is_none());
+            assert!(state.pending.is_some());
+            assert_eq!(state.phase, Phase::Confirm);
+            assert_eq!(state.input_buf, "");
+        }
+        // Destructive approval still needs the explicit typed y + Enter.
+        assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+        assert!(state.pending.is_some());
+        type_text(&mut state, "y");
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Enter)),
+            Some(ConfirmDecision::Run)
+        ));
+    }
+
+    #[test]
+    fn shortcut_hints_stay_truthful_for_text_and_destructive_cards() {
+        let mut state = safe();
+        state.handle_key(key(KeyCode::Tab));
+        let shortcut = state.status_flash.clone().unwrap_or_default();
+        assert!(shortcut.contains("shortcut mode"), "{shortcut}");
+        assert!(shortcut.contains("Enter run"), "{shortcut}");
+        state.handle_key(key(KeyCode::Tab));
+        let text = state.status_flash.clone().unwrap_or_default();
+        assert!(text.contains("text entry"), "{text}");
+        assert!(text.contains("Tab on empty"), "{text}");
+
+        let mut state = destructive();
+        state.handle_key(key(KeyCode::Tab));
+        let shortcut = state.status_flash.clone().unwrap_or_default();
+        assert!(shortcut.contains("y then Enter"), "{shortcut}");
+        assert!(!shortcut.contains("Enter run"), "{shortcut}");
     }
 
     #[test]

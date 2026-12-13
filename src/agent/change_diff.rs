@@ -1439,6 +1439,10 @@ mod tests {
                 "core.fsmonitor=false",
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
             ])
             .args(args)
             .current_dir(dir)
