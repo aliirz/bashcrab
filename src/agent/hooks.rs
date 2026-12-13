@@ -114,6 +114,9 @@ pub enum AgentEvent {
 pub trait UiSink: Send {
     fn on_event(&mut self, event: AgentEvent);
 
+    /// Display-only notice; full retry guidance remains in model history.
+    fn on_format_error(&mut self, _count: u32, _limit: u32) {}
+
     /// True only for a visible TTY frontend that can render transient command
     /// progress. Library and non-TTY UIs keep the default and avoid the stream.
     fn wants_live_output(&self) -> bool {
@@ -537,6 +540,25 @@ impl UiSink for PlainUi {
 
     fn input_error(&self) -> Option<&str> {
         self.input_error
+    }
+
+    fn on_format_error(&mut self, count: u32, limit: u32) {
+        self.stop_status();
+        let counter = if limit == 0 {
+            count.to_string()
+        } else {
+            format!("{count}/{limit}")
+        };
+        let next = if limit > 0 && count >= limit {
+            "stopping"
+        } else {
+            "asking the model to retry"
+        };
+        self.print_lines(&[display::paint(
+            self.caps,
+            "2",
+            &format!("model reply format error ({counter}); {next}"),
+        )]);
     }
 
     fn on_event(&mut self, event: AgentEvent) {

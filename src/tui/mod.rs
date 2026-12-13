@@ -96,6 +96,10 @@ impl UiSink for LedgerUi {
         self.state.handle_event(event);
     }
 
+    fn on_format_error(&mut self, count: u32, limit: u32) {
+        self.live_progress.on_format_error(count, limit);
+    }
+
     fn supports_change_snapshots(&self) -> bool {
         true
     }
