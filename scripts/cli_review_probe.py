@@ -245,7 +245,9 @@ def frontend_probes():
         fixture([('Long command.', oversized), ('Finished.', finish)])
         child = Terminal(args + ['--tui'], env)
         try:
-            child.wait('Execute 1 action(s)?')
+            child.wait('pending command')
+            child.wait(suffix)  # Wrapped second row, no silent plain fallback.
+            assert b'Execute 1 action(s)?' not in child.output
             assert suffix.encode() in child.output
             child.send(b'reject long command\r')
             child.wait('[Enter] run'); child.send(b'\r')
