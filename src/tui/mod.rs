@@ -80,6 +80,14 @@ impl UiSink for LedgerUi {
     }
 
     fn on_event(&mut self, event: AgentEvent) {
+        // Do not depend on PlainUi's optional transcript configuration: Ledger
+        // owns its startup boundary, including when the plain renderer changes.
+        if matches!(event, AgentEvent::RunStarted { .. }) {
+            self.run_started = true;
+        } else if !self.run_started && matches!(event, AgentEvent::MessageAdded { .. }) {
+            return;
+        }
+
         // Ledger cards replace the screen. Between cards (YOLO, whitelisted
         // commands, model waits), leave permanent plain progress in scrollback.
         if self.state.pending.is_none() {
