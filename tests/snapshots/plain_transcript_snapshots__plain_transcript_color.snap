@@ -1,0 +1,41 @@
+---
+source: tests/plain_transcript_snapshots.rs
+expression: "normalize(&fixture, &color)"
+---
+bashcrab 0.1.0
+Loading global config from '<TMP>/global/.env'
+Building agent config from specs: ['<TMP>/config.yaml']
+[1msynthetic/plain · yolo · repo (plain-fixture)[0m
+[2mtask:[0m show a tiny diff and finish
+
+[1m▸ step 1 · $0.0003  update the tracked file and show the tiny unified diff[0m
+[1;38;5;208m$[0m [1mprintf[0m [32m'two\n'[0m [1;33m>[0m tracked.txt [1;33m&&[0m [1mgit[0m [36m--no-pager[0m [36m-c[0m color.ui=false diff [36m--[0m tracked.txt [1;33m&&[0m [1mgit[0m [36m-c[0m user.name=Fixture [36m-c[0m user.email=test@example.invalid commit [36m-qam[0m update [1;33m&&[0m [1mecho[0m NORMAL_OUTPUT_MARKER
+  [2;33mrisk: writes files[0m
+[32m✓ 0[0m[2m · <TIME> · 8 lines[0m
+  [2mdiff --git a/tracked.txt b/tracked.txt[0m
+  [2mindex <HASH>..<HASH> 100644[0m
+  [31m--- a/tracked.txt[0m
+  [32m+++ b/tracked.txt[0m
+  [2m@@ -1 +1 @@[0m
+  [31m  1     │ -one[0m
+  [32m      1 │ +two[0m
+  NORMAL_OUTPUT_MARKER
+
+[1m▸ step 2 · $0.0003  show a failing command[0m
+[1;38;5;208m$[0m [1msh[0m [36m-c[0m [32m'echo FAILING_OUTPUT_MARKER; exit 7'[0m
+[31m✗ 7[0m[2m · <TIME> · 1 line[0m
+[2m  FAILING_OUTPUT_MARKER[0m
+
+[1m▸ step 3 · $0.0003  finish with the synthetic answer[0m
+[1;38;5;208m$[0m [1mecho[0m COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT[1;33m;[0m [1mecho[0m synthetic-final
+[32m✓ 0[0m[2m · <TIME> · 1 line[0m [2min submission[0m
+
+[1mSubmission:[0m
+synthetic-final
+
+[1;32m✓ Submitted[0m[2m · 3 steps · $0.0009 · <CLOCK>[0m
+  [2mplain-fixture <HASH> → plain-fixture <HASH> (1 commit)[0m
+  [2mcommitted changes:[0m
+  [2mtracked.txt | 2 +-[0m
+  [2m1 file changed, 1 insertion(+), 1 deletion(-)[0m
+  [2mtrajectory: <TMP>/run.traj.json[0m

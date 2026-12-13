@@ -6,6 +6,9 @@ mod hooks;
 mod interactive;
 mod interrupt;
 pub mod model_switch;
+mod plain_diff;
+mod plain_repo;
+mod plain_transcript;
 mod risk;
 pub mod slash;
 
@@ -296,6 +299,8 @@ impl DefaultAgent {
                     self.n_consecutive_format_errors = 0;
                 }
                 Err(AgentFlowError::Format { messages }) => {
+                    self.ui
+                        .on_response_cost(messages.first().and_then(|m| m.extra.cost));
                     if let Some(c) = messages.first().and_then(|m| m.extra.cost) {
                         self.cost += c;
                     }
@@ -323,6 +328,7 @@ impl DefaultAgent {
                         .unwrap_or_else(|| "RuntimeError".into());
                     if name == "KeyboardInterrupt" {
                         self.save_trajectory()?;
+                        self.ui.on_run_error(&name, self.n_calls, self.cost);
                         return Err(BashcrabError::Uncaught {
                             name,
                             message: String::new(),
@@ -330,6 +336,7 @@ impl DefaultAgent {
                     }
                     self.add_messages(messages);
                     self.save_trajectory()?;
+                    self.ui.on_run_error(&name, self.n_calls, self.cost);
                     return Err(BashcrabError::Uncaught {
                         name,
                         message: detail,
@@ -525,6 +532,7 @@ impl DefaultAgent {
             }
         }
         let message = result?;
+        self.ui.on_response_cost(message.extra.cost);
         if let Some(c) = message.extra.cost {
             self.cost += c;
         }
@@ -782,11 +790,12 @@ impl DefaultAgent {
                     outputs.push(output);
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
-                    self.emit_change_diff(&command, snapshot_before, snapshot_after);
                     let submission = messages
                         .first()
                         .and_then(|m| m.extra.submission.clone())
                         .unwrap_or_default();
+                    self.ui.on_submit_command(duration_ms, &submission);
+                    self.emit_change_diff(&command, snapshot_before, snapshot_after);
                     if !self.config.confirm_exit {
                         pending_err = Some(AgentFlowError::Submitted { messages });
                         break;

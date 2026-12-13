@@ -1,0 +1,14 @@
+---
+source: src/agent/plain_diff.rs
+expression: "rendered.join(\"\\n\")"
+---
+[32m✓ 0[0m[2m · 12 ms · 10 lines[0m
+  [2mdiff --git a/src/app.rs b/src/app.rs[0m
+  [2mindex 1234567..89abcde 100644[0m
+  [31m--- a/src/app.rs[0m
+  [32m+++ b/src/app.rs[0m
+  [2m@@ -1,3 +1,3 @@[0m
+  [2m  1   1 │  fn main() {[0m
+  [31m  2     │ -    old_call();[0m
+  [32m      2 │ +    new_call();[0m
+  [2m  3   3 │  }[0m

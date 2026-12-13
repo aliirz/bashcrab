@@ -398,27 +398,27 @@ async fn run_cli() -> Result<()> {
         .await
     } else {
         // Confirm by default; yolo only with `-y` (or config mode=yolo).
-        let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
-            let mut p = PlainUi::yolo();
-            if interactive_agent {
-                p.enable_change_snapshots();
-            }
-            if let Some(path) = &output_path {
-                p.set_trajectory_path(path.clone());
-            }
-            Box::new(p)
+        let mut ui = if mode == InteractiveMode::Yolo {
+            PlainUi::yolo()
         } else {
-            let mut p = PlainUi::confirm();
-            p.mode = mode;
-            if interactive_agent {
-                p.enable_change_snapshots();
-            }
-            if let Some(path) = &output_path {
-                p.set_trajectory_path(path.clone());
-            }
-            Box::new(p)
+            PlainUi::confirm()
         };
-        let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, ui);
+        ui.mode = mode;
+        let model_vars = model.get_template_vars();
+        ui.configure_transcript(
+            model_vars
+                .get("model_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("model"),
+            env.cwd().as_deref(),
+        );
+        if interactive_agent {
+            ui.enable_change_snapshots();
+        }
+        if let Some(path) = &output_path {
+            ui.set_trajectory_path(path.clone());
+        }
+        let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, Box::new(ui));
         agent.set_interactive(interactive_agent);
         if can_use_live_picker {
             agent.enable_model_picker();

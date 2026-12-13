@@ -1,0 +1,14 @@
+---
+source: src/agent/plain_diff.rs
+expression: "rendered.join(\"\\n\")"
+---
+OK · 12 ms · 10 lines
+  diff --git a/src/app.rs b/src/app.rs
+  index 1234567..89abcde 100644
+  --- a/src/app.rs
+  +++ b/src/app.rs
+  @@ -1,3 +1,3 @@
+    1   1 |  fn main() {
+    2     | -    old_call();
+        2 | +    new_call();
+    3   3 |  }

@@ -121,6 +121,12 @@ pub trait UiSink: Send {
     }
 
     fn on_step(&mut self, _next_call: u64, _cost: f64) {}
+    /// Display metadata only; never compute or adjust billing in the frontend.
+    fn on_response_cost(&mut self, _cost: Option<f64>) {}
+    fn on_run_error(&mut self, _status: &str, _steps: u64, _cost: f64) {}
+    /// Submission is consumed by the environment; its answer is printed at the
+    /// finish prompt or summary, not as a second command observation.
+    fn on_submit_command(&mut self, _duration_ms: u64, _answer: &str) {}
 
     async fn confirm_command(
         &mut self,
@@ -304,6 +310,7 @@ pub struct PlainUi {
     model_name: String,
     model_picker: Option<Arc<dyn ModelPicker>>,
     selected_model: Option<String>,
+    transcript: Option<super::plain_transcript::PlainTranscript>,
 }
 
 impl PlainUi {
@@ -335,7 +342,15 @@ impl PlainUi {
             model_name: String::new(),
             model_picker: None,
             selected_model: None,
+            transcript: None,
         }
+    }
+
+    /// Only the standalone plain CLI owns the session transcript. Ledger uses
+    /// PlainUi separately for progress between cards and line prompts.
+    pub fn configure_transcript(&mut self, model: &str, cwd: Option<&std::path::Path>) {
+        self.model_name = model.to_owned();
+        self.transcript = Some(super::plain_transcript::PlainTranscript::new(cwd));
     }
 
     /// Current model label shown by frontends (empty until the agent sets it).
@@ -527,12 +542,53 @@ impl UiSink for PlainUi {
         self.show_submission = true;
         self.shown_commands.clear();
         self.risk_shown = false;
+        if let Some(transcript) = &mut self.transcript {
+            transcript.reply_cost = None;
+            return; // The header is printed when the reply and its actual cost arrive.
+        }
         let elapsed = self.run_started.elapsed().as_secs();
         let width = display::terminal_width();
         self.print_lines(&[
             String::new(),
             display::step_header(next_call, cost, elapsed, width, self.caps),
         ]);
+    }
+
+    fn on_submit_command(&mut self, duration_ms: u64, answer: &str) {
+        if self.transcript.is_some() {
+            self.stop_status();
+            let meta = display::OutputMeta {
+                returncode: 0,
+                duration_ms,
+                timed_out: false,
+                lines: answer.lines().count(),
+            };
+            self.print_lines(&[format!(
+                "{} {}",
+                display::output_header(meta, self.caps),
+                display::paint(self.caps, "2", "in submission")
+            )]);
+        }
+    }
+
+    fn on_response_cost(&mut self, cost: Option<f64>) {
+        if let Some(t) = &mut self.transcript {
+            t.reply_cost = cost;
+        }
+    }
+
+    fn on_run_error(&mut self, status: &str, steps: u64, cost: f64) {
+        self.stop_status();
+        if let Some(t) = &self.transcript {
+            self.print_lines(&t.finish(
+                status,
+                steps,
+                cost,
+                self.run_started.elapsed().as_secs(),
+                self.trajectory_path.as_deref(),
+                self.caps,
+            ));
+        }
     }
 
     fn input_error(&self) -> Option<&str> {
@@ -548,6 +604,11 @@ impl UiSink for PlainUi {
                 self.cost = 0.0;
                 self.shown_commands.clear();
                 self.risk_shown = false;
+                if let Some(t) = &mut self.transcript {
+                    let lines = t.begin(&self.model_name, self.mode.as_str(), &task, self.caps);
+                    self.print_lines(&lines);
+                    return;
+                }
                 self.print_lines(&[format!(
                     "{} {task}",
                     display::paint(self.caps, "2", "task:")
@@ -561,6 +622,23 @@ impl UiSink for PlainUi {
             }
             AgentEvent::MessageAdded { role, content } => {
                 self.stop_status();
+                if let Some(t) = &self.transcript {
+                    // Initial system + templated instance are saved unchanged, but are
+                    // not user-visible replies. RunStarted supplies the real task.
+                    if !t.started {
+                        return;
+                    }
+                    if role == "assistant" {
+                        self.print_lines(&super::plain_transcript::step(
+                            self.n_calls,
+                            t.reply_cost,
+                            &content,
+                            display::terminal_width(),
+                            self.caps,
+                        ));
+                        return;
+                    }
+                }
                 match role.as_str() {
                     // The structured action list renders commands once; the
                     // fence would otherwise duplicate them inside the thought.
@@ -628,6 +706,25 @@ impl UiSink for PlainUi {
                     // No duplicate output files for pipes, CI or library users.
                     None
                 };
+                if self.transcript.is_some() {
+                    if let Some(lines) =
+                        super::plain_diff::output(meta, &output, self.caps, location.as_deref())
+                    {
+                        self.print_lines(&lines);
+                    } else {
+                        let mut lines = display::output_lines_with_location(
+                            meta,
+                            &output,
+                            self.caps,
+                            location.as_deref(),
+                        );
+                        for line in lines.iter_mut().skip(1) {
+                            *line = display::paint(self.caps, "2", line);
+                        }
+                        self.print_lines(&lines);
+                    }
+                    return;
+                }
                 self.print_lines(&display::output_lines_with_location(
                     meta,
                     &output,
@@ -664,6 +761,17 @@ impl UiSink for PlainUi {
                     .map(|p| p.display().to_string());
                 let mut lines = Vec::new();
                 self.show_pending_submission(&submission);
+                if let Some(t) = &self.transcript {
+                    self.print_lines(&t.finish(
+                        &exit_status,
+                        steps,
+                        cost,
+                        elapsed,
+                        self.trajectory_path.as_deref(),
+                        self.caps,
+                    ));
+                    return;
+                }
                 lines.push(String::new());
                 lines.push(display::summary_line(
                     &exit_status,

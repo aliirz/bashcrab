@@ -74,9 +74,9 @@ fn check_approval_display(message: Value, commands: &[&str]) {
     let prompt = stdout
         .find(&format!("Execute {} action(s)?", commands.len()))
         .expect(&stdout);
-    // New readable step header: full-width rule with step, cost and elapsed.
+    // Show the reply's actual cost before asking to approve its actions.
     assert!(
-        stdout[..prompt].contains("step 1 · $0.00"),
+        stdout[..prompt].contains("step 1 · $1.0000"),
         "step header must stay visible before approval:\n{stdout}"
     );
     // The structured command is rendered once, before the prompt, without the

@@ -324,6 +324,32 @@ fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
     let raw = fixture(home.path(), false).finish();
     let output = strip_ansi(&raw);
 
+    assert!(
+        !output.contains("Synthetic readability fixture"),
+        "initial system prompt leaked: {output}"
+    );
+    assert!(
+        !output.contains("User:"),
+        "templated instance prompt leaked: {output}"
+    );
+    assert!(
+        output.contains("deterministic · yolo ·"),
+        "missing session context: {output}"
+    );
+    assert!(
+        output.lines().any(|line| line.contains("step 1")
+            && line.contains("$1.0000")
+            && line.contains("first")),
+        "step must show the cost of this reply and reasoning on one line: {output}"
+    );
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.path().join("trajectory.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        saved["messages"][0]["content"],
+        "Synthetic readability fixture"
+    );
+
     // The old static status line must not accumulate in scrollback.
     assert!(
         !output.contains("Waiting for the LM"),

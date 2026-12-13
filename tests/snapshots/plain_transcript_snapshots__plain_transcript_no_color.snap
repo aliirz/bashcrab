@@ -1,0 +1,41 @@
+---
+source: tests/plain_transcript_snapshots.rs
+expression: "normalize(&fixture, &no_color)"
+---
+bashcrab 0.1.0
+Loading global config from '<TMP>/global/.env'
+Building agent config from specs: ['<TMP>/config.yaml']
+synthetic/plain · yolo · repo (plain-fixture)
+task: show a tiny diff and finish
+
+▸ step 1 · $0.0003  update the tracked file and show the tiny unified diff
+$ printf 'two\n' > tracked.txt && git --no-pager -c color.ui=false diff -- tracked.txt && git -c user.name=Fixture -c user.email=test@example.invalid commit -qam update && echo NORMAL_OUTPUT_MARKER
+  risk: writes files
+✓ 0 · <TIME> · 8 lines
+  diff --git a/tracked.txt b/tracked.txt
+  index <HASH>..<HASH> 100644
+  --- a/tracked.txt
+  +++ b/tracked.txt
+  @@ -1 +1 @@
+    1     │ -one
+        1 │ +two
+  NORMAL_OUTPUT_MARKER
+
+▸ step 2 · $0.0003  show a failing command
+$ sh -c 'echo FAILING_OUTPUT_MARKER; exit 7'
+✗ 7 · <TIME> · 1 line
+  FAILING_OUTPUT_MARKER
+
+▸ step 3 · $0.0003  finish with the synthetic answer
+$ echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo synthetic-final
+✓ 0 · <TIME> · 1 line in submission
+
+Submission:
+synthetic-final
+
+✓ Submitted · 3 steps · $0.0009 · <CLOCK>
+  plain-fixture <HASH> → plain-fixture <HASH> (1 commit)
+  committed changes:
+  tracked.txt | 2 +-
+  1 file changed, 1 insertion(+), 1 deletion(-)
+  trajectory: <TMP>/run.traj.json
