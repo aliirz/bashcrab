@@ -7,8 +7,8 @@ use bashcrab::agent::{AgentConfig, DefaultAgent, InteractiveMode, PlainUi, LAST_
 use bashcrab::config::{resolve_agent_class, resolve_model_name, validate_class_flags, AppConfig};
 use bashcrab::env::get_environment;
 use bashcrab::global_config::{
-    configure_if_first_time, ensure_global_config_dir, global_config_dir, global_config_file,
-    load_global_dotenv, reload_global_dotenv, set_key, setup_interactive, unset_key,
+    ensure_global_config_dir, global_config_dir, global_config_file, load_global_dotenv,
+    reload_global_dotenv, set_key, setup_interactive, unset_key,
 };
 use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
@@ -229,10 +229,6 @@ async fn run_cli() -> Result<()> {
         return run_config_cmd(action);
     }
 
-    if cli.command.is_none() {
-        configure_if_first_time()?;
-    }
-
     // Explicit `-c` does NOT auto-load mini.yaml (mini parity). Empty → default_for_cli.
     // D428 — exact mini startup line naming the config specs.
     let config_specs: Vec<String> = if cli.config.is_empty() {
@@ -281,9 +277,31 @@ async fn run_cli() -> Result<()> {
         config.agent.mode = "yolo".into();
         config.agent.confirm_exit = false;
     }
-    // Resolve model (CLI / config / env) — exact mini error when unset.
-    let model_name = resolve_model_name(cli.model.as_deref(), &config)?;
-    config.model.model_name = Some(model_name);
+    // Interactive first-run uses the live picker when the model is truly
+    // missing. Explicit `-m`, config, and env selections always win, and pipes,
+    // `run`, help, and unrelated explicit models never reach the catalog.
+    let can_use_live_picker = interactive_agent
+        && cli.command.is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && std::io::IsTerminal::is_terminal(&std::io::stdout());
+    let mut picked_model = None;
+    let model_name = match resolve_model_name(cli.model.as_deref(), &config) {
+        Ok(name) => name,
+        Err(_) if can_use_live_picker => match bashcrab::model_picker::pick_and_save().await? {
+            Some(name) => {
+                picked_model = Some(name.clone());
+                name
+            }
+            None => {
+                eprintln!("Model selection cancelled. No task started.");
+                std::process::exit(130);
+            }
+        },
+        Err(error) => return Err(error.into()),
+    };
+    if picked_model.is_none() {
+        config.model.model_name = Some(model_name);
+    }
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
     }
@@ -310,6 +328,10 @@ async fn run_cli() -> Result<()> {
         config.environment.environment_class = Some("docker".into());
     }
 
+    if picked_model.is_none() && can_use_live_picker && config_route_needs_openrouter_key(&config) {
+        bashcrab::model_picker::ensure_openrouter_key()?;
+    }
+
     let task = match &cli.command {
         Some(Commands::Run { task }) => task.clone(),
         Some(Commands::Config { .. }) => unreachable!("config handled earlier"),
@@ -317,7 +339,7 @@ async fn run_cli() -> Result<()> {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
             } else {
-                read_multiline_task()?
+                read_multiline_task(&mut picked_model, can_use_live_picker).await?
             }
         }
     };
@@ -336,7 +358,10 @@ async fn run_cli() -> Result<()> {
         config.agent.output_path = Some(dir.join(LAST_RUN_TRAJ_NAME));
     }
 
-    let model = build_model(&config)?;
+    let model = match picked_model.as_deref() {
+        Some(selection) => bashcrab::agent::build_selected_model(selection)?,
+        None => build_model(&config)?,
+    };
     validate_class_flags(None, None, cli.environment_class.as_deref())?;
     let env = build_env(&config).await?;
 
@@ -385,6 +410,9 @@ async fn run_cli() -> Result<()> {
         };
         let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, ui);
         agent.set_interactive(interactive_agent);
+        if can_use_live_picker {
+            agent.enable_model_picker();
+        }
         agent.run(&task).await.map_err(Into::into)
     };
     // process::exit skips destructors. Wait on environment teardown on both
@@ -408,16 +436,98 @@ fn default_config_path() -> String {
 }
 
 /// Multiline task prompt (mini: `_multiline_prompt` + FileHistory / Esc+Enter toolbar).
-fn read_multiline_task() -> Result<String> {
-    eprintln!("What do you want to do?");
-    let task = bashcrab::prompt_user::multiline_prompt()?
-        .trim()
-        .to_string();
-    if task.is_empty() {
-        bail!("no task provided");
+///
+/// `/model` is handled here too: it opens the shared picker and re-prompts
+/// without ever becoming the task itself.
+async fn read_multiline_task(
+    picked_model: &mut Option<String>,
+    allow_model_picker: bool,
+) -> Result<String> {
+    loop {
+        eprintln!("What do you want to do?");
+        if allow_model_picker {
+            eprintln!("/model to change your default model");
+        }
+        let task = bashcrab::prompt_user::task_prompt(allow_model_picker)?
+            .trim()
+            .to_string();
+        if allow_model_picker && task == "/model" {
+            match bashcrab::model_picker::pick_and_save().await {
+                Ok(Some(name)) => {
+                    *picked_model = Some(name.clone());
+                    eprintln!("Model → {name} (applies to this run)");
+                }
+                Ok(None) => eprintln!("Model unchanged."),
+                Err(error) => eprintln!("Model switch failed: {error}"),
+            }
+            continue;
+        }
+        if task.is_empty() {
+            bail!("no task provided");
+        }
+        eprintln!("Got that, thanks!");
+        return Ok(task);
     }
-    eprintln!("Got that, thanks!");
-    Ok(task)
+}
+
+/// Whether the configured client actually authenticates to OpenRouter.
+///
+/// A custom key or any custom base URL owns its own transport and must never be
+/// replaced by an OpenRouter credential prompt.
+fn config_route_needs_openrouter_key(config: &AppConfig) -> bool {
+    if config
+        .model
+        .api_key
+        .as_deref()
+        .is_some_and(|key| !key.trim().is_empty())
+        || config
+            .model
+            .model_kwargs
+            .get("api_key")
+            .and_then(|value| value.as_str())
+            .is_some_and(|key| !key.trim().is_empty())
+    {
+        return false;
+    }
+    if config
+        .model
+        .base_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty())
+        || config
+            .model
+            .model_kwargs
+            .get("api_base")
+            .and_then(|value| value.as_str())
+            .is_some_and(|url| !url.trim().is_empty())
+    {
+        return false;
+    }
+    let custom_provider = config
+        .model
+        .model_kwargs
+        .get("custom_llm_provider")
+        .and_then(|value| value.as_str());
+    if let Some(provider) = custom_provider {
+        return provider.eq_ignore_ascii_case("openrouter");
+    }
+    let class = config
+        .model
+        .model_class
+        .as_deref()
+        .unwrap_or("litellm")
+        .to_ascii_lowercase();
+    if class.starts_with("openrouter") {
+        return true;
+    }
+    if class != "litellm" && !class.starts_with("litellm") {
+        return false;
+    }
+    config
+        .model
+        .model_name
+        .as_deref()
+        .is_some_and(|name| name.starts_with("openrouter/"))
 }
 
 async fn run_with_tui(
@@ -451,6 +561,7 @@ async fn run_with_tui(
     let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
     agent.set_interactive(true);
+    agent.enable_model_picker();
     agent.run(task).await.map_err(Into::into)
 }
 

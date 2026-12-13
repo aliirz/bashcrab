@@ -10,7 +10,7 @@ pub use app::{LedgerUi, ViewMode};
 pub use render::draw_ledger;
 
 use crate::agent::{
-    AgentEvent, ConfirmDecision, HumanCommandResult, InteractiveMode, LimitDecision,
+    AgentEvent, ConfirmDecision, HumanCommandResult, InteractiveMode, LimitDecision, ModelPicker,
     RiskAssessment, UiSink,
 };
 use async_trait::async_trait;
@@ -26,6 +26,7 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 use std::io::{self, Stdout};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// RAII terminal restore.
@@ -206,6 +207,19 @@ impl UiSink for LedgerUi {
         self.state.mode
     }
 
+    fn set_model_picker(&mut self, picker: Option<Arc<dyn ModelPicker>>) {
+        self.state.set_model_picker_enabled(picker.is_some());
+        self.model_picker = picker;
+    }
+
+    fn take_model_selection(&mut self) -> Option<String> {
+        self.state.selected_model.take()
+    }
+
+    fn set_model_name(&mut self, name: &str) {
+        self.state.set_model_name(name);
+    }
+
     async fn prompt_human_command(&mut self) -> HumanCommandResult {
         let mut prompt = self.line_prompt();
         let result = prompt.prompt_human_command().await;
@@ -236,12 +250,39 @@ impl LedgerUi {
         self.state.clear_prompt();
         let mut prompt = crate::agent::PlainUi::confirm();
         prompt.set_mode(self.state.mode);
+        prompt.set_model_name(&self.state.model_name);
+        prompt.set_model_picker(self.model_picker.clone());
         prompt
     }
 
     fn finish_line_prompt(&mut self, prompt: &crate::agent::PlainUi) {
         self.prompt_error = prompt.input_error().map(str::to_string);
         self.state.mode = prompt.mode();
+        if let Some(name) = prompt.selected_model_name() {
+            self.state.selected_model = Some(name.to_string());
+            self.state.model_name = name.to_string();
+        }
+    }
+
+    /// `/model` on a card: leave the alt screen, run the shared picker, then
+    /// redraw the same pending card. The picker never becomes a confirmation.
+    async fn pick_model_from_card(&mut self) {
+        self.live_progress.stop_status();
+        let Some(picker) = self.model_picker.clone() else {
+            self.state.status_flash =
+                Some("Model switching is only available in the interactive CLI.".into());
+            return;
+        };
+        match picker.pick_and_save().await {
+            Ok(Some(name)) if !name.trim().is_empty() => {
+                self.state.selected_model = Some(name.clone());
+                self.state.model_name = name.clone();
+                self.state.status_flash =
+                    Some(format!("Model → {name} (applies to the next request)"));
+            }
+            Ok(_) => self.state.status_flash = Some("Model unchanged.".into()),
+            Err(error) => self.state.status_flash = Some(format!("Model switch failed: {error}")),
+        }
     }
 
     /// Drive the TUI until the user makes a confirm-card decision.
@@ -289,6 +330,18 @@ impl LedgerUi {
                     Err(error) => return self.approval_failed(error),
                     _ => {}
                 }
+            }
+
+            if self.state.take_model_picker_request() {
+                // The picker owns its own alternate screen/raw mode; restore this
+                // card's terminal first, then redraw the unchanged pending action.
+                drop(guard);
+                self.pick_model_from_card().await;
+                guard = match TerminalGuard::enter() {
+                    Ok(g) => g,
+                    Err(error) => return self.approval_failed(error),
+                };
+                continue;
             }
 
             // Also check if decision was set by state machine

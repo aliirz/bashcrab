@@ -1,0 +1,796 @@
+//! Interactive OpenRouter model picker.
+//!
+//! The catalog is public and is fetched without credentials. Only loopback
+//! catalog URLs are accepted for offline tests; the real endpoint is always
+//! HTTPS. Selected model names are written only after the key is available.
+
+use anyhow::{anyhow, bail, Context, Result};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::{cursor, execute};
+use std::io::{IsTerminal, Write};
+use std::time::Duration;
+
+const LIVE_CATALOG_URL: &str = "https://openrouter.ai/api/v1/models";
+const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_MODEL_ID_LEN: usize = 200;
+const MAX_DISPLAY_LEN: usize = 120;
+const MAX_VISIBLE_MODELS: usize = 12;
+
+/// One usable chat model from the OpenRouter catalog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CatalogModel {
+    id: String,
+    name: String,
+}
+
+fn catalog_url() -> Result<String> {
+    let Ok(raw) = std::env::var("BASHCRAB_OPENROUTER_CATALOG_URL") else {
+        return Ok(LIVE_CATALOG_URL.to_string());
+    };
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(LIVE_CATALOG_URL.to_string());
+    }
+    let url = reqwest::Url::parse(raw)
+        .with_context(|| format!("invalid BASHCRAB_OPENROUTER_CATALOG_URL `{raw}`"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        bail!("BASHCRAB_OPENROUTER_CATALOG_URL must use http or https");
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("BASHCRAB_OPENROUTER_CATALOG_URL must not contain credentials");
+    }
+    let host = url
+        .host_str()
+        .ok_or_else(|| anyhow!("BASHCRAB_OPENROUTER_CATALOG_URL has no host"))?;
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    if !loopback {
+        bail!("BASHCRAB_OPENROUTER_CATALOG_URL is restricted to loopback hosts");
+    }
+    Ok(url.into())
+}
+
+async fn fetch_catalog() -> Result<Vec<CatalogModel>> {
+    let url = catalog_url()?;
+    let client = reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent(concat!("bashcrab/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .context("failed to build OpenRouter catalog client")?;
+    // Deliberately unauthenticated: this is the public models catalog.
+    let mut response = client
+        .get(&url)
+        .send()
+        .await
+        .with_context(|| format!("failed to fetch OpenRouter catalog from {url}"))?
+        .error_for_status()
+        .context("OpenRouter catalog request failed")?;
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_CATALOG_BYTES as u64)
+    {
+        bail!("OpenRouter catalog response is too large");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.context("failed to read catalog")? {
+        if body.len().saturating_add(chunk.len()) > MAX_CATALOG_BYTES {
+            bail!("OpenRouter catalog response is too large");
+        }
+        body.extend_from_slice(&chunk);
+    }
+    parse_catalog(&body)
+}
+
+/// Parse the public `/api/v1/models` payload. Malformed individual entries are
+/// skipped; they must never be shown or persisted.
+fn parse_catalog(body: &[u8]) -> Result<Vec<CatalogModel>> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).context("invalid OpenRouter catalog JSON")?;
+    let entries = value
+        .get("data")
+        .and_then(serde_json::Value::as_array)
+        .or_else(|| value.as_array())
+        .ok_or_else(|| anyhow!("OpenRouter catalog has no data array"))?;
+
+    let mut models = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        let Some(object) = entry.as_object() else {
+            continue;
+        };
+        let Some(id) = object.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !valid_model_id(id) || !is_chat_model(object) {
+            continue;
+        }
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let name = object
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id);
+        models.push(CatalogModel {
+            id: id.to_string(),
+            name: name.to_string(),
+        });
+    }
+    Ok(models)
+}
+
+fn valid_model_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_MODEL_ID_LEN
+        && id == id.trim()
+        && !id.starts_with('/')
+        && !id.ends_with('/')
+        && !id.contains("//")
+        && id.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | ':' | '/' | '@' | '+')
+        })
+}
+
+fn is_chat_model(entry: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let Some(architecture) = entry
+        .get("architecture")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return true;
+    };
+    if let Some(outputs) = architecture
+        .get("output_modalities")
+        .and_then(serde_json::Value::as_array)
+    {
+        let outputs: Vec<&str> = outputs
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        if !outputs.is_empty() {
+            return outputs.iter().any(|m| m.eq_ignore_ascii_case("text"));
+        }
+    }
+    if let Some(modality) = architecture
+        .get("modality")
+        .and_then(serde_json::Value::as_str)
+    {
+        if let Some((_, output)) = modality.split_once("->") {
+            return output
+                .split('+')
+                .any(|m| m.trim().eq_ignore_ascii_case("text"));
+        }
+    }
+    true
+}
+
+/// Canonical mini/LiteLLM name for an upstream OpenRouter model id.
+///
+/// The first `openrouter/` selects the transport and is stripped on the wire.
+/// An upstream ID such as `openrouter/auto` must therefore keep *both* prefixes here.
+fn canonical_model_name(upstream_id: &str) -> Result<String> {
+    if !valid_model_id(upstream_id) {
+        bail!("invalid OpenRouter model id");
+    }
+    Ok(format!("openrouter/{upstream_id}"))
+}
+
+fn is_bidi_or_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// Remove terminal escapes/control characters from untrusted catalog text.
+fn sanitize_display(input: &str) -> String {
+    let mut cleaned = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    // CSI: ESC [ parameters... final byte @..~
+                    chars.next();
+                    for next in chars.by_ref() {
+                        if ('@'..='~').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    // OSC: ESC ] ... BEL or ESC \
+                    chars.next();
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' {
+                            break;
+                        }
+                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+            cleaned.push(' ');
+            continue;
+        }
+        if c.is_control() || is_bidi_or_invisible(c) {
+            if c.is_whitespace() {
+                cleaned.push(' ');
+            }
+            continue;
+        }
+        cleaned.push(c);
+    }
+    let mut text = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > MAX_DISPLAY_LEN {
+        text = text.chars().take(MAX_DISPLAY_LEN - 1).collect();
+        text.push('…');
+    }
+    text
+}
+
+fn matches_query(model: &CatalogModel, query: &str) -> bool {
+    let id = model.id.to_lowercase();
+    let name = model.name.to_lowercase();
+    query
+        .split_whitespace()
+        .all(|token| id.contains(&token.to_lowercase()) || name.contains(&token.to_lowercase()))
+}
+
+fn filtered_indices(models: &[CatalogModel], query: &str) -> Vec<usize> {
+    models
+        .iter()
+        .enumerate()
+        .filter(|(_, model)| matches_query(model, query))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+struct PickerState {
+    query: String,
+    selected: usize,
+}
+
+impl PickerState {
+    fn new() -> Self {
+        Self {
+            query: String::new(),
+            selected: 0,
+        }
+    }
+
+    fn clamp_selection(&mut self, models: &[CatalogModel]) {
+        let count = filtered_indices(models, &self.query).len();
+        if count == 0 {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(count - 1);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerAction {
+    Continue,
+    Accept,
+    Cancel,
+}
+
+fn handle_picker_key(
+    state: &mut PickerState,
+    models: &[CatalogModel],
+    key: KeyEvent,
+) -> PickerAction {
+    if key.kind == KeyEventKind::Release {
+        return PickerAction::Continue;
+    }
+    let modifiers = key.modifiers;
+    if modifiers.contains(KeyModifiers::CONTROL) {
+        return match key.code {
+            KeyCode::Char('c' | 'q') => PickerAction::Cancel,
+            KeyCode::Char('u') => {
+                state.query.clear();
+                state.selected = 0;
+                PickerAction::Continue
+            }
+            // Never let a control shortcut leak into the search query.
+            _ => PickerAction::Continue,
+        };
+    }
+    if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER) {
+        return PickerAction::Continue;
+    }
+    let matches = filtered_indices(models, &state.query);
+    match key.code {
+        KeyCode::Esc => PickerAction::Cancel,
+        KeyCode::Up => {
+            if !matches.is_empty() {
+                state.selected = if state.selected == 0 {
+                    matches.len() - 1
+                } else {
+                    state.selected - 1
+                };
+            }
+            PickerAction::Continue
+        }
+        KeyCode::Down => {
+            if !matches.is_empty() {
+                state.selected = (state.selected + 1) % matches.len();
+            }
+            PickerAction::Continue
+        }
+        KeyCode::PageUp => {
+            state.selected = state.selected.saturating_sub(MAX_VISIBLE_MODELS);
+            PickerAction::Continue
+        }
+        KeyCode::PageDown => {
+            if !matches.is_empty() {
+                state.selected =
+                    (state.selected + MAX_VISIBLE_MODELS).min(matches.len().saturating_sub(1));
+            }
+            PickerAction::Continue
+        }
+        KeyCode::Enter => {
+            if matches.is_empty() {
+                PickerAction::Continue
+            } else {
+                PickerAction::Accept
+            }
+        }
+        KeyCode::Backspace => {
+            state.query.pop();
+            state.selected = 0;
+            PickerAction::Continue
+        }
+        KeyCode::Char(c) if !c.is_control() => {
+            state.query.push(c);
+            state.selected = 0;
+            PickerAction::Continue
+        }
+        _ => PickerAction::Continue,
+    }
+}
+
+struct PickerTerminal {
+    raw: bool,
+    alternate_screen: bool,
+}
+
+impl PickerTerminal {
+    fn enter() -> std::io::Result<Self> {
+        let raw = !terminal::is_raw_mode_enabled()?;
+        terminal::enable_raw_mode()?;
+        let mut guard = Self {
+            raw,
+            alternate_screen: false,
+        };
+        execute!(std::io::stdout(), EnterAlternateScreen, cursor::Hide)?;
+        guard.alternate_screen = true;
+        Ok(guard)
+    }
+
+    fn restore(&mut self) -> std::io::Result<()> {
+        let mut first_error = None;
+        if self.alternate_screen {
+            if let Err(error) = execute!(std::io::stdout(), cursor::Show, LeaveAlternateScreen) {
+                first_error = Some(error);
+            }
+            self.alternate_screen = false;
+        }
+        if self.raw {
+            if let Err(error) = terminal::disable_raw_mode() {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+            self.raw = false;
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for PickerTerminal {
+    fn drop(&mut self) {
+        let _ = self.restore();
+    }
+}
+
+fn draw_picker(
+    output: &mut impl Write,
+    state: &PickerState,
+    models: &[CatalogModel],
+) -> std::io::Result<()> {
+    let (cols, rows) = terminal::size().unwrap_or((80, 24));
+    draw_picker_sized(
+        output,
+        state,
+        models,
+        if cols == 0 { 80 } else { cols },
+        if rows == 0 { 24 } else { rows },
+    )
+}
+
+fn draw_picker_sized(
+    output: &mut impl Write,
+    state: &PickerState,
+    models: &[CatalogModel],
+    width: u16,
+    height: u16,
+) -> std::io::Result<()> {
+    let matches = filtered_indices(models, &state.query);
+    let visible = MAX_VISIBLE_MODELS
+        .min(height.saturating_sub(4).max(1) as usize)
+        .min(matches.len());
+    let start = if state.selected >= visible {
+        state.selected + 1 - visible
+    } else {
+        0
+    };
+    execute!(output, cursor::MoveTo(0, 0), Clear(ClearType::All))?;
+    let mut row = 0;
+    let mut put = |mut text: String| -> std::io::Result<()> {
+        if row >= height {
+            return Ok(());
+        }
+        while ratatui::text::Line::from(text.as_str()).width() > width.saturating_sub(1) as usize {
+            text.pop();
+        }
+        crossterm::queue!(
+            output,
+            cursor::MoveTo(0, row),
+            crossterm::style::Print(text)
+        )?;
+        row += 1;
+        Ok(())
+    };
+    put("Select an OpenRouter model".into())?;
+    put(format!("Search: {}", sanitize_display(&state.query)))?;
+    if matches.is_empty() {
+        put("  No matching models".into())?;
+    } else {
+        for (offset, index) in matches[start..start + visible].iter().enumerate() {
+            let model = &models[*index];
+            let marker = if start + offset == state.selected {
+                ">"
+            } else {
+                " "
+            };
+            let name = sanitize_display(&model.name);
+            let id = sanitize_display(&model.id);
+            put(format!("{marker} {id}  {name}"))?;
+        }
+        if matches.len() > visible {
+            put(format!("  ({}/{})", state.selected + 1, matches.len()))?;
+        }
+    }
+    put("Up/Down select | Enter confirm | Esc/Ctrl+C cancel".into())?;
+    output.flush()
+}
+
+fn run_picker(models: &[CatalogModel]) -> Result<Option<CatalogModel>> {
+    let mut terminal = PickerTerminal::enter().context("failed to initialize terminal")?;
+    let mut output = std::io::stdout();
+    let mut state = PickerState::new();
+    let selected = loop {
+        draw_picker(&mut output, &state, models).context("failed to draw model picker")?;
+        let Event::Key(key) = event::read().context("failed to read terminal input")? else {
+            continue;
+        };
+        state.clamp_selection(models);
+        match handle_picker_key(&mut state, models, key) {
+            PickerAction::Continue => {
+                state.clamp_selection(models);
+            }
+            PickerAction::Cancel => break None,
+            PickerAction::Accept => {
+                let matches = filtered_indices(models, &state.query);
+                break matches
+                    .get(state.selected)
+                    .map(|index| models[*index].clone());
+            }
+        }
+    };
+    terminal.restore().context("failed to restore terminal")?;
+    Ok(selected)
+}
+
+/// Interactive picker: fetch the live public catalog, select a chat model, make
+/// sure an OpenRouter key is available, then persist `MSWEA_MODEL_NAME`.
+///
+/// Non-interactive callers get `Ok(None)` and no catalog request is made.
+pub async fn pick_and_save() -> Result<Option<String>> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Ok(None);
+    }
+    eprintln!("Fetching OpenRouter models…");
+    let models = fetch_catalog().await?;
+    if models.is_empty() {
+        bail!("OpenRouter catalog contains no usable chat models");
+    }
+    let Some(model) = run_picker(&models)? else {
+        return Ok(None);
+    };
+    ensure_openrouter_key()?;
+    let canonical = canonical_model_name(&model.id)?;
+    crate::global_config::set_key("MSWEA_MODEL_NAME", &canonical)
+        .context("failed to save selected model")?;
+    // Keep the already-running process consistent with the just-written file.
+    std::env::set_var("MSWEA_MODEL_NAME", &canonical);
+    Ok(Some(canonical))
+}
+
+fn global_openrouter_key() -> Result<Option<String>> {
+    let path = crate::global_config::global_config_file();
+    if !path.exists() {
+        return Ok(None);
+    }
+    let iter = dotenvy::from_path_iter(&path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    for item in iter {
+        let (key, value) =
+            item.map_err(|_| anyhow!("invalid entry in global config {}", path.display()))?;
+        if key == "OPENROUTER_API_KEY" && !value.trim().is_empty() {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+/// Ensure the running process has an OpenRouter key.
+///
+/// Uses an exported key first, then one from the global `.env`, and finally an
+/// interactive hidden prompt. A newly prompted key is persisted with `set_key`
+/// and injected directly into this process without reloading the whole dotenv.
+pub fn ensure_openrouter_key() -> Result<()> {
+    if std::env::var("OPENROUTER_API_KEY")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        return Ok(());
+    }
+    if let Some(value) = global_openrouter_key()? {
+        std::env::set_var("OPENROUTER_API_KEY", &value);
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("OPENROUTER_API_KEY is not set and no interactive terminal is available");
+    }
+    let value = crate::global_config::prompt_secret("Enter your OpenRouter API key: ")
+        .context("failed to read OpenRouter API key")?;
+    let value = value.trim();
+    if value.is_empty() {
+        bail!("no OpenRouter API key was provided");
+    }
+    crate::global_config::set_key("OPENROUTER_API_KEY", value)
+        .context("failed to save OpenRouter API key")?;
+    std::env::set_var("OPENROUTER_API_KEY", value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyEvent, KeyModifiers};
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn parses_catalog_and_filters_non_chat_entries() {
+        let body = br#"{
+            "data": [
+                {"id":"openai/gpt-4o","name":"GPT-4o","architecture":{"output_modalities":["text"]}},
+                {"id":"openrouter/auto","name":"Auto Router","architecture":{"modality":"text->text"}},
+                {"id":"vendor/embed","name":"Embedding","architecture":{"output_modalities":["embeddings"]}},
+                {"id":"vendor/image","name":"Image","architecture":{"modality":"text->image"}},
+                {"id":"openai/gpt-4o","name":"duplicate"},
+                {"id":"bad\nid","name":"injected"}
+            ]
+        }"#;
+        let models = parse_catalog(body).unwrap();
+        assert_eq!(
+            models,
+            vec![
+                CatalogModel {
+                    id: "openai/gpt-4o".into(),
+                    name: "GPT-4o".into()
+                },
+                CatalogModel {
+                    id: "openrouter/auto".into(),
+                    name: "Auto Router".into()
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn picker_rows_fit_the_viewport_and_include_the_highlighted_id() {
+        let models: Vec<_> = (0..30)
+            .map(|n| CatalogModel {
+                id: format!("demo/{n}"),
+                name: "long ".repeat(20),
+            })
+            .collect();
+        let state = PickerState {
+            query: String::new(),
+            selected: 22,
+        };
+        let mut buf = Vec::new();
+        draw_picker_sized(&mut buf, &state, &models, 32, 8).unwrap();
+        let screen = String::from_utf8(buf).unwrap();
+        assert!(screen.contains("> demo/22"));
+        assert!(!screen.contains("demo/0"));
+        assert!(
+            !screen.contains('\n'),
+            "raw-mode rows must be positioned explicitly"
+        );
+    }
+
+    #[test]
+    fn malformed_catalog_is_an_error() {
+        assert!(parse_catalog(b"not json").is_err());
+        assert!(parse_catalog(b"{}").is_err());
+    }
+
+    #[test]
+    fn canonical_name_preserves_auto_prefix_and_rejects_unsafe_ids() {
+        assert_eq!(
+            canonical_model_name("openai/gpt-4o").unwrap(),
+            "openrouter/openai/gpt-4o"
+        );
+        assert_eq!(
+            canonical_model_name("openrouter/auto").unwrap(),
+            "openrouter/openrouter/auto"
+        );
+        assert!(canonical_model_name("evil'\nKEY=value").is_err());
+        assert!(canonical_model_name("").is_err());
+    }
+
+    #[test]
+    fn display_sanitizes_ansi_controls_and_bidi() {
+        let text = sanitize_display("safe\u{1b}[31mred\u{1b}[0m\nnext\u{202e}");
+        assert_eq!(text, "safe red next");
+        assert!(!text.contains('\u{1b}'));
+        assert!(!text.contains('\n'));
+    }
+
+    #[test]
+    fn search_matches_id_and_name_and_controls_do_not_leak() {
+        let models = vec![
+            CatalogModel {
+                id: "openai/gpt-4o".into(),
+                name: "GPT-4o".into(),
+            },
+            CatalogModel {
+                id: "anthropic/claude".into(),
+                name: "Claude".into(),
+            },
+        ];
+        let mut state = PickerState::new();
+        for c in "claude".chars() {
+            assert_eq!(
+                handle_picker_key(
+                    &mut state,
+                    &models,
+                    key(KeyCode::Char(c), KeyModifiers::NONE)
+                ),
+                PickerAction::Continue
+            );
+        }
+        assert_eq!(filtered_indices(&models, &state.query), vec![1]);
+        assert_eq!(
+            handle_picker_key(
+                &mut state,
+                &models,
+                key(KeyCode::Char('c'), KeyModifiers::CONTROL)
+            ),
+            PickerAction::Cancel
+        );
+        assert_eq!(state.query, "claude");
+        assert_eq!(
+            handle_picker_key(
+                &mut state,
+                &models,
+                key(KeyCode::Char('u'), KeyModifiers::CONTROL)
+            ),
+            PickerAction::Continue
+        );
+        assert!(state.query.is_empty());
+        assert_eq!(
+            handle_picker_key(
+                &mut state,
+                &models,
+                key(KeyCode::Char('a'), KeyModifiers::ALT)
+            ),
+            PickerAction::Continue
+        );
+        assert!(state.query.is_empty());
+    }
+
+    #[test]
+    fn search_can_type_j_and_k_in_model_names() {
+        let mut state = PickerState::new();
+        for c in "jackfruit deepseek".chars() {
+            handle_picker_key(&mut state, &[], key(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+        assert_eq!(state.query, "jackfruit deepseek");
+    }
+
+    #[test]
+    fn arrows_wrap_and_escape_cancels() {
+        let models = vec![
+            CatalogModel {
+                id: "a/one".into(),
+                name: "One".into(),
+            },
+            CatalogModel {
+                id: "b/two".into(),
+                name: "Two".into(),
+            },
+        ];
+        let mut state = PickerState::new();
+        assert_eq!(
+            handle_picker_key(&mut state, &models, key(KeyCode::Down, KeyModifiers::NONE)),
+            PickerAction::Continue
+        );
+        assert_eq!(state.selected, 1);
+        assert_eq!(
+            handle_picker_key(&mut state, &models, key(KeyCode::Down, KeyModifiers::NONE)),
+            PickerAction::Continue
+        );
+        assert_eq!(state.selected, 0);
+        assert_eq!(
+            handle_picker_key(&mut state, &models, key(KeyCode::Esc, KeyModifiers::NONE)),
+            PickerAction::Cancel
+        );
+    }
+
+    #[test]
+    fn non_loopback_catalog_url_is_rejected() {
+        let old = std::env::var_os("BASHCRAB_OPENROUTER_CATALOG_URL");
+        std::env::set_var(
+            "BASHCRAB_OPENROUTER_CATALOG_URL",
+            "http://example.com/models",
+        );
+        assert!(catalog_url().is_err());
+        std::env::set_var(
+            "BASHCRAB_OPENROUTER_CATALOG_URL",
+            "http://127.0.0.1:1234/models",
+        );
+        assert_eq!(catalog_url().unwrap(), "http://127.0.0.1:1234/models");
+        match old {
+            Some(value) => std::env::set_var("BASHCRAB_OPENROUTER_CATALOG_URL", value),
+            None => std::env::remove_var("BASHCRAB_OPENROUTER_CATALOG_URL"),
+        }
+    }
+
+    #[tokio::test]
+    async fn picker_is_a_noop_without_a_tty() {
+        if std::io::stdin().is_terminal() {
+            return;
+        }
+        let result = pick_and_save().await.unwrap();
+        assert_eq!(result, None);
+    }
+}

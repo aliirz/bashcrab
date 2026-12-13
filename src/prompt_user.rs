@@ -364,6 +364,12 @@ fn split_prompt_lines(text: &str) -> Vec<String> {
 ///
 /// Non-TTY / raw-mode failure: blank-line (or EOF) terminated join — used by tests/pipes.
 pub fn multiline_prompt() -> io::Result<String> {
+    task_prompt(false)
+}
+
+/// At the interactive task prompt only, Enter on `/model` opens the picker.
+/// Other input retains multiline editing and Esc+Enter submission.
+pub fn task_prompt(model_shortcut: bool) -> io::Result<String> {
     let _ = ensure_global_config_dir();
     let hist_path = interactive_history_path();
     let history = load_file_history(&hist_path);
@@ -375,7 +381,7 @@ pub fn multiline_prompt() -> io::Result<String> {
     }
 
     eprintln!("{MULTILINE_TOOLBAR}");
-    match multiline_prompt_raw(&history) {
+    match multiline_prompt_raw(&history, model_shortcut) {
         Ok(text) => {
             let _ = append_file_history(&hist_path, &text);
             Ok(text)
@@ -414,7 +420,7 @@ fn multiline_prompt_piped() -> io::Result<String> {
     Ok(lines.join("\n"))
 }
 
-fn multiline_prompt_raw(history: &[String]) -> io::Result<String> {
+fn multiline_prompt_raw(history: &[String], model_shortcut: bool) -> io::Result<String> {
     enable_raw_mode()?;
     let result = (|| -> io::Result<String> {
         let mut lines: Vec<String> = vec![String::new()];
@@ -504,7 +510,11 @@ fn multiline_prompt_raw(history: &[String]) -> io::Result<String> {
                     esc_armed = true;
                     redraw(&lines, row, col, esc_armed, None)?;
                 }
-                KeyCode::Enter if esc_armed || key.modifiers.contains(KeyModifiers::ALT) => {
+                KeyCode::Enter
+                    if esc_armed
+                        || key.modifiers.contains(KeyModifiers::ALT)
+                        || (model_shortcut && lines.len() == 1 && lines[0].trim() == "/model") =>
+                {
                     // Esc, then Enter → submit (D432).
                     let text = lines.join("\n");
                     eprint!("\r\n");

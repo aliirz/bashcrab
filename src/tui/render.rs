@@ -668,7 +668,7 @@ fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
  Shift-Y run + YOLO · m cycle mode · Space pause · o fold output
  j/k or ↑↓ select step · PgUp/PgDn scroll selected output · Home/End
  y copy command · ? help · Ctrl-C×2 quit
- /y yolo · /c confirm · /u human · /h help · /m multiline reject note
+ /y yolo · /c confirm · /u human · /h help · /m multiline reject note · /model switch
  Ledger only (no visual/-v UI) · j on summary exports trajectory path
  Esc/q/? closes this help
 ";

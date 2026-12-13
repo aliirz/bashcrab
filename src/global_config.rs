@@ -347,7 +347,7 @@ impl Drop for SecretTerminal {
     }
 }
 
-fn prompt_secret(prompt: &str) -> Result<String> {
+pub(crate) fn prompt_secret(prompt: &str) -> Result<String> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
     // Check the actual input, including first-run callers that pass `true`

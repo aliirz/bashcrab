@@ -5,6 +5,7 @@ pub mod display;
 mod hooks;
 mod interactive;
 mod interrupt;
+pub mod model_switch;
 mod risk;
 pub mod slash;
 
@@ -17,13 +18,14 @@ pub use display::{
     OutputPreview,
 };
 pub use hooks::{
-    AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, PlainUi, UiHandle, UiSink,
-    STEP_RULE,
+    AgentEvent, ConfirmDecision, HumanCommandResult, LimitDecision, ModelPicker, PlainUi, UiHandle,
+    UiSink, STEP_RULE,
 };
 pub use interactive::{InteractiveAgent, InteractiveMode};
 pub use interrupt::{
     ctrl_c_count, install_ctrl_c_handler, record_ctrl_c, take_ctrl_c_delta, wait_for_ctrl_c,
 };
+pub use model_switch::build_selected_model;
 pub use risk::{assess_risk, RiskAssessment, RiskKind};
 pub use slash::{
     handle_slash_line, help_text, human_command_content, interpret_confirm_line,
@@ -95,6 +97,8 @@ pub struct DefaultAgent {
     ctrl_c_seen: u32,
     interactive: bool,
     config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
+    model_picker_enabled: bool,
+    model_builder: fn(&str) -> Result<Arc<dyn Model>>,
 }
 
 impl DefaultAgent {
@@ -118,6 +122,8 @@ impl DefaultAgent {
             ctrl_c_seen: 0,
             interactive: false,
             config_provider: None,
+            model_picker_enabled: false,
+            model_builder: build_selected_model,
         }
     }
 
@@ -139,6 +145,56 @@ impl DefaultAgent {
     /// Identify the CLI InteractiveAgent separately from the library/batch DefaultAgent.
     pub fn set_interactive(&mut self, interactive: bool) {
         self.interactive = interactive;
+    }
+
+    /// Enable the in-session `/model` picker.
+    ///
+    /// The local interactive CLI calls this explicitly; library, benchmark and
+    /// piped runs leave it disabled and therefore never prompt for or fetch a
+    /// catalog.
+    pub fn enable_model_picker(&mut self) {
+        self.enable_model_picker_with(Arc::new(crate::agent::model_switch::SharedModelPicker));
+    }
+
+    /// Inject a picker implementation (tests/embeddings) with the same semantics.
+    pub fn enable_model_picker_with(&mut self, picker: Arc<dyn ModelPicker>) {
+        self.model_picker_enabled = true;
+        self.ui.set_model_picker(Some(picker));
+        let name = self.current_model_name();
+        self.ui.set_model_name(&name);
+    }
+
+    fn current_model_name(&self) -> String {
+        self.model
+            .get_template_vars()
+            .get("model_name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("model")
+            .to_string()
+    }
+
+    /// Apply a picker choice before the next model request. Building can fail;
+    /// in that case the existing client and displayed name remain unchanged.
+    fn apply_selected_model(&mut self) {
+        if !self.model_picker_enabled {
+            return;
+        }
+        let Some(selection) = self.ui.take_model_selection() else {
+            return;
+        };
+        let previous = self.current_model_name();
+        match (self.model_builder)(&selection) {
+            Ok(model) => {
+                self.model = model;
+                let name = self.current_model_name();
+                self.ui.set_model_name(&name);
+            }
+            Err(_) => {
+                // Never replace the working client on a failed construction.
+                self.ui.set_model_name(&previous);
+            }
+        }
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -369,7 +425,8 @@ impl DefaultAgent {
     async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
         // Human mode: user types bash; model is skipped until mode switches.
         if self.config.mode == InteractiveMode::Human || self.ui.mode() == InteractiveMode::Human {
-            match self.ui.prompt_human_command().await {
+            let human = self.ui.prompt_human_command().await;
+            match human {
                 HumanCommandResult::Command(command) => {
                     // Exact mini interactive human-mode format (space after colon).
                     let content = human_command_content(&command);
@@ -438,6 +495,9 @@ impl DefaultAgent {
             return Err(AgentFlowError::time_exceeded());
         }
 
+        // The previous client must finish formatting its own tool results before
+        // the new client sees the history. A switch itself is never an API call.
+        self.apply_selected_model();
         self.n_calls += 1;
         self.ui.on_event(AgentEvent::QueryStarted {
             step: self.n_calls,
@@ -997,6 +1057,7 @@ pub fn extract_thought(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use async_trait::async_trait;
 
     #[test]
     fn thought_summary_truncates() {
@@ -1005,6 +1066,164 @@ mod tests {
         let t = extract_thought(&long);
         assert!(t.chars().count() <= 100);
         assert!(t.ends_with("..."));
+    }
+
+    struct NamedModel(String);
+
+    #[async_trait]
+    impl Model for NamedModel {
+        async fn query(
+            &self,
+            _messages: &[Message],
+        ) -> std::result::Result<Message, AgentFlowError> {
+            Err(AgentFlowError::fatal("Unused", "", ""))
+        }
+
+        fn format_observation_messages(
+            &self,
+            _actions: &[Action],
+            _outputs: &[crate::model::CommandOutput],
+            _template_vars: &HashMap<String, Value>,
+        ) -> Result<Vec<Message>> {
+            Ok(Vec::new())
+        }
+
+        fn get_template_vars(&self) -> HashMap<String, Value> {
+            HashMap::from([("model_name".into(), json!(self.0))])
+        }
+
+        fn serialize_info(&self) -> Value {
+            json!({"model": {"model_name": self.0}})
+        }
+    }
+
+    struct NoEnv;
+
+    #[async_trait]
+    impl Environment for NoEnv {
+        async fn execute(
+            &self,
+            _action: &Action,
+            _cwd: Option<&str>,
+            _timeout: Option<u64>,
+        ) -> std::result::Result<crate::model::CommandOutput, AgentFlowError> {
+            Ok(crate::model::CommandOutput::default())
+        }
+
+        fn get_template_vars(&self) -> HashMap<String, Value> {
+            HashMap::new()
+        }
+
+        fn serialize_info(&self) -> Value {
+            json!({"env": "none"})
+        }
+    }
+
+    struct NoopPicker;
+
+    #[async_trait]
+    impl ModelPicker for NoopPicker {
+        async fn pick_and_save(&self) -> anyhow::Result<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    #[derive(Default)]
+    struct UiState {
+        selected: Option<String>,
+        model_name: String,
+    }
+
+    struct TestUi(Arc<std::sync::Mutex<UiState>>);
+
+    #[async_trait]
+    impl UiSink for TestUi {
+        fn on_event(&mut self, _event: AgentEvent) {}
+
+        async fn confirm_command(
+            &mut self,
+            _thought: &str,
+            _command: &str,
+            _risk: &RiskAssessment,
+        ) -> ConfirmDecision {
+            ConfirmDecision::Run
+        }
+
+        async fn on_limits_exceeded(
+            &mut self,
+            _steps: u64,
+            _step_limit: u32,
+            _cost: f64,
+            _cost_limit: f64,
+        ) -> LimitDecision {
+            LimitDecision::Stop
+        }
+
+        async fn on_agent_wants_to_finish(&mut self, _submission: &str) -> ConfirmDecision {
+            ConfirmDecision::Quit
+        }
+
+        fn set_model_picker(&mut self, _picker: Option<Arc<dyn ModelPicker>>) {}
+
+        fn take_model_selection(&mut self) -> Option<String> {
+            self.0.lock().unwrap().selected.take()
+        }
+
+        fn set_model_name(&mut self, name: &str) {
+            self.0.lock().unwrap().model_name = name.to_string();
+        }
+    }
+
+    #[tokio::test]
+    async fn model_selection_preserves_history_counters_and_prior_model_on_failure() {
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Confirm,
+            whitelist_actions: Vec::new(),
+            confirm_exit: true,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/original".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        agent.enable_model_picker_with(Arc::new(NoopPicker));
+        agent.model_builder = |name: &str| {
+            if name == "bad" {
+                Err(BashcrabError::Config("cannot build".into()))
+            } else {
+                Ok(Arc::new(NamedModel(name.to_string())) as Arc<dyn Model>)
+            }
+        };
+        agent.messages = vec![Message::user("saved history")];
+        agent.cost = 1.25;
+        agent.n_calls = 7;
+
+        ui_state.lock().unwrap().selected = Some("openrouter/next".into());
+        agent.apply_selected_model();
+        assert_eq!(agent.current_model_name(), "openrouter/next");
+        assert_eq!(agent.messages.len(), 1);
+        assert_eq!(agent.messages[0].get_content_string(), "saved history");
+        assert_eq!(agent.cost, 1.25);
+        assert_eq!(agent.n_calls, 7);
+        assert_eq!(ui_state.lock().unwrap().model_name, "openrouter/next");
+
+        // A failed build keeps the previous client and its displayed name.
+        ui_state.lock().unwrap().selected = Some("bad".into());
+        agent.apply_selected_model();
+        assert_eq!(agent.current_model_name(), "openrouter/next");
+        assert_eq!(ui_state.lock().unwrap().model_name, "openrouter/next");
+        assert_eq!(agent.messages.len(), 1);
+        assert_eq!(agent.cost, 1.25);
+        assert_eq!(agent.n_calls, 7);
     }
 
     #[test]
