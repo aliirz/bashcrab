@@ -556,26 +556,20 @@ pub enum DiffLineKind {
 }
 
 fn is_hunk_header(line: &str) -> bool {
-    line.starts_with("@@ -")
-        && line.contains(" +")
-        && line[4..].contains(" @@")
+    line.starts_with("@@ -") && line.contains(" +") && line[4..].contains(" @@")
 }
 
 /// Return true when `output` looks like a unified diff (`---`/`+++` + `@@`).
 pub fn is_unified_diff(output: &str) -> bool {
     let mut prev_old = false;
     let mut has_file_pair = false;
-    let mut has_hunk = false;
     for line in output.lines() {
         if prev_old && line.starts_with("+++ ") {
             has_file_pair = true;
         }
         prev_old = line.starts_with("--- ");
-        if is_hunk_header(line) {
-            has_hunk = true;
-            if has_file_pair {
-                return true;
-            }
+        if is_hunk_header(line) && has_file_pair {
+            return true;
         }
     }
     false
@@ -621,8 +615,8 @@ fn diff_preview(output: &str) -> OutputPreview {
     let mut i = 0usize;
     while i < all.len() {
         let line = all[i];
-        let is_file_pair = line.starts_with("--- ")
-            && all.get(i + 1).is_some_and(|next| next.starts_with("+++ "));
+        let is_file_pair =
+            line.starts_with("--- ") && all.get(i + 1).is_some_and(|next| next.starts_with("+++ "));
         if is_file_pair {
             pending_headers.clear();
             pending_headers.push(line);
