@@ -270,6 +270,61 @@ def frontend_probes():
             print(f'PASS piped {label}: plain approval and finish fallback')
 
 
+def model_switch_probe():
+    """Switch at approval without running it; next request carries old history."""
+    class Catalog(Provider):
+        def do_GET(self):
+            assert self.path == '/models' and not self.headers.get('Authorization')
+            body = json.dumps({'data': [
+                {'id': model, 'name': name, 'architecture': {'output_modalities': ['text']},
+                 'supported_parameters': ['tools']}
+                for model, name in [('demo/first', 'First fixture'), ('openrouter/auto', 'Jackfruit')]
+            ]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body)
+
+    with tempfile.TemporaryDirectory() as directory, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Catalog) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        root = Path(directory)
+        base = f'http://127.0.0.1:{server.server_port}'
+        env = synthetic_env(root) | {'BASHCRAB_OPENROUTER_CATALOG_URL': base + '/models',
+                                     'OPENROUTER_API_BASE': base, 'HTTPS_PROXY': 'http://127.0.0.1:1',
+                                     'NO_PROXY': '127.0.0.1,localhost'}
+        for flags, prompt in [([], 'Enter to confirm'), (['--tui'], '[Enter] run')]:
+            marker = root / 'executed'
+            marker.unlink(missing_ok=True)
+            cmd = 'touch executed; echo original-observation'
+            server.commands = [cmd, 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT']
+            server.requests = []
+            child = Terminal([probe_binary(), *flags, '-m', 'openrouter/demo/first', '-t', 'original-task'], env)
+            try:
+                end = child.wait(prompt)
+                child.send(b'/model\r')
+                catalog = child.wait('openrouter/auto', since=end)
+                child.send(b'jackfruit\r')
+                child.wait(prompt, since=catalog)
+                assert not marker.exists() and len(server.requests) == 1
+                assert 'openrouter/openrouter/auto' in (root / '.env').read_text()
+                end = len(child.output)
+                child.send(b'\r')
+                child.wait(prompt, since=end)
+                child.send(b'\r'); end = child.wait('Agent wants to finish')
+                child.send(b'/model\r'); end = child.wait('openrouter/auto', since=end)
+                child.send(b'\x1b'); child.wait('Agent wants to finish', since=end)
+                assert 'openrouter/openrouter/auto' in (root / '.env').read_text()
+                child.send(b'\r'); child.done(); child.assert_restored()
+                assert marker.exists()
+                assert [r['model'] for r in server.requests] == ['demo/first', 'openrouter/auto']
+                history = json.dumps(server.requests[-1]['messages'])
+                assert 'original-task' in history and 'original-observation' in history and '/model' not in history
+            finally:
+                child.close()
+        server.shutdown()
+        print('PASS /model in plain and Ledger: persistent selection, same pending approval and history')
+
+
 def yolo_progress_probe():
     """--tui -y must show permanent live status and ordered commands/output."""
     binary = probe_binary()
@@ -489,6 +544,7 @@ if __name__ == '__main__':
     parser.add_argument('--frontend-only', action='store_true')
     frontend_only = parser.parse_args().frontend_only
     frontend_probes()
+    model_switch_probe()
     yolo_progress_probe()
     if not frontend_only:
         run()

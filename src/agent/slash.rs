@@ -21,6 +21,8 @@ pub enum SlashOutcome {
     Help,
     /// `/m` → enter multiline capture.
     Multiline,
+    /// `/model` → open the shared model picker, then keep the current prompt.
+    ModelPicker,
 }
 
 pub const MODE_SLASHES: &[(&str, InteractiveMode)] = &[
@@ -42,6 +44,7 @@ pub fn handle_slash_line(current: InteractiveMode, line: &str) -> SlashOutcome {
     match line {
         "/h" => SlashOutcome::Help,
         "/m" => SlashOutcome::Multiline,
+        "/model" => SlashOutcome::ModelPicker,
         other => {
             if let Some(target) = mode_slash_target(other) {
                 if current == target {
@@ -76,7 +79,8 @@ pub fn help_text(current: InteractiveMode) -> String {
          /y to switch to yolo mode (execute LM commands without confirmation)\n\
          /c to switch to confirmation mode (ask for confirmation before executing LM commands)\n\
          /u to switch to human mode (execute commands issued by the user)\n\
-         /m to enter multiline comment",
+         /m to enter multiline comment\n\
+         /model to choose a model for the next request",
         mode_word(current)
     )
 }
@@ -110,6 +114,10 @@ pub fn interpret_confirm_line(
         SlashOutcome::Multiline => {
             // Caller should gather multiline then re-call with the body.
             (current, ConfirmLineDecision::Reprompt, Some("/m".into()))
+        }
+        SlashOutcome::ModelPicker => {
+            // Caller owns the async picker; keep the same pending action alive.
+            (current, ConfirmLineDecision::Reprompt, None)
         }
         SlashOutcome::AlreadyInMode { message } => {
             (current, ConfirmLineDecision::Reprompt, Some(message))
@@ -308,5 +316,17 @@ mod tests {
         assert!(h.contains("/c to switch to confirmation"));
         assert!(h.contains("/u to switch to human"));
         assert!(h.contains("/m to enter multiline"));
+        assert!(h.contains("/model"));
+    }
+
+    #[test]
+    fn model_picker_is_a_non_accepting_slash() {
+        assert_eq!(
+            handle_slash_line(InteractiveMode::Confirm, "/model"),
+            SlashOutcome::ModelPicker
+        );
+        let (mode, decision, _) = interpret_confirm_line(InteractiveMode::Confirm, "/model");
+        assert_eq!(mode, InteractiveMode::Confirm);
+        assert_eq!(decision, ConfirmLineDecision::Reprompt);
     }
 }

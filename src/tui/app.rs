@@ -1,8 +1,11 @@
 //! Ledger TUI application state.
 
-use crate::agent::{AgentEvent, ConfirmDecision, DiffReport, InteractiveMode, RiskAssessment};
+use crate::agent::{
+    AgentEvent, ConfirmDecision, DiffReport, InteractiveMode, ModelPicker, RiskAssessment,
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 /// View mode — Ledger only (mini v2 has no visual/`-v` UI).
@@ -98,6 +101,13 @@ pub struct LedgerState {
     edited_command: Option<String>,
     /// Completed human-mode command waiting to be taken by the UI loop.
     human_line: Option<String>,
+    /// Picker choice waiting for the agent to build/apply it on the next query.
+    pub selected_model: Option<String>,
+    /// `/model` typed on a card; the async event loop leaves the alt screen and
+    /// opens the shared picker while this card remains pending.
+    model_picker_requested: bool,
+    /// Only the CLI enables this; library/test Ledger instances keep old text semantics.
+    model_picker_enabled: bool,
 }
 
 pub struct LedgerUi {
@@ -105,6 +115,7 @@ pub struct LedgerUi {
     /// Permanent scrollback progress shown while no Ledger card is open.
     pub(super) live_progress: crate::agent::PlainUi,
     pub state: LedgerState,
+    pub(super) model_picker: Option<Arc<dyn ModelPicker>>,
 }
 
 impl LedgerUi {
@@ -150,7 +161,11 @@ impl LedgerUi {
                 multiline_esc_armed: false,
                 edited_command: None,
                 human_line: None,
+                selected_model: None,
+                model_picker_requested: false,
+                model_picker_enabled: false,
             },
+            model_picker: None,
         }
     }
 }
@@ -331,6 +346,20 @@ impl LedgerState {
 
     pub fn take_human_line(&mut self) -> Option<String> {
         self.human_line.take()
+    }
+
+    /// A `/model` request from the confirm card. The event loop performs the
+    /// async picker call and then redraws the same pending action.
+    pub fn take_model_picker_request(&mut self) -> bool {
+        std::mem::take(&mut self.model_picker_requested)
+    }
+
+    pub fn set_model_name(&mut self, name: &str) {
+        self.model_name = name.to_string();
+    }
+
+    pub fn set_model_picker_enabled(&mut self, enabled: bool) {
+        self.model_picker_enabled = enabled;
     }
 
     pub fn take_decision(&mut self) -> Option<ConfirmDecision> {
@@ -652,6 +681,11 @@ impl LedgerState {
                 self.status_flash = Some(format!("mode → {}", self.mode.as_str()));
                 None
             }
+            KeyCode::Char('M') if self.model_picker_enabled => {
+                self.model_picker_requested = true;
+                self.status_flash = Some("opening model picker…".into());
+                None
+            }
             KeyCode::Char('?') => {
                 self.help_visible = true;
                 None
@@ -780,6 +814,12 @@ impl LedgerState {
         let trimmed = text.trim().to_string();
         crate::prompt_user::record_history(&text);
 
+        // The picker is opt-in. Without it `/model` is just rejection text, as
+        // before this command existed (library/embedded Ledger instances).
+        if trimmed == "/model" && !self.model_picker_enabled {
+            return self.reject_pending(text);
+        }
+
         if destructive {
             match handle_slash_line(self.mode, &trimmed) {
                 SlashOutcome::Help => {
@@ -788,6 +828,13 @@ impl LedgerState {
                 }
                 SlashOutcome::Multiline => {
                     self.begin_confirm_multiline();
+                    None
+                }
+                SlashOutcome::ModelPicker => {
+                    if self.model_picker_enabled {
+                        self.model_picker_requested = true;
+                        self.status_flash = Some("opening model picker…".into());
+                    }
                     None
                 }
                 SlashOutcome::AlreadyInMode { message } => {
@@ -828,6 +875,13 @@ impl LedgerState {
                 }
                 SlashOutcome::Multiline => {
                     self.begin_confirm_multiline();
+                    None
+                }
+                SlashOutcome::ModelPicker => {
+                    if self.model_picker_enabled {
+                        self.model_picker_requested = true;
+                        self.status_flash = Some("opening model picker…".into());
+                    }
                     None
                 }
                 SlashOutcome::AlreadyInMode { message } => {
@@ -1409,6 +1463,68 @@ mod approval_text_entry_tests {
         let shortcut = state.status_flash.clone().unwrap_or_default();
         assert!(shortcut.contains("y then Enter"), "{shortcut}");
         assert!(!shortcut.contains("Enter run"), "{shortcut}");
+    }
+
+    #[test]
+    fn model_slash_requests_picker_without_approving_or_executing() {
+        for destructive_card in [false, true] {
+            let mut state = if destructive_card {
+                destructive()
+            } else {
+                safe()
+            };
+            state.set_model_picker_enabled(true);
+            let before_steps = state.steps_log.len();
+            type_text(&mut state, "/model");
+            assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+            assert_eq!(state.phase, Phase::Confirm);
+            assert!(state.pending.is_some());
+            assert_eq!(state.steps_log.len(), before_steps);
+            assert!(state.take_model_picker_request());
+            assert!(!state.take_model_picker_request());
+            assert!(state.decision.is_none());
+
+            // A successful choice only changes the status metadata; it is still
+            // not approval. Destructive cards keep the typed-y gate.
+            state.selected_model = Some("openrouter/demo/second".into());
+            state.model_name = "openrouter/demo/second".into();
+            if destructive_card {
+                assert!(state.handle_key(key(KeyCode::Enter)).is_none());
+                type_text(&mut state, "y");
+            }
+            assert!(matches!(
+                state.handle_key(key(KeyCode::Enter)),
+                Some(ConfirmDecision::Run)
+            ));
+            assert_eq!(
+                state.selected_model.as_deref(),
+                Some("openrouter/demo/second")
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_model_picker_keeps_old_rejection_text_semantics() {
+        let mut state = safe();
+        type_text(&mut state, "/model");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(
+            decision,
+            ConfirmDecision::Reject(ref text) if text == "/model"
+        ));
+        assert!(!state.take_model_picker_request());
+        assert!(state.pending.is_none());
+    }
+
+    #[test]
+    fn model_shortcut_also_keeps_the_pending_card() {
+        let mut state = safe();
+        state.set_model_picker_enabled(true);
+        state.handle_key(key(KeyCode::Tab));
+        assert!(state.handle_key(key(KeyCode::Char('M'))).is_none());
+        assert!(state.pending.is_some());
+        assert_eq!(state.phase, Phase::Confirm);
+        assert!(state.take_model_picker_request());
     }
 
     #[test]

@@ -38,6 +38,8 @@ The default model class is `litellm`, which routes by the model-name prefix. Set
 
 ## Global settings
 
+Run `bashcrab` in a terminal without a configured model to search OpenRouter's live model list. Press Enter to save the highlighted model globally. Bashcrab uses your existing OpenRouter key or asks for it with input hidden. Type `/model` to choose a new default during a session; use `-m` for a one-run override.
+
 Keys and the default model live in a global `.env` file, not in your checkout. `bashcrab-extra config path` prints the file, and `config edit` opens it in `$EDITOR`. A value in your shell environment overrides the file.
 
 Rust callers can supply their own defaults and validation by implementing the runtime config provider trait. [`docs/CONFIG_PROVIDERS.md`](https://github.com/aliirz/bashcrab/blob/60abd26f/docs/CONFIG_PROVIDERS.md) covers that path.

@@ -52,6 +52,16 @@ pub enum HumanCommandResult {
     Quit,
 }
 
+/// Async in-session model picker used by interactive frontends.
+///
+/// The concrete CLI-backed implementation lives in [`crate::model_picker`]; tests
+/// and embeddings can inject their own. Returning `None` means the user
+/// cancelled and the previous model must remain active.
+#[async_trait]
+pub trait ModelPicker: Send + Sync {
+    async fn pick_and_save(&self) -> anyhow::Result<Option<String>>;
+}
+
 /// Events the agent emits for UIs to render.
 #[derive(Debug, Clone)]
 pub enum AgentEvent {
@@ -173,6 +183,17 @@ pub trait UiSink: Send {
     async fn prompt_interrupt_comment(&mut self) -> String {
         String::new()
     }
+
+    /// Enable `/model` only for the CLI's local interactive frontends.
+    fn set_model_picker(&mut self, _picker: Option<Arc<dyn ModelPicker>>) {}
+
+    /// A successfully picked model name, applied by the agent on its next query.
+    fn take_model_selection(&mut self) -> Option<String> {
+        None
+    }
+
+    /// Reflect the active model in frontend status/metadata.
+    fn set_model_name(&mut self, _name: &str) {}
 }
 
 /// Shared handle type used by interactive agent wrappers.
@@ -280,6 +301,9 @@ pub struct PlainUi {
     spinner: Option<Spinner>,
     change_snapshots: bool,
     show_submission: bool,
+    model_name: String,
+    model_picker: Option<Arc<dyn ModelPicker>>,
+    selected_model: Option<String>,
 }
 
 impl PlainUi {
@@ -308,6 +332,44 @@ impl PlainUi {
             spinner: None,
             change_snapshots: false,
             show_submission: true,
+            model_name: String::new(),
+            model_picker: None,
+            selected_model: None,
+        }
+    }
+
+    /// Current model label shown by frontends (empty until the agent sets it).
+    pub fn model_name(&self) -> &str {
+        &self.model_name
+    }
+
+    /// A successful picker choice waiting for the agent to build/apply it.
+    pub fn selected_model_name(&self) -> Option<&str> {
+        self.selected_model.as_deref()
+    }
+
+    /// Run the shared picker without touching pending actions or messages.
+    /// Errors/cancel are reported to the user and leave the old model intact.
+    async fn request_model_change(&mut self) -> bool {
+        let Some(picker) = self.model_picker.clone() else {
+            self.print_lines(&["Model switching is only available in the interactive CLI.".into()]);
+            return false;
+        };
+        match picker.pick_and_save().await {
+            Ok(Some(name)) if !name.trim().is_empty() => {
+                self.selected_model = Some(name.clone());
+                self.model_name = name.clone();
+                self.print_lines(&[format!("Model → {name} (applies to the next request)")]);
+                true
+            }
+            Ok(_) => {
+                self.print_lines(&["Model unchanged.".into()]);
+                false
+            }
+            Err(error) => {
+                self.print_lines(&[format!("Model switch failed: {error}")]);
+                false
+            }
         }
     }
 
@@ -698,6 +760,12 @@ impl UiSink for PlainUi {
                             return ConfirmDecision::Quit;
                         }
                     }
+                    SlashOutcome::ModelPicker if self.model_picker.is_some() => {
+                        self.request_model_change().await;
+                        continue;
+                    }
+                    // Disabled (library/bench): `/model` remains ordinary text.
+                    SlashOutcome::ModelPicker => {}
                     SlashOutcome::AlreadyInMode { message } => {
                         println!("{message}");
                         continue;
@@ -731,6 +799,17 @@ impl UiSink for PlainUi {
                 } else {
                     ConfirmDecision::Reject(line.into())
                 };
+            }
+
+            // `/model` is not a confirmation decision: open the picker and keep
+            // this exact pending action visible for another answer. When the
+            // picker is disabled it remains ordinary rejection text.
+            if raw.trim() == "/model" {
+                if self.model_picker.is_some() {
+                    self.request_model_change().await;
+                    continue;
+                }
+                return ConfirmDecision::Reject(raw.trim().to_string());
             }
 
             let (mode, decision, msg) = interpret_confirm_line(self.mode, &raw);
@@ -881,6 +960,13 @@ impl UiSink for PlainUi {
                         return ConfirmDecision::Quit;
                     }
                 }
+                SlashOutcome::ModelPicker if self.model_picker.is_some() => {
+                    self.request_model_change().await;
+                    continue;
+                }
+                SlashOutcome::ModelPicker => {
+                    return ConfirmDecision::Instruct(raw.trim().to_string())
+                }
                 SlashOutcome::AlreadyInMode { message } => {
                     println!("{message}");
                     continue;
@@ -942,6 +1028,11 @@ impl UiSink for PlainUi {
                         return HumanCommandResult::Quit;
                     }
                 }
+                SlashOutcome::ModelPicker if self.model_picker.is_some() => {
+                    self.request_model_change().await;
+                    continue;
+                }
+                SlashOutcome::ModelPicker => return HumanCommandResult::Command(line),
                 SlashOutcome::AlreadyInMode { message } => {
                     println!("{message}");
                     continue;
@@ -982,6 +1073,13 @@ impl UiSink for PlainUi {
                     let body = self.read_multiline().unwrap_or_default();
                     return finalize_interrupt_note(&body);
                 }
+                SlashOutcome::ModelPicker if self.model_picker.is_some() => {
+                    self.request_model_change().await;
+                    continue;
+                }
+                SlashOutcome::ModelPicker => {
+                    return finalize_interrupt_note(line.trim());
+                }
                 SlashOutcome::AlreadyInMode { message } => {
                     println!("{message}");
                     continue;
@@ -1001,6 +1099,18 @@ impl UiSink for PlainUi {
                 }
             }
         }
+    }
+
+    fn set_model_picker(&mut self, picker: Option<Arc<dyn ModelPicker>>) {
+        self.model_picker = picker;
+    }
+
+    fn take_model_selection(&mut self) -> Option<String> {
+        self.selected_model.take()
+    }
+
+    fn set_model_name(&mut self, name: &str) {
+        self.model_name = name.to_string();
     }
 }
 
@@ -1104,6 +1214,44 @@ mod tests {
             assert_eq!(mode, 0o600, "full-output copy must be private");
         }
         std::fs::remove_file(location).unwrap();
+    }
+
+    struct FakePicker(Result<Option<String>, String>);
+
+    #[async_trait]
+    impl ModelPicker for FakePicker {
+        async fn pick_and_save(&self) -> anyhow::Result<Option<String>> {
+            match &self.0 {
+                Ok(name) => Ok(name.clone()),
+                Err(error) => Err(anyhow::anyhow!(error.clone())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn model_picker_updates_only_on_success_and_keeps_old_on_cancel_or_error() {
+        let mut ui = PlainUi::with_caps(InteractiveMode::Confirm, DisplayCaps::plain());
+        ui.set_model_name("openrouter/original");
+        ui.set_model_picker(Some(Arc::new(FakePicker(Ok(Some(
+            "openrouter/demo/second".into(),
+        ))))));
+        assert!(ui.request_model_change().await);
+        assert_eq!(ui.model_name(), "openrouter/demo/second");
+        assert_eq!(
+            ui.take_model_selection().as_deref(),
+            Some("openrouter/demo/second")
+        );
+
+        ui.set_model_name("openrouter/original");
+        ui.set_model_picker(Some(Arc::new(FakePicker(Ok(None)))));
+        assert!(!ui.request_model_change().await);
+        assert_eq!(ui.model_name(), "openrouter/original");
+        assert!(ui.take_model_selection().is_none());
+
+        ui.set_model_picker(Some(Arc::new(FakePicker(Err("offline".into())))));
+        assert!(!ui.request_model_change().await);
+        assert_eq!(ui.model_name(), "openrouter/original");
+        assert!(ui.take_model_selection().is_none());
     }
 
     #[test]

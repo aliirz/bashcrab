@@ -490,22 +490,17 @@ fn piped_input_ignores_tty_hint_and_blank_preserves_stored_key() {
 }
 
 #[test]
-fn first_run_setup_completes_on_a_real_tty_and_then_runs() {
+fn first_run_with_configured_deterministic_model_needs_no_credentials_or_picker() {
     let mut terminal = Terminal::first_run();
-    terminal.expect("To get started, we need to set up your global config file.");
-    terminal.expect("Enter your default model");
-    terminal.send("\n");
-    terminal.expect("Enter your API key name");
-    terminal.send("\n");
-    terminal.expect("API key setup not completed.");
-    terminal.expect("Config finished.");
     terminal.expect("Building agent config from specs");
     terminal.expect("✓ Submitted");
     terminal.finish(true);
 
     let env_path = terminal._home.path().join("config/bashcrab/.env");
-    let env_text = std::fs::read_to_string(env_path).unwrap();
-    assert!(env_text.contains("MSWEA_CONFIGURED='true'"));
+    assert!(
+        !env_path.exists(),
+        "explicit model should not change global defaults"
+    );
     let traj_path = terminal._home.path().join("first-run.traj.json");
     let traj: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(traj_path).unwrap()).unwrap();
