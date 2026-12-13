@@ -173,10 +173,11 @@ fn append_output_lines(lines: &mut Vec<Line<'static>>, output: &str, expanded: b
         return;
     }
 
+    let is_diff = crate::agent::display::is_unified_diff(output);
     if expanded {
         let (head, tail, omitted) = capped_range(all.len(), EXPANDED_OUTPUT_LINE_CAP);
         for line in &all[..head] {
-            push_output_line(lines, line, width);
+            push_output_line(lines, line, is_diff, width);
         }
         if omitted > 0 {
             lines.push(Line::from(Span::styled(
@@ -186,17 +187,17 @@ fn append_output_lines(lines: &mut Vec<Line<'static>>, output: &str, expanded: b
                 Style::default().fg(MUTED),
             )));
             for line in &all[all.len() - tail..] {
-                push_output_line(lines, line, width);
+                push_output_line(lines, line, is_diff, width);
             }
         }
         return;
     }
 
-    // Collapsed output uses the same first+last-five preview as Plain.
+    // Collapsed output uses the shared preview (5+5 for text, 30 body lines for diffs).
     let preview = crate::agent::display::output_preview(output);
-    let head_len = preview.lines.len().min(crate::agent::display::PREVIEW_HEAD);
+    let head_len = preview.head_len.min(preview.lines.len());
     for line in &preview.lines[..head_len] {
-        push_output_line(lines, line, width);
+        push_output_line(lines, line, is_diff, width);
     }
     if let Some(omitted) = preview.omitted {
         lines.push(Line::from(Span::styled(
@@ -204,22 +205,32 @@ fn append_output_lines(lines: &mut Vec<Line<'static>>, output: &str, expanded: b
             Style::default().fg(MUTED),
         )));
         for line in &preview.lines[head_len..] {
-            push_output_line(lines, line, width);
+            push_output_line(lines, line, is_diff, width);
         }
     } else {
         for line in &preview.lines[head_len..] {
-            push_output_line(lines, line, width);
+            push_output_line(lines, line, is_diff, width);
         }
     }
 }
 
-fn push_output_line(lines: &mut Vec<Line<'static>>, line: &str, width: usize) {
+fn push_output_line(lines: &mut Vec<Line<'static>>, line: &str, is_diff: bool, width: usize) {
+    let style = if is_diff {
+        match crate::agent::display::classify_diff_line(line) {
+            crate::agent::display::DiffLineKind::FileHeader => {
+                Style::default().add_modifier(Modifier::BOLD)
+            }
+            crate::agent::display::DiffLineKind::HunkHeader => Style::default().fg(BLUE),
+            crate::agent::display::DiffLineKind::Added => Style::default().fg(GREEN),
+            crate::agent::display::DiffLineKind::Removed => Style::default().fg(RED),
+            crate::agent::display::DiffLineKind::Context => Style::default().fg(MUTED),
+        }
+    } else {
+        Style::default().fg(MUTED)
+    };
     let line = crate::agent::display::sanitize_terminal_text(line);
     let line = truncate(&line, width.saturating_sub(4));
-    lines.push(Line::from(Span::styled(
-        format!("    {line}"),
-        Style::default().fg(MUTED),
-    )));
+    lines.push(Line::from(Span::styled(format!("    {line}"), style)));
 }
 
 fn capped_range(total: usize, cap: usize) -> (usize, usize, usize) {

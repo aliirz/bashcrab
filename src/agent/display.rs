@@ -543,20 +543,147 @@ pub fn output_header(meta: OutputMeta, caps: DisplayCaps) -> String {
 
 pub const PREVIEW_HEAD: usize = 5;
 pub const PREVIEW_TAIL: usize = 5;
+/// Shared body-line budget for unified diff previews in plain and `--tui` output.
+pub const DIFF_PREVIEW_LINES: usize = 30;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    FileHeader,
+    HunkHeader,
+    Added,
+    Removed,
+    Context,
+}
+
+fn is_hunk_header(line: &str) -> bool {
+    line.starts_with("@@ -")
+        && line.contains(" +")
+        && line[4..].contains(" @@")
+}
+
+/// Return true when `output` looks like a unified diff (`---`/`+++` + `@@`).
+pub fn is_unified_diff(output: &str) -> bool {
+    let mut prev_old = false;
+    let mut has_file_pair = false;
+    let mut has_hunk = false;
+    for line in output.lines() {
+        if prev_old && line.starts_with("+++ ") {
+            has_file_pair = true;
+        }
+        prev_old = line.starts_with("--- ");
+        if is_hunk_header(line) {
+            has_hunk = true;
+            if has_file_pair {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Classify a unified diff line for colour-coding.
+pub fn classify_diff_line(line: &str) -> DiffLineKind {
+    if line.starts_with("diff --git ")
+        || line.starts_with("--- ")
+        || line.starts_with("+++ ")
+        || line.starts_with("index ")
+        || line.starts_with("new file mode ")
+        || line.starts_with("deleted file mode ")
+    {
+        DiffLineKind::FileHeader
+    } else if is_hunk_header(line) {
+        DiffLineKind::HunkHeader
+    } else if line.starts_with('+') {
+        DiffLineKind::Added
+    } else if line.starts_with('-') {
+        DiffLineKind::Removed
+    } else {
+        DiffLineKind::Context
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutputPreview {
-    /// First and last lines of the output (without indentation).
+    /// Kept lines of the output (without indentation).
     pub lines: Vec<String>,
-    /// Number of omitted middle lines, if any.
+    /// Number of lines in `lines` that belong before any omission marker.
+    pub head_len: usize,
+    /// Number of omitted lines, if any.
     pub omitted: Option<usize>,
 }
 
+fn diff_preview(output: &str) -> OutputPreview {
+    let all: Vec<&str> = output.lines().collect();
+    let mut kept = Vec::new();
+    let mut pending_headers: Vec<&str> = Vec::new();
+    let mut body_shown = 0usize;
+    let mut body_omitted = false;
+    let mut i = 0usize;
+    while i < all.len() {
+        let line = all[i];
+        let is_file_pair = line.starts_with("--- ")
+            && all.get(i + 1).is_some_and(|next| next.starts_with("+++ "));
+        if is_file_pair {
+            pending_headers.clear();
+            pending_headers.push(line);
+            pending_headers.push(all[i + 1]);
+            i += 2;
+            continue;
+        }
+        if line.starts_with("diff --git ")
+            || line.starts_with("index ")
+            || line.starts_with("new file mode ")
+            || line.starts_with("deleted file mode ")
+        {
+            if !pending_headers.iter().any(|h| h.starts_with("diff --git ")) {
+                pending_headers.clear();
+            }
+            pending_headers.push(line);
+            i += 1;
+            continue;
+        }
+        if is_hunk_header(line) {
+            if pending_headers.last().is_some_and(|h| is_hunk_header(h)) {
+                pending_headers.pop();
+            }
+            pending_headers.push(line);
+            i += 1;
+            continue;
+        }
+        if body_shown < DIFF_PREVIEW_LINES {
+            for h in pending_headers.drain(..) {
+                kept.push(h.to_string());
+            }
+            kept.push(line.to_string());
+            body_shown += 1;
+        } else {
+            body_omitted = true;
+        }
+        i += 1;
+    }
+    let head_len = kept.len();
+    let omitted = if body_omitted {
+        Some(all.len().saturating_sub(kept.len()))
+    } else {
+        None
+    };
+    OutputPreview {
+        lines: kept,
+        head_len,
+        omitted,
+    }
+}
+
 pub fn output_preview(output: &str) -> OutputPreview {
+    if is_unified_diff(output) {
+        return diff_preview(output);
+    }
     let all: Vec<&str> = output.lines().collect();
     if all.len() <= PREVIEW_HEAD + PREVIEW_TAIL {
+        let head_len = all.len();
         return OutputPreview {
             lines: all.into_iter().map(str::to_string).collect(),
+            head_len,
             omitted: None,
         };
     }
@@ -572,8 +699,24 @@ pub fn output_preview(output: &str) -> OutputPreview {
     );
     OutputPreview {
         lines,
+        head_len: PREVIEW_HEAD,
         omitted: Some(omitted),
     }
+}
+
+fn format_output_line(line: &str, is_diff: bool, caps: DisplayCaps) -> String {
+    let clean = sanitize_terminal_text(line);
+    if !is_diff {
+        return format!("  {clean}");
+    }
+    let styled = match classify_diff_line(line) {
+        DiffLineKind::FileHeader => paint(caps, "1", &clean),
+        DiffLineKind::HunkHeader => paint(caps, CYAN, &clean),
+        DiffLineKind::Added => paint(caps, GREEN, &clean),
+        DiffLineKind::Removed => paint(caps, RED, &clean),
+        DiffLineKind::Context => clean,
+    };
+    format!("  {styled}")
 }
 
 /// Render a bounded output preview. The full observation stays in the
@@ -592,10 +735,11 @@ pub fn output_lines_with_location(
     full_output_location: Option<&str>,
 ) -> Vec<String> {
     let mut out = vec![output_header(meta, caps)];
+    let is_diff = is_unified_diff(output);
     let preview = output_preview(output);
-    let head_len = preview.lines.len().min(PREVIEW_HEAD);
+    let head_len = preview.head_len.min(preview.lines.len());
     for line in &preview.lines[..head_len] {
-        out.push(format!("  {}", sanitize_terminal_text(line)));
+        out.push(format_output_line(line, is_diff, caps));
     }
     if let Some(omitted) = preview.omitted {
         let mut marker = format!(
@@ -608,11 +752,11 @@ pub fn output_lines_with_location(
         }
         out.push(format!("  {}", paint(caps, MUTED, &marker)));
         for line in &preview.lines[head_len..] {
-            out.push(format!("  {}", sanitize_terminal_text(line)));
+            out.push(format_output_line(line, is_diff, caps));
         }
     } else {
         for line in &preview.lines[head_len..] {
-            out.push(format!("  {}", sanitize_terminal_text(line)));
+            out.push(format_output_line(line, is_diff, caps));
         }
     }
     out
@@ -977,6 +1121,37 @@ mod tests {
         let plain = markdown_lines(md, DisplayCaps::plain()).join("\n");
         assert!(!plain.contains("\x1b["));
         assert!(plain.contains("Fixed bug in main.rs"));
+    }
+
+    #[test]
+    fn unified_diff_preview_keeps_30_body_lines_headers_and_colors() {
+        let mut diff = String::from("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,40 +1,40 @@\n");
+        for i in 1..=40 {
+            diff.push_str(&format!("+{i}\n"));
+        }
+        let preview = output_preview(&diff);
+        assert_eq!(preview.lines.len(), 3 + DIFF_PREVIEW_LINES);
+        assert_eq!(preview.head_len, 3 + DIFF_PREVIEW_LINES);
+        assert_eq!(preview.omitted, Some(10));
+        assert!(preview.lines.contains(&"+1".to_string()));
+        assert!(preview.lines.contains(&"+30".to_string()));
+        assert!(!preview.lines.contains(&"+31".to_string()));
+
+        let rendered = output_lines(
+            OutputMeta {
+                returncode: 0,
+                duration_ms: 10,
+                timed_out: false,
+                lines: 43,
+            },
+            &diff,
+            DisplayCaps::ansi(),
+        )
+        .join("\n");
+        assert!(rendered.contains("\x1b[1m--- a/src/lib.rs\x1b[0m"));
+        assert!(rendered.contains("\x1b[36m@@ -1,40 +1,40 @@\x1b[0m"));
+        assert!(rendered.contains("\x1b[32m+1\x1b[0m"));
+        assert!(rendered.contains("… 10 more lines"));
     }
 
     #[test]

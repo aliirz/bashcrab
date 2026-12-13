@@ -667,7 +667,7 @@ impl UiSink for PlainUi {
                     timed_out,
                     lines,
                 };
-                let location = if lines <= display::PREVIEW_HEAD + display::PREVIEW_TAIL {
+                let location = if display::output_preview(&output).omitted.is_none() {
                     None
                 } else if self.caps.interactive {
                     self.full_output_location(&output)
