@@ -22,6 +22,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
     requests = []
 
     def do_POST(self):
+        time.sleep(getattr(self.server, 'delay', 0))
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append(request)
         command = self.server.commands.pop(0)

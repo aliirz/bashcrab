@@ -213,6 +213,68 @@ def frontend_probes():
             print(f'PASS piped {label}: plain approval and finish fallback')
 
 
+def yolo_progress_probe():
+    """--tui -y must show permanent live status and ordered commands/output."""
+    binary = str(Path('target/debug/bashcrab').resolve())
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider)
+        server.requests = []
+        server.commands = []
+        server.delay = 1.2
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        env = synthetic_env(root)
+        config = root / 'config.yaml'
+        output = root / 'trajectory.json'
+        marker = root / 'first-command-running'
+        first = f'touch {marker}; sleep 1; echo first-command-output'
+        second = 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo second-command-output'
+        server.commands = [first, second]
+        config.write_text(json.dumps({
+            'agent': {'system_template': 'test', 'instance_template': '{{task}}',
+                      'cost_limit': 0, 'confirm_exit': True},
+            'model': {'model_class': 'openrouter_textbased', 'model_name': 'openai/gpt-4o',
+                      'api_key': 'synthetic',
+                      'base_url': f'http://127.0.0.1:{server.server_port}'},
+        }))
+        child = Terminal([binary, '-c', str(config), '-t', 'test', '-y', '--tui',
+                          '-o', str(output)], env)
+        try:
+            child.wait('Waiting for the LM to respond...')
+            # The provider is deliberately delayed: the status is live, not post-response.
+            assert not marker.exists()
+            assert b'$ ' + first.encode() not in child.output
+            child.wait('$ ' + first)
+            deadline = time.monotonic() + 15
+            while not marker.exists():
+                assert child.process.poll() is None, child.output.decode(errors='replace')
+                assert time.monotonic() < deadline, 'first command never started'
+                time.sleep(.02)
+            # The command is still running; the display already names it, output comes later.
+            assert '  first-command-output' not in child.output.decode(errors='replace')
+            child.wait('  first-command-output')
+            child.wait('$ ' + second)
+            child.wait('Agent wants to finish')
+            transcript = child.output.decode(errors='replace')
+            assert '\x1b[?1049h' not in transcript, 'YOLO progress must stay in scrollback'
+            assert transcript.count('Waiting for the LM to respond...') >= 2
+            assert transcript.index('Waiting for the LM to respond...') < transcript.index('$ ' + first)
+            assert transcript.index('$ ' + first) < transcript.index('  first-command-output')
+            assert transcript.index('  first-command-output') < transcript.index('$ ' + second)
+            assert transcript.index('$ ' + second) < transcript.index('  second-command-output')
+            assert transcript.index('  second-command-output') < transcript.index('Agent wants to finish')
+            child.send(b'\r')
+            transcript = child.done()
+            child.assert_restored()
+            data = json.loads(output.read_text())
+            assert data['info']['exit_status'] == 'Submitted'
+            assert data['info']['model_stats']['api_calls'] == 2, data['info']
+            print('PASS Ledger --tui -y PTY: live wait/run status, both commands and output before finish; restored')
+        finally:
+            child.close()
+            server.shutdown()
+
+
 def run():
     binary = str(Path('target/debug/bashcrab').resolve())
     with tempfile.TemporaryDirectory() as directory:
@@ -366,5 +428,6 @@ if __name__ == '__main__':
     parser.add_argument('--frontend-only', action='store_true')
     frontend_only = parser.parse_args().frontend_only
     frontend_probes()
+    yolo_progress_probe()
     if not frontend_only:
         run()

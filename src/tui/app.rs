@@ -96,6 +96,8 @@ pub struct LedgerState {
 
 pub struct LedgerUi {
     pub(super) prompt_error: Option<String>,
+    /// Permanent scrollback progress shown while no Ledger card is open.
+    pub(super) live_progress: crate::agent::PlainUi,
     pub state: LedgerState,
 }
 
@@ -111,6 +113,7 @@ impl LedgerUi {
         let git_branch = detect_git_branch(&cwd);
         Self {
             prompt_error: None,
+            live_progress: crate::agent::PlainUi::yolo(),
             state: LedgerState {
                 model_name,
                 cwd,
