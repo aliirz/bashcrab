@@ -1,6 +1,7 @@
 //! Oracle: mini `tests/utils/test_serialize.py` + `tests/run/test_save.py`.
 //! G25/G37 — trajectory shape, deep-merge extras, *_type naming, no api_key leak.
 
+use bashcrab::env::{Environment, LocalEnvironment, LocalEnvironmentConfig};
 use bashcrab::model::{CostTracking, OpenRouterConfig, OpenRouterModel};
 use bashcrab::trajectory::Trajectory;
 use bashcrab::Model;
@@ -25,12 +26,29 @@ fn trajectory_info_config_type_keys() {
         1,
         json!({"step_limit": 3, "mode": "yolo"}),
         model.serialize_info(),
-        json!({
-            "environment": {"cwd": "."},
-            "environment_type": "minisweagent.environments.local.LocalEnvironment",
-        }),
+        LocalEnvironment::new(LocalEnvironmentConfig::default()).serialize_info(),
     );
     let v = serde_json::to_value(&t).unwrap();
+    use std::collections::BTreeSet;
+    let keys = |v: &serde_json::Value| -> BTreeSet<String> {
+        v.as_object().unwrap().keys().cloned().collect()
+    };
+    assert_eq!(
+        keys(&v["info"]),
+        [
+            "config",
+            "exit_status",
+            "mini_version",
+            "model_stats",
+            "submission"
+        ]
+        .map(String::from)
+        .into()
+    );
+    assert_eq!(
+        keys(&v["info"]["config"]["environment"]),
+        ["cwd", "env", "timeout"].map(String::from).into()
+    );
     assert_eq!(v["trajectory_format"], "mini-swe-agent-1.1");
     assert_eq!(
         v["info"]["config"]["agent_type"],

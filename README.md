@@ -79,7 +79,7 @@ for piped input or output; `run` always uses plain output.
 
 ## Config
 
-YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). The CLI loads `mini.yaml` by default. Use `--model-class litellm_textbased` with a text-based configuration to parse fenced commands.
+YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). The CLI loads `mini.yaml` by default. To parse fenced commands, pass both `-c mini_textbased.yaml` and `--model-class litellm_textbased`. The file alone changes the prompts, not the model class.
 
 ```bash
 bashcrab -c config/default.yaml -c my-overrides.yaml -m openai/gpt-4o

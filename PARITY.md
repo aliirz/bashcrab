@@ -35,7 +35,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G04 | Non-TTY confirm refuses; `run` warns as unattended yolo | **Done** |
 | G05 | `action_regex` always DOTALL; clear error on unsupported dialect | **Done** |
 | G06 | `api_key` never serialised into trajectories | **Done** |
-| G07 | Cost tracking default enforces; `MSWEA_COST_TRACKING`; token prices | **Done** |
+| G07 | Cost tracking default enforces; `MSWEA_COST_TRACKING`; token prices | **Partial** — observed on a custom `openai/gpt-4o` chat endpoint: if it returns `usage.cost`, mini uses that amount; the liter-llm path drops the field and computes cost from tokens. |
 | G08 | Recursive YAML merge + `key=value` `-c` overlays | **Done** |
 | G09 | Interleaved stdout/stderr; timeout partial; `sh -c`; execute overrides | **Done** |
 
