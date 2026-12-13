@@ -1,0 +1,14 @@
+---
+source: src/agent/plain_markdown.rs
+expression: "render(sample(), DisplayCaps::plain()).join(\"\\n\")"
+---
+Summary: use cargo test.
+- first item
+* second item
+```rust
+fn main() {
+let **literal** = `x`;
+}
+```
+Unclosed **markup and `tick stay visible.
+hostile text

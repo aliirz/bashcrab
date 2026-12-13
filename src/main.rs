@@ -411,6 +411,7 @@ async fn run_cli() -> Result<()> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("model"),
             env.cwd().as_deref(),
+            output_path.as_deref(),
         );
         if interactive_agent {
             ui.enable_change_snapshots();

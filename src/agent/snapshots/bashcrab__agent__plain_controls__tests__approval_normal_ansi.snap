@@ -1,0 +1,7 @@
+---
+source: src/agent/plain_controls.rs
+expression: text
+---
+[2m│[0m [1;38;5;208m>[0m [1mecho[0m plain-demo
+[2m│[0m [33mExecute 1 action(s)?[0m [32mEnter to confirm,[0m [31mtype comment to reject,[0m or [1;38;5;208m/h[0m to show available commands
+[2m│[0m [1;38;5;208m>[0m

@@ -240,7 +240,7 @@ fn fixture_with_messages(
 }
 
 #[test]
-fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
+fn pty_500_line_output_shows_tail_after_location_and_keeps_full_trajectory() {
     let home = tempfile::tempdir().unwrap();
     let trajectory = home.path().join("trajectory.json");
     let command = "i=1; while [ $i -le 500 ]; do echo \"line $i\"; i=$((i+1)); done";
@@ -251,11 +251,24 @@ fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
     ];
     let raw = fixture_with_messages(home.path(), true, &contents, &trajectory).finish();
     let clean = strip_ansi(&raw);
-    assert!(clean.contains("line 1"), "{clean}");
-    assert!(clean.contains("line 500"), "{clean}");
-    assert!(clean.contains("… 490 more lines"), "{clean}");
-    assert!(clean.contains("full output:"), "{clean}");
-    assert!(!clean.matches("  line 1\n").count().gt(&1), "{clean}");
+    assert!(clean.contains("… 495 more lines"), "{clean}");
+    assert!(
+        !clean
+            .lines()
+            .any(|line| line.trim() == "line 1" || line.trim() == "line 495"),
+        "{clean}"
+    );
+    let location_index = clean.find("full output:").expect(&clean);
+    assert!(
+        location_index < clean.find("  line 496").expect(&clean),
+        "{clean}"
+    );
+    for n in 496..=500 {
+        assert!(
+            clean.lines().any(|line| line.trim() == format!("line {n}")),
+            "{clean}"
+        );
+    }
 
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&trajectory).unwrap()).unwrap();
@@ -323,6 +336,7 @@ fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
     let home = tempfile::tempdir().unwrap();
     let raw = fixture(home.path(), false).finish();
     let output = strip_ansi(&raw);
+    assert_synchronized_frames_closed(&raw);
 
     assert!(
         !output.contains("Synthetic readability fixture"),
@@ -339,8 +353,14 @@ fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
     assert!(
         output.lines().any(|line| line.contains("step 1")
             && line.contains("$1.0000")
-            && line.contains("first")),
-        "step must show the cost of this reply and reasoning on one line: {output}"
+            && line.contains("deterministic")
+            && line.contains("token")
+            && !line.contains("first")),
+        "step metadata must not swallow the reasoning: {output}"
+    );
+    assert!(
+        output.lines().any(|line| line.trim() == "first"),
+        "{output}"
     );
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(home.path().join("trajectory.json")).unwrap())
@@ -396,10 +416,31 @@ fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
     assert!(!output.contains("bashcrab summary"), "{output}");
 }
 
+fn assert_synchronized_frames_closed(raw: &str) {
+    const OPEN: &str = "\x1b[?2026h";
+    const CLOSE: &str = "\x1b[?2026l";
+    let mut frames = raw.split(OPEN);
+    assert!(!frames.next().unwrap_or_default().contains(CLOSE));
+    let mut n = 0;
+    for frame in frames {
+        let (redraw, _) = frame
+            .split_once(CLOSE)
+            .expect("spinner left terminal in synchronized output mode");
+        assert_eq!(frame.matches(CLOSE).count(), 1);
+        assert!(
+            !redraw.contains('\n'),
+            "permanent transcript output was synchronized as a spinner frame: {redraw:?}"
+        );
+        n += 1;
+    }
+    assert!(n > 0, "no synchronized redraws on this xterm PTY");
+}
+
 #[test]
 fn no_color_tty_has_no_sgr_colour() {
     let home = tempfile::tempdir().unwrap();
     let output = fixture(home.path(), true).finish();
+    assert_synchronized_frames_closed(&output);
     for code in ["\x1b[1;38;5;208m", "\x1b[32m", "\x1b[31m", "\x1b[2m"] {
         assert!(
             !output.contains(code),

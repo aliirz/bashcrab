@@ -1,0 +1,7 @@
+---
+source: src/agent/plain_controls.rs
+expression: text
+---
+[2m│[0m [1;38;5;208m>[0m [1mrm[0m [36m-rf[0m /tmp/plain-demo
+[2m│[0m [33mExecute destructive action?[0m [2;33m[destructive: deletes — type y to confirm][0m
+[2m│[0m [1;38;5;208m>[0m

@@ -1,0 +1,7 @@
+---
+source: src/agent/plain_transcript.rs
+expression: "lines.join(\"\\n\")"
+---
+[2msynthetic/plain · yolo · remote[0m
+[2mtask:[0m show the **task**
+      and its second line

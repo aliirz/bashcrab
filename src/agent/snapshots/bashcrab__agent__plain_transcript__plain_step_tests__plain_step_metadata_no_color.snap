@@ -1,0 +1,9 @@
+---
+source: src/agent/plain_transcript.rs
+expression: "step(2, Some(0.0003), Some(&metadata()), sample(),\nDisplayCaps::plain()).join(\"\\n\")"
+---
+
+> step 2 · $0.0003 · synthetic/plain · 12 in · 34 out tokens
+Reasoning: use cargo test for the check.
+- keep this bullet
+Unclosed **markup stays literal.

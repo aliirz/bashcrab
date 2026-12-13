@@ -1,0 +1,6 @@
+---
+source: src/agent/plain_controls.rs
+expression: text
+---
+| $ printf '%s\n' "wide 世界" | sed -n '1p' > out.txt
+| > printf '%s\n' "wide 世界" | sed -n '1p' > out.txt

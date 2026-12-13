@@ -8,12 +8,12 @@ Building agent config from specs: ['<TMP>/config.yaml']
 synthetic/plain · yolo · repo (plain-fixture)
 task: show a tiny diff and finish
 
-▸ step 1 · $0.0003  update the tracked file and show the tiny unified diff
-$ printf 'two\n' > tracked.txt && git --no-pager -c color.ui=false diff -- tracked.txt && git -c user.name=Fixture -c user.email=test@example.invalid commit -qam update && echo NORMAL_OUTPUT_MARKER
+▸ step 1 · $0.0003 · synthetic/plain · 1 in · 1 out tokens
+update the tracked file and show the tiny unified diff
+│ $ printf 'two\n' > tracked.txt && git --no-pager -c color.ui=false diff -- tracked.txt && git -c user.name=Fixture -c user.email=test@example.invalid commit -qam update && echo NORMAL_OUTPUT_MARKER
   risk: writes files
 ✓ 0 · <TIME> · 8 lines
-  diff --git a/tracked.txt b/tracked.txt
-  index <HASH>..<HASH> 100644
+  … 2 more lines · trajectory after step: <TMP>/run.traj.json
   --- a/tracked.txt
   +++ b/tracked.txt
   @@ -1 +1 @@
@@ -21,13 +21,15 @@ $ printf 'two\n' > tracked.txt && git --no-pager -c color.ui=false diff -- track
         1 │ +two
   NORMAL_OUTPUT_MARKER
 
-▸ step 2 · $0.0003  show a failing command
-$ sh -c 'echo FAILING_OUTPUT_MARKER; exit 7'
+▸ step 2 · $0.0003 · synthetic/plain · 1 in · 1 out tokens
+show a failing command
+│ $ sh -c 'echo FAILING_OUTPUT_MARKER; exit 7'
 ✗ 7 · <TIME> · 1 line
   FAILING_OUTPUT_MARKER
 
-▸ step 3 · $0.0003  finish with the synthetic answer
-$ echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo synthetic-final
+▸ step 3 · $0.0003 · synthetic/plain · 1 in · 1 out tokens
+finish with the synthetic answer
+│ $ echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo synthetic-final
 ✓ 0 · <TIME> · 1 line in submission
 
 Submission:
@@ -38,4 +40,8 @@ synthetic-final
   committed changes:
   tracked.txt | 2 +-
   1 file changed, 1 insertion(+), 1 deletion(-)
+  Net file changes (start → finish, includes commits):
+  tracked.txt | 2 +-
+  1 file changed, 1 insertion(+), 1 deletion(-)
   trajectory: <TMP>/run.traj.json
+  inspect: bashcrab-extra inspect <TMP>/run.traj.json

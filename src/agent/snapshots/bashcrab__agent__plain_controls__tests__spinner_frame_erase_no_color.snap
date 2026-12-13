@@ -1,0 +1,6 @@
+---
+source: src/agent/plain_controls.rs
+expression: text
+---
+[?2026h[2K⠋ running · 1.2 s · wide 世界 o…[?2026l
+[?2026h[2K[?2026l

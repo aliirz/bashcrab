@@ -6,6 +6,8 @@
 
 use std::io::IsTerminal;
 
+use super::plain_theme::THEME;
+
 /// Terminal capabilities used by the plain renderer.
 ///
 /// `interactive` means stdout **and** stderr are terminals. A piped stdout must
@@ -68,17 +70,6 @@ impl DisplayCaps {
         }
     }
 }
-
-const ACCENT: &str = "1;38;5;208";
-const THOUGHT: &str = "2";
-const COMMAND: &str = "1";
-const PROMPT: &str = "1;38;5;208";
-const GREEN: &str = "32";
-const GREEN_BOLD: &str = "1;32";
-const RED: &str = "31";
-const YELLOW: &str = "33";
-const YELLOW_DIM: &str = "2;33";
-const MUTED: &str = "2";
 
 /// Wrap `text` in an SGR style unless colour is disabled.
 pub fn paint(caps: DisplayCaps, code: &str, text: &str) -> String {
@@ -145,7 +136,7 @@ pub fn step_header(
     if width > used {
         plain.push_str(&dash.repeat(width - used));
     }
-    paint(caps, ACCENT, &plain)
+    paint(caps, THEME.accent, &plain)
 }
 
 /// Remove fenced code blocks from assistant prose. Commands are rendered once
@@ -353,17 +344,17 @@ pub fn shell_spans(line: &str) -> Vec<ShellSpan<'_>> {
     spans
 }
 
-fn highlight_shell_line(line: &str, caps: DisplayCaps) -> String {
+pub(super) fn highlight_shell_line(line: &str, caps: DisplayCaps) -> String {
     let mut out = String::new();
     for span in shell_spans(line) {
         let code = match span.style {
             ShellStyle::Plain => None,
-            ShellStyle::Command => Some(COMMAND),
-            ShellStyle::Flag => Some("36"),
-            ShellStyle::String => Some("32"),
-            ShellStyle::Variable => Some("35"),
-            ShellStyle::Operator => Some("1;33"),
-            ShellStyle::Comment => Some(THOUGHT),
+            ShellStyle::Command => Some(THEME.command),
+            ShellStyle::Flag => Some(THEME.flag),
+            ShellStyle::String => Some(THEME.string),
+            ShellStyle::Variable => Some(THEME.variable),
+            ShellStyle::Operator => Some(THEME.operator),
+            ShellStyle::Comment => Some(THEME.comment),
         };
         match code {
             Some(code) => out.push_str(&paint(caps, code, span.text)),
@@ -377,7 +368,7 @@ fn highlight_shell_line(line: &str, caps: DisplayCaps) -> String {
 pub fn thought_lines(thought: &str, caps: DisplayCaps) -> Vec<String> {
     sanitize_terminal_text(thought)
         .lines()
-        .map(|line| paint(caps, THOUGHT, line))
+        .map(|line| paint(caps, THEME.thought, line))
         .collect()
 }
 
@@ -391,20 +382,28 @@ pub fn command_lines(command: &str, caps: DisplayCaps) -> Vec<String> {
         let line = sanitize_command_text(line);
         let highlighted = highlight_shell_line(&line, caps);
         if i == 0 {
-            out.push(format!("{} {}", paint(caps, PROMPT, "$"), highlighted));
+            out.push(format!(
+                "{} {}",
+                paint(caps, THEME.prompt, "$"),
+                highlighted
+            ));
         } else {
-            out.push(format!("{} {}", paint(caps, MUTED, gutter), highlighted));
+            out.push(format!(
+                "{} {}",
+                paint(caps, THEME.muted, gutter),
+                highlighted
+            ));
         }
     }
     if out.is_empty() {
-        out.push(paint(caps, PROMPT, "$"));
+        out.push(paint(caps, THEME.prompt, "$"));
     }
     out
 }
 
 pub fn risk_line(summary: &str, caps: DisplayCaps) -> String {
     let summary = sanitize_terminal_text(summary).replace(['\n', '\r'], " ");
-    format!("  {}", paint(caps, YELLOW_DIM, &format!("risk: {summary}")))
+    format!("  {}", paint(caps, THEME.risk, &format!("risk: {summary}")))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -424,12 +423,12 @@ pub fn output_header(meta: OutputMeta, caps: DisplayCaps) -> String {
             } else {
                 "timeout"
             },
-            YELLOW,
+            THEME.warning,
         )
     } else if meta.returncode == 0 {
-        (if caps.unicode { "✓ 0" } else { "OK" }, GREEN)
+        (if caps.unicode { "✓ 0" } else { "OK" }, THEME.green)
     } else {
-        (if caps.unicode { "✗" } else { "X" }, RED)
+        (if caps.unicode { "✗" } else { "X" }, THEME.red)
     };
     let status = if meta.timed_out || meta.returncode == 0 {
         glyph.to_string()
@@ -439,7 +438,7 @@ pub fn output_header(meta: OutputMeta, caps: DisplayCaps) -> String {
     let status = paint(caps, code, &status);
     let rest = paint(
         caps,
-        MUTED,
+        THEME.muted,
         &format!(
             " · {} · {} line{}",
             format_duration(meta.duration_ms),
@@ -515,7 +514,7 @@ pub fn output_lines_with_location(
             let location = sanitize_terminal_text(location).replace(['\n', '\r'], " ");
             marker.push_str(&format!(" · full output: {location}"));
         }
-        out.push(format!("  {}", paint(caps, MUTED, &marker)));
+        out.push(format!("  {}", paint(caps, THEME.muted, &marker)));
         for line in &preview.lines[head_len..] {
             out.push(format!("  {}", sanitize_terminal_text(line)));
         }
@@ -594,13 +593,13 @@ pub fn role_label(role: &str, caps: DisplayCaps) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     };
-    paint(caps, GREEN_BOLD, &format!("{cap}:"))
+    paint(caps, THEME.green_bold, &format!("{cap}:"))
 }
 
 pub fn warning_line(message: &str, caps: DisplayCaps) -> String {
     format!(
         "{} {}",
-        paint(caps, YELLOW, if caps.unicode { "⚠" } else { "!" }),
+        paint(caps, THEME.warning, if caps.unicode { "⚠" } else { "!" }),
         message
     )
 }
@@ -628,22 +627,23 @@ pub fn summary_line(
     };
     let status = paint(
         caps,
-        if ok { GREEN_BOLD } else { RED },
+        if ok { THEME.green_bold } else { THEME.red },
         &format!("{glyph} {exit_status}"),
     );
     let rest = paint(
         caps,
-        MUTED,
+        THEME.muted,
         &format!(
-            " · {steps} step{} · ${cost:.4} · {}",
+            " · {steps} step{} · {} · {}",
             if steps == 1 { "" } else { "s" },
+            super::plain_transcript::price(cost),
             format_clock(elapsed_secs)
         ),
     );
     match trajectory {
         Some(path) => format!(
             "{status}{rest}{}",
-            paint(caps, MUTED, &format!(" · trajectory: {path}"))
+            paint(caps, THEME.muted, &format!(" · trajectory: {path}"))
         ),
         None => format!("{status}{rest}"),
     }

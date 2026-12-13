@@ -1,0 +1,24 @@
+---
+source: src/agent/plain_theme.rs
+expression: "sample(DisplayCaps::ansi())"
+---
+muted: [2mmuted[0m
+bold: [1mbold[0m
+accent: [1;38;5;208maccent[0m
+code: [36mcode[0m
+green: [32mgreen[0m
+red: [31mred[0m
+warning: [33mwarning[0m
+risk: [2;33mrisk[0m
+prompt: [1;38;5;208mprompt[0m
+command: [1mcommand[0m
+thought: [2mthought[0m
+green_bold: [1;32mgreen_bold[0m
+success: [1;32msuccess[0m
+failure: [31mfailure[0m
+timeout: [33mtimeout[0m
+flag: [36mflag[0m
+string: [32mstring[0m
+variable: [35mvariable[0m
+operator: [1;33moperator[0m
+comment: [2mcomment[0m

@@ -1,0 +1,7 @@
+---
+source: src/agent/plain_controls.rs
+expression: text
+---
+| > rm -rf /tmp/plain-demo
+| Execute destructive action? [destructive: deletes — type y to confirm]
+| >

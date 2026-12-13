@@ -1,0 +1,12 @@
+---
+source: src/agent/plain_transcript.rs
+expression: "finish_with_worktree(DisplayCaps::ansi())"
+---
+
+[1;32m✓ Submitted[0m[2m · 1 step · $0.0003 · 00:12[0m
+  [2mmain <HASH> (no new commits)[0m
+  [2mNet file changes (start → finish, includes commits):[0m
+  [2mtracked.txt | 2 +-[0m
+  [2m1 file changed, 1 insertion(+), 1 deletion(-)[0m
+  [2mtrajectory: /tmp/bashcrab fixture/it's a run.traj.json[0m
+  [2minspect: bashcrab-extra inspect '/tmp/bashcrab fixture/it'"'"'s a run.traj.json'[0m

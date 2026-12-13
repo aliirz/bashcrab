@@ -1,0 +1,14 @@
+---
+source: src/agent/plain_diff.rs
+expression: "rendered.join(\"\\n\")"
+---
+OK · 12 ms · 10 lines
+  … 9 more lines · full output: /tmp/full diff.txt
+  --- a/first.txt
+  +++ b/first.txt
+  @@ -1,10 +1,10 @@
+   10  10 |  context 10
+  --- a/second.txt
+  +++ b/second.txt
+  @@ -20 +20 @@
+   20  20 |  context second

@@ -1,0 +1,28 @@
+---
+source: src/agent/plain_diff.rs
+expression: "render_tails(display::DisplayCaps::plain())"
+---
+OK · 12 ms · 10 lines
+  … 3 more lines · full output: /tmp/success.txt
+  success 4
+  success 5
+  success 6
+  success 7
+  success 8
+X 7 · 12 ms · 10 lines
+  … 5 more lines · full output: /tmp/failure.txt
+  failure 6
+  failure 7
+  failure 8
+  failure 9
+  failure 10
+  failure 11
+  failure 12
+  failure 13
+  failure 14
+  failure 15
+  failure 16
+  failure 17
+  failure 18
+  failure 19
+  failure 20

@@ -1,0 +1,24 @@
+---
+source: src/agent/plain_theme.rs
+expression: "sample(DisplayCaps::plain())"
+---
+muted: muted
+bold: bold
+accent: accent
+code: code
+green: green
+red: red
+warning: warning
+risk: risk
+prompt: prompt
+command: command
+thought: thought
+green_bold: green_bold
+success: success
+failure: failure
+timeout: timeout
+flag: flag
+string: string
+variable: variable
+operator: operator
+comment: comment

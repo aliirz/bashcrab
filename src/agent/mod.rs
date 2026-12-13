@@ -6,8 +6,11 @@ mod hooks;
 mod interactive;
 mod interrupt;
 pub mod model_switch;
+mod plain_controls;
 mod plain_diff;
+mod plain_markdown;
 mod plain_repo;
+pub(crate) mod plain_theme;
 mod plain_transcript;
 mod risk;
 pub mod slash;
@@ -299,8 +302,10 @@ impl DefaultAgent {
                     self.n_consecutive_format_errors = 0;
                 }
                 Err(AgentFlowError::Format { messages }) => {
-                    self.ui
-                        .on_response_cost(messages.first().and_then(|m| m.extra.cost));
+                    if let Some(m) = messages.first() {
+                        self.ui
+                            .on_reply_usage(m.extra.cost, m.extra.response.as_ref());
+                    }
                     if let Some(c) = messages.first().and_then(|m| m.extra.cost) {
                         self.cost += c;
                     }
@@ -532,7 +537,8 @@ impl DefaultAgent {
             }
         }
         let message = result?;
-        self.ui.on_response_cost(message.extra.cost);
+        self.ui
+            .on_reply_usage(message.extra.cost, message.extra.response.as_ref());
         if let Some(c) = message.extra.cost {
             self.cost += c;
         }

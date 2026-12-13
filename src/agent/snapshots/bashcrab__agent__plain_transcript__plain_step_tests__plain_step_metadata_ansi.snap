@@ -1,0 +1,9 @@
+---
+source: src/agent/plain_transcript.rs
+expression: "step(2, Some(0.0003), Some(&metadata()), sample(),\nDisplayCaps::ansi()).join(\"\\n\")"
+---
+
+[2m▸ step 2 · $0.0003 · synthetic/plain · 12 in · 34 out tokens[0m
+[1mReasoning:[0m use [36mcargo test[0m for the check.
+[1;38;5;208m-[0m keep this bullet
+Unclosed **markup stays literal.

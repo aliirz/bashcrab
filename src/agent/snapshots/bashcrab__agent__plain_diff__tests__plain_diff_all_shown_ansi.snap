@@ -1,0 +1,13 @@
+---
+source: src/agent/plain_diff.rs
+expression: joined
+---
+[32m✓ 0[0m[2m · 12 ms · 10 lines[0m
+  [31m--- a/same.txt[0m
+  [32m+++ b/same.txt[0m
+  [2m@@ -1 +1 @@[0m
+  [2m  1   1 │  same one[0m
+  [31m--- a/same.txt[0m
+  [32m+++ b/same.txt[0m
+  [2m@@ -1 +1 @@[0m
+  [2m  1   1 │  same two[0m

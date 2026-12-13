@@ -7,7 +7,7 @@ asciinema play docs/terminal/before.cast
 asciinema play docs/terminal/after.cast
 ```
 
-**Task:** “Inspect this disposable Git repository and summarize what it demonstrates. Then submit.” The baseline is the installed `ba87f8d` build (merged into `main` at `a7a884a`). The second recording uses this branch's debug binary. In the second cast, look for the repo and task instead of the system and instance templates, `$0.0003` and `$0.0018` beside the two replies, and a separate final trajectory path.
+**Task:** “Inspect this disposable Git repository and summarize what it demonstrates. Then submit.” The baseline is the installed `ba87f8d` build (merged into `main` at `a7a884a`). The second recording uses this branch's debug binary. In the second cast, look for the repo and task instead of the system and instance templates, `$0.0003` and `$0.0018` in the two model-usage headers, reasoning above each barred command, and the inspect command after the final trajectory path.
 
 Both are asciinema v2 recordings of real CLI output on a controlling PTY (`TERM=xterm-256color`, `NO_COLOR` unset). Both used the same disposable `repo` on `main` at `aaa48c9`, isolated config and home, `-y`, and `confirm_exit: false`. A synthetic loopback OpenRouter endpoint returned two tool calls, without paid inference:
 

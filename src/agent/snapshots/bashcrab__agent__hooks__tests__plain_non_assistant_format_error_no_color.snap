@@ -1,0 +1,9 @@
+---
+source: src/agent/hooks.rs
+expression: "hostile_format_error_sample(DisplayCaps::plain())"
+---
+
+> step 1 · $0.0003 · synthetic/plain · 12 in · 34 out tokens
+User?name:
+**format** `feedback`
+safe  ?rtl

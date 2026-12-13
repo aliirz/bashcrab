@@ -1,0 +1,13 @@
+---
+source: src/agent/plain_diff.rs
+expression: joined
+---
+OK · 12 ms · 10 lines
+  --- a/same.txt
+  +++ b/same.txt
+  @@ -1 +1 @@
+    1   1 |  same one
+  --- a/same.txt
+  +++ b/same.txt
+  @@ -1 +1 @@
+    1   1 |  same two

@@ -1,0 +1,14 @@
+---
+source: src/agent/plain_markdown.rs
+expression: "render(sample(), DisplayCaps::ansi()).join(\"\\n\")"
+---
+[1mSummary:[0m use [36mcargo test[0m.
+[1;38;5;208m-[0m first item
+[1;38;5;208m*[0m second item
+[2m```rust[0m
+fn main() {
+let **literal** = `x`;
+}
+[2m```[0m
+Unclosed **markup and `tick stay visible.
+hostile text

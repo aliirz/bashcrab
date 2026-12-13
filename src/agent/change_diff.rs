@@ -41,6 +41,8 @@
 //!   staged worktree changes are not part of the report unless the command changes
 //!   them again.
 
+use super::display::{self, DisplayCaps};
+use super::plain_theme::THEME;
 use similar::{Algorithm, ChangeTag, DiffOp, TextDiff};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(unix)]
@@ -60,10 +62,6 @@ use std::time::{Duration, Instant};
 
 const GIT_LIST_MAX_BYTES: usize = 16 * 1024 * 1024;
 const RESET: &str = "\x1b[0m";
-const BOLD: &str = "\x1b[1m";
-const DIM: &str = "\x1b[2m";
-const RED: &str = "\x1b[31m";
-const GREEN: &str = "\x1b[32m";
 const INVERSE: &str = "\x1b[7m";
 const INVERSE_OFF: &str = "\x1b[27m";
 
@@ -165,9 +163,25 @@ impl ChangeSnapshot {
         root: impl AsRef<Path>,
         options: &SnapshotOptions,
     ) -> Result<Self, SnapshotError> {
+        Self::capture_excluding(root, options, None)
+    }
+
+    /// Capture the current worktree while omitting one known local output file.
+    /// The path is resolved once, outside the per-entry loop, and filtered even
+    /// when it did not exist at capture time. Only that exact relative path is
+    /// excluded; neighboring files remain visible.
+    pub(crate) fn capture_excluding(
+        root: impl AsRef<Path>,
+        options: &SnapshotOptions,
+        excluded_output: Option<&Path>,
+    ) -> Result<Self, SnapshotError> {
         let root = root.as_ref().canonicalize()?;
+        let excluded = excluded_output.and_then(|path| canonical_relative_path(&root, path));
         let deadline = Instant::now() + options.max_time;
-        let paths = list_git_paths(&root, deadline, options.include_untracked)?;
+        let mut paths = list_git_paths(&root, deadline, options.include_untracked)?;
+        if let Some(excluded) = excluded.as_deref() {
+            paths.retain(|path| path.as_path() != excluded);
+        }
         let root_handle = open_root_dir_no_follow(&root)?;
 
         let mut snapshot = Self {
@@ -288,6 +302,41 @@ impl ChangeSnapshot {
     ) -> Result<DiffReport, SnapshotError> {
         let after = Self::capture(&self.root, snapshot_options)?;
         Ok(self.diff(&after, diff_options))
+    }
+}
+
+/// Resolve a configured output path to the exact relative path used by the
+/// repository listing. Canonicalization happens once per snapshot (here), not
+/// for each listed entry. Missing files are resolved through their nearest
+/// existing ancestor so an output created after the start snapshot is still
+/// excluded.
+fn canonical_relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let resolved = canonicalize_allow_missing(&absolute)?;
+    let relative = resolved.strip_prefix(root).ok()?;
+    is_safe_relative_path(relative).then(|| relative.to_path_buf())
+}
+
+fn canonicalize_allow_missing(path: &Path) -> Option<PathBuf> {
+    if let Ok(canonical) = path.canonicalize() {
+        return Some(canonical);
+    }
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = current.canonicalize() {
+            let mut resolved = canonical;
+            for component in missing.iter().rev() {
+                resolved.push(component);
+            }
+            return Some(resolved);
+        }
+        missing.push(current.file_name()?.to_os_string());
+        current = current.parent()?;
     }
 }
 
@@ -607,6 +656,17 @@ pub fn diff_snapshots(
 /// expands tabs, drops carriage returns, strips ESC sequences, and replaces all
 /// other control/bidi characters with `?`.
 pub fn sanitize_terminal_text(input: &str) -> String {
+    sanitize_terminal_text_impl(input, false)
+}
+
+/// Like [`sanitize_terminal_text`], but keeps tabs and line breaks exactly.
+/// Used for fenced code where whitespace is part of the answer; all other
+/// terminal controls and bidi overrides are still removed.
+pub fn sanitize_terminal_text_preserving_tabs(input: &str) -> String {
+    sanitize_terminal_text_impl(input, true)
+}
+
+fn sanitize_terminal_text_impl(input: &str, preserve_tabs: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(character) = chars.next() {
@@ -638,6 +698,7 @@ pub fn sanitize_terminal_text(input: &str) -> String {
                 None => {}
             },
             '\n' => out.push('\n'),
+            '\t' if preserve_tabs => out.push('\t'),
             '\t' => out.push_str("    "),
             '\r' => {}
             character if character.is_control() || is_bidi_control(character) => out.push('?'),
@@ -889,6 +950,14 @@ fn push_segment(segments: &mut Vec<DiffSegment>, text: &str, changed: bool) {
     });
 }
 
+fn caps(options: &RenderOptions) -> DisplayCaps {
+    DisplayCaps {
+        color: options.color,
+        unicode: !options.ascii,
+        interactive: false,
+    }
+}
+
 impl FileDiff {
     fn render_into(&self, out: &mut String, options: &RenderOptions) {
         let max_old = self
@@ -906,19 +975,14 @@ impl FileDiff {
         let old_width = max_old.to_string().len().max(3);
         let new_width = max_new.to_string().len().max(3);
 
-        if options.color {
-            out.push_str(BOLD);
-        }
-        out.push_str(&sanitize_one_line(&self.path));
+        let mut header = sanitize_one_line(&self.path);
         match self.kind {
-            ChangeKind::Added => out.push_str(" (new)"),
-            ChangeKind::Deleted => out.push_str(" (deleted)"),
+            ChangeKind::Added => header.push_str(" (new)"),
+            ChangeKind::Deleted => header.push_str(" (deleted)"),
             ChangeKind::Modified => {}
         }
-        out.push_str(&format!("  +{} -{}", self.added_lines, self.removed_lines));
-        if options.color {
-            out.push_str(RESET);
-        }
+        header.push_str(&format!("  +{} -{}", self.added_lines, self.removed_lines));
+        out.push_str(&display::paint(caps(options), THEME.bold, &header));
         out.push('\n');
 
         let total = self.lines.len();
@@ -938,18 +1002,12 @@ impl FileDiff {
             render_line(out, line, options, old_width, new_width);
         }
         if omitted > 0 {
-            if options.color {
-                out.push_str(DIM);
-            }
             let omission = if options.ascii {
                 format!("... {omitted} more diff lines\n")
             } else {
                 format!("… {omitted} more diff lines\n")
             };
-            out.push_str(&omission);
-            if options.color {
-                out.push_str(RESET);
-            }
+            out.push_str(&display::paint(caps(options), THEME.muted, &omission));
             for line in &self.lines[total - tail..] {
                 render_line(out, line, options, old_width, new_width);
             }
@@ -966,23 +1024,21 @@ fn render_line(
 ) {
     match line.kind {
         DiffLineKind::Hunk => {
-            if options.color {
-                out.push_str(DIM);
-            }
-            out.push_str(&sanitize_one_line(&line.text()));
-            if options.color {
-                out.push_str(RESET);
-            }
+            out.push_str(&display::paint(
+                caps(options),
+                THEME.muted,
+                &sanitize_one_line(&line.text()),
+            ));
             out.push('\n');
         }
         DiffLineKind::Context => {
-            render_numbered_line(out, line, options, old_width, new_width, ' ', DIM);
+            render_numbered_line(out, line, options, old_width, new_width, ' ', THEME.muted);
         }
         DiffLineKind::Removed => {
-            render_numbered_line(out, line, options, old_width, new_width, '-', RED);
+            render_numbered_line(out, line, options, old_width, new_width, '-', THEME.red);
         }
         DiffLineKind::Added => {
-            render_numbered_line(out, line, options, old_width, new_width, '+', GREEN);
+            render_numbered_line(out, line, options, old_width, new_width, '+', THEME.green);
         }
     }
 }
@@ -1005,7 +1061,7 @@ fn render_numbered_line(
         .map(|number| number.to_string())
         .unwrap_or_default();
     if options.color {
-        out.push_str(base_style);
+        out.push_str(&format!("\x1b[{base_style}m"));
     }
     let separator = if options.ascii { "|" } else { "│" };
     out.push_str(&format!(
@@ -1481,13 +1537,21 @@ mod tests {
     }
 
     fn snapshot(dir: &TempDir, options: &SnapshotOptions) -> ChangeSnapshot {
+        snapshot_excluding(dir, options, None)
+    }
+
+    fn snapshot_excluding(
+        dir: &TempDir,
+        options: &SnapshotOptions,
+        output: Option<&Path>,
+    ) -> ChangeSnapshot {
         // Keep focused tests reliable on slow CI while production defaults stay
         // at the deliberately tight 200 ms snapshot budget.
         let mut options = options.clone();
         if options.max_time == SnapshotOptions::default().max_time {
             options.max_time = Duration::from_secs(10);
         }
-        ChangeSnapshot::capture(dir.path(), &options).unwrap()
+        ChangeSnapshot::capture_excluding(dir.path(), &options, output).unwrap()
     }
 
     fn commit_all(dir: &Path) {
@@ -1521,6 +1585,51 @@ mod tests {
         let after = snapshot(&dir, &SnapshotOptions::default());
         let report = diff_snapshots(&before, &after, &DiffOptions::default());
         assert_snapshot!("diff_modify_ansi", snapshot_ansi(&report));
+    }
+
+    #[test]
+    fn capture_excluding_skips_a_new_output_but_not_its_neighbor() {
+        let dir = repo();
+        let output = dir.path().join("run.traj.json");
+        let neighbor = dir.path().join("run.traj.json.bak");
+        let options = SnapshotOptions::default();
+        let before = snapshot_excluding(&dir, &options, Some(&output));
+
+        fs::write(&output, "{\"messages\":[]}\n").unwrap();
+        fs::write(&neighbor, "neighbor\n").unwrap();
+        let after = snapshot_excluding(&dir, &options, Some(&output));
+
+        assert!(!before.entries.contains_key(Path::new("run.traj.json")));
+        assert!(!after.entries.contains_key(Path::new("run.traj.json")));
+        assert!(after.entries.contains_key(Path::new("run.traj.json.bak")));
+        assert_eq!(after.stats.listed_paths, before.stats.listed_paths + 1);
+
+        let report = diff_snapshots(&before, &after, &DiffOptions::default());
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].path, "run.traj.json.bak");
+
+        // The public API still exposes all files for per-step/TUI snapshots.
+        let visible = snapshot(&dir, &options);
+        assert!(visible.entries.contains_key(Path::new("run.traj.json")));
+    }
+
+    #[test]
+    fn capture_excluding_skips_a_preexisting_output_file() {
+        let dir = repo();
+        let output = dir.path().join("run.traj.json");
+        fs::write(&output, "before\n").unwrap();
+        let options = SnapshotOptions::default();
+        let before = snapshot_excluding(&dir, &options, Some(&output));
+        let listed_before = before.stats.listed_paths;
+
+        fs::write(&output, "after\n").unwrap();
+        let after = snapshot_excluding(&dir, &options, Some(&output));
+
+        assert!(!before.entries.contains_key(Path::new("run.traj.json")));
+        assert!(!after.entries.contains_key(Path::new("run.traj.json")));
+        assert_eq!(after.stats.listed_paths, listed_before);
+        let report = diff_snapshots(&before, &after, &DiffOptions::default());
+        assert!(report.is_empty(), "{:?}", report.files);
     }
 
     #[test]
@@ -1574,9 +1683,18 @@ mod tests {
         assert!(!plain.contains("staged.txt"));
 
         let ansi = report.render_ansi();
-        assert!(ansi.contains(RED), "removed line is red");
-        assert!(ansi.contains(GREEN), "added line is green");
-        assert!(ansi.contains(DIM), "context and hunk header are dim");
+        assert!(
+            ansi.contains(&format!("\x1b[{}m", THEME.red)),
+            "removed line is red"
+        );
+        assert!(
+            ansi.contains(&format!("\x1b[{}m", THEME.green)),
+            "added line is green"
+        );
+        assert!(
+            ansi.contains(&format!("\x1b[{}m", THEME.muted)),
+            "context and hunk header are dim"
+        );
         assert!(
             ansi.contains(INVERSE),
             "changed token is inverse-highlighted"

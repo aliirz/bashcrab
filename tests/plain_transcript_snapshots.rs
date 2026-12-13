@@ -139,8 +139,9 @@ fn loopback_model(replies: Vec<String>) -> (String, thread::JoinHandle<()>) {
         while served < replies.len() && Instant::now() < deadline {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    serve_reply(stream, &replies[served]);
-                    served += 1;
+                    if serve_reply(stream, &replies[served]) {
+                        served += 1;
+                    }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(5));
@@ -152,7 +153,7 @@ fn loopback_model(replies: Vec<String>) -> (String, thread::JoinHandle<()>) {
     (url, handle)
 }
 
-fn serve_reply(mut stream: TcpStream, content: &str) {
+fn serve_reply(mut stream: TcpStream, content: &str) -> bool {
     stream
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
@@ -160,10 +161,25 @@ fn serve_reply(mut stream: TcpStream, content: &str) {
     let mut chunk = [0u8; 4096];
     while !request.windows(4).any(|window| window == b"\r\n\r\n") {
         match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
+            // An idle/preconnected socket is not a model request.
+            Ok(0) | Err(_) if request.is_empty() => return false,
+            Ok(0) | Err(_) => panic!("incomplete fixture HTTP request"),
             Ok(read) => request.extend_from_slice(&chunk[..read]),
         }
     }
+    // Drain the complete POST before closing the socket. Closing with unread
+    // bytes can reset the connection and discard an otherwise valid reply.
+    let end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let payload_len = std::str::from_utf8(&request[..end])
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .map(|(_, v)| v.trim().parse::<usize>().unwrap())
+        .unwrap();
+    assert!(payload_len < 1_000_000);
+    let remaining = (end + payload_len).saturating_sub(request.len());
+    stream.read_exact(&mut vec![0; remaining]).unwrap();
     let body = json!({
         "id": "chatcmpl-plain-loopback",
         "object": "chat.completion",
@@ -187,8 +203,9 @@ fn serve_reply(mut stream: TcpStream, content: &str) {
         body.len(),
         body
     );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
+    stream.write_all(response.as_bytes()).unwrap();
+    stream.flush().unwrap();
+    true
 }
 
 fn write_config(fixture: &Fixture, base_url: &str) {
@@ -399,12 +416,19 @@ fn assert_transcript(fixture: &Fixture, output: &str, color: bool) {
     assert!(!clean.contains("\nSystem:\n"), "{clean}");
     assert!(!clean.contains("\nUser:\n"), "{clean}");
     assert!(
-        clean
-            .lines()
-            .any(|line| line.contains("step 1 · $0.0003")
-                && line.contains("update the tracked file")),
+        clean.lines().any(|line| line.contains("step 1 · $0.0003")
+            && line.contains("synthetic/plain")
+            && line.contains("token")
+            && !line.contains("update the tracked file")),
         "first step must show the non-rounded reply cost:\n{clean}"
     );
+    assert!(
+        clean
+            .lines()
+            .any(|line| line.trim() == "update the tracked file and show the tiny unified diff"),
+        "{clean}"
+    );
+    assert!(clean.contains("bashcrab-extra inspect"), "{clean}");
     assert!(!clean.contains("step 1 · $0.00 "), "{clean}");
     assert_eq!(
         clean.matches(&format!("\n  {NORMAL_MARKER}\n")).count(),
@@ -466,6 +490,10 @@ fn assert_transcript(fixture: &Fixture, output: &str, color: bool) {
     assert!(summary.contains("$0.0009"), "{summary}");
 
     if color {
+        assert!(
+            output.contains("\x1b[2msynthetic/plain · yolo · repo (plain-fixture)\x1b[0m"),
+            "session header must be dim: {output:?}"
+        );
         assert!(output.contains("\x1b[1;38;5;208m"), "colour run lost SGR");
         assert!(output.contains("\x1b[31m"), "failing red SGR missing");
     } else {

@@ -1,0 +1,22 @@
+---
+source: src/agent/plain_diff.rs
+assertion_line: 874
+expression: "render_locations(display::DisplayCaps::plain())"
+---
+OK · 12 ms · 10 lines
+  … 3 more lines · full output: /tmp/ordinary.txt
+  ordinary 4
+  ordinary 5
+  ordinary 6
+  ordinary 7
+  ordinary 8
+OK · 12 ms · 10 lines
+  … 9 more lines · trajectory after step: /tmp/run.traj.json
+  --- a/first.txt
+  +++ b/first.txt
+  @@ -1,10 +1,10 @@
+   10  10 |  context 10
+  --- a/second.txt
+  +++ b/second.txt
+  @@ -20 +20 @@
+   20  20 |  context second

@@ -1,0 +1,10 @@
+---
+source: src/agent/plain_markdown.rs
+expression: "render(whitespace_sample(), DisplayCaps::ansi()).join(\"\\n\")"
+---
+[2m```make[0m
+all:
+	echo **literal** `text`
+
+
+[2m```[0m

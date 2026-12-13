@@ -1,0 +1,7 @@
+---
+source: src/agent/plain_controls.rs
+expression: text
+---
+| > echo plain-demo
+| Execute 1 action(s)? Enter to confirm, type comment to reject, or /h to show available commands
+| >

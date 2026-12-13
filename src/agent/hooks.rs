@@ -2,6 +2,8 @@
 
 use crate::agent::change_diff::{DiffReport, RenderOptions as DiffRenderOptions};
 use crate::agent::display::{self, DisplayCaps};
+use crate::agent::plain_controls::{self, CommandMarker};
+use crate::agent::plain_theme::THEME;
 use crate::agent::risk::RiskAssessment;
 use crate::agent::slash::{
     finalize_interrupt_note, handle_slash_line, help_text, interpret_confirm_line,
@@ -60,6 +62,34 @@ pub enum HumanCommandResult {
 #[async_trait]
 pub trait ModelPicker: Send + Sync {
     async fn pick_and_save(&self) -> anyhow::Result<Option<String>>;
+}
+
+/// Display-only token metadata from one model response. Missing counts stay
+/// missing; a provider-reported zero is preserved. The frontend must never
+/// estimate usage or change billing from this projection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResponseMetadata {
+    pub model: Option<String>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
+impl ResponseMetadata {
+    pub fn from_response(model: &str, response: Option<&serde_json::Value>) -> Self {
+        let usage = response.and_then(|response| response.get("usage"));
+        let token = |keys: &[&str]| {
+            let usage = usage?;
+            keys.iter()
+                .find_map(|key| usage.get(*key).and_then(serde_json::Value::as_u64))
+        };
+        Self {
+            model: (!model.trim().is_empty()).then(|| model.to_string()),
+            input_tokens: token(&["input_tokens", "prompt_tokens"]),
+            output_tokens: token(&["output_tokens", "completion_tokens"]),
+            total_tokens: token(&["total_tokens"]),
+        }
+    }
 }
 
 /// Events the agent emits for UIs to render.
@@ -122,7 +152,7 @@ pub trait UiSink: Send {
 
     fn on_step(&mut self, _next_call: u64, _cost: f64) {}
     /// Display metadata only; never compute or adjust billing in the frontend.
-    fn on_response_cost(&mut self, _cost: Option<f64>) {}
+    fn on_reply_usage(&mut self, _cost: Option<f64>, _response: Option<&serde_json::Value>) {}
     fn on_run_error(&mut self, _status: &str, _steps: u64, _cost: f64) {}
     /// Submission is consumed by the environment; its answer is printed at the
     /// finish prompt or summary, not as a second command observation.
@@ -211,10 +241,14 @@ struct Spinner {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     preview: Arc<std::sync::Mutex<Option<String>>>,
+    plain: bool,
 }
 
 impl Spinner {
-    fn start(caps: DisplayCaps, label: &'static str) -> Option<Self> {
+    /// `plain` opts the transcript renderer into synchronized frame/erase
+    /// controls and width-aware preview truncation. The Ledger's existing
+    /// progress line keeps the old presentation.
+    fn start(caps: DisplayCaps, label: &'static str, plain: bool) -> Option<Self> {
         if !caps.interactive {
             return None;
         }
@@ -223,6 +257,7 @@ impl Spinner {
         let preview = Arc::new(std::sync::Mutex::new(None::<String>));
         let preview_thread = Arc::clone(&preview);
         let unicode = caps.unicode;
+        let plain_thread = plain;
         let handle = std::thread::spawn(move || {
             let frames: &[&str] = if unicode {
                 &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -238,23 +273,43 @@ impl Spinner {
                     .and_then(|line| line.clone())
                     .filter(|line| !line.is_empty());
                 let mut err = io::stderr().lock();
-                // Erase the previous frame, then draw the current one.
-                let mut line = format!(
-                    "\r\x1b[2K{} {} · {:.1} s",
-                    frames[frame % frames.len()],
-                    label,
-                    started.elapsed().as_secs_f64()
-                );
-                if let Some(preview) = preview {
-                    let width = display::terminal_width();
-                    let room = width.saturating_sub(label.chars().count() + 18).max(16);
-                    let preview: String = preview.chars().take(room).collect();
-                    line.push_str(" · ");
-                    line.push_str(
-                        &display::sanitize_terminal_text(&preview).replace(['\n', '\r'], " "),
+                if plain_thread {
+                    let line = plain_controls::spinner_frame(
+                        caps,
+                        frame,
+                        started.elapsed().as_secs_f64(),
+                        label,
+                        preview.as_deref(),
+                        // The step-layout width has a 20-column minimum. A
+                        // transient redraw must fit even in a narrower pane.
+                        crossterm::terminal::size()
+                            .ok()
+                            .map(|(w, _)| usize::from(w))
+                            .filter(|w| *w > 0)
+                            .unwrap_or_else(display::terminal_width)
+                            .saturating_sub(1)
+                            .max(1),
                     );
+                    let _ = write!(err, "{line}");
+                } else {
+                    // Erase the previous frame, then draw the current one.
+                    let mut line = format!(
+                        "\r\x1b[2K{} {} · {:.1} s",
+                        frames[frame % frames.len()],
+                        label,
+                        started.elapsed().as_secs_f64()
+                    );
+                    if let Some(preview) = preview {
+                        let width = display::terminal_width();
+                        let room = width.saturating_sub(label.chars().count() + 18).max(16);
+                        let preview: String = preview.chars().take(room).collect();
+                        line.push_str(" · ");
+                        line.push_str(
+                            &display::sanitize_terminal_text(&preview).replace(['\n', '\r'], " "),
+                        );
+                    }
+                    let _ = write!(err, "{line}");
                 }
-                let _ = write!(err, "{line}");
                 let _ = err.flush();
                 drop(err);
                 frame += 1;
@@ -265,6 +320,7 @@ impl Spinner {
             stop,
             handle: Some(handle),
             preview,
+            plain,
         })
     }
 
@@ -279,7 +335,11 @@ impl Spinner {
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
             let mut err = io::stderr().lock();
-            let _ = write!(err, "\r\x1b[2K");
+            if self.plain {
+                let _ = write!(err, "{}", plain_controls::spinner_erase());
+            } else {
+                let _ = write!(err, "\r\x1b[2K");
+            }
             let _ = err.flush();
         }
     }
@@ -348,9 +408,17 @@ impl PlainUi {
 
     /// Only the standalone plain CLI owns the session transcript. Ledger uses
     /// PlainUi separately for progress between cards and line prompts.
-    pub fn configure_transcript(&mut self, model: &str, cwd: Option<&std::path::Path>) {
+    pub fn configure_transcript(
+        &mut self,
+        model: &str,
+        cwd: Option<&std::path::Path>,
+        output_path: Option<&std::path::Path>,
+    ) {
         self.model_name = model.to_owned();
-        self.transcript = Some(super::plain_transcript::PlainTranscript::new(cwd));
+        self.transcript = Some(super::plain_transcript::PlainTranscript::new(
+            cwd,
+            output_path,
+        ));
     }
 
     /// Current model label shown by frontends (empty until the agent sets it).
@@ -426,7 +494,10 @@ impl PlainUi {
     pub fn show_pending_submission(&mut self, submission: &str) {
         self.stop_status();
         if self.show_submission && !submission.trim().is_empty() {
-            let mut lines = vec![String::new(), display::paint(self.caps, "1", "Submission:")];
+            let mut lines = vec![
+                String::new(),
+                display::paint(self.caps, THEME.bold, "Submission:"),
+            ];
             lines.extend(
                 submission
                     .trim_end()
@@ -465,7 +536,13 @@ impl PlainUi {
     fn show_command(&mut self, command: &str, risk: Option<&RiskAssessment>) {
         self.stop_status();
         if !self.shown_commands.contains(command) {
-            self.print_lines(&display::command_lines(command, self.caps));
+            let lines = if self.transcript.is_some() {
+                plain_controls::command_lines(command, self.caps, CommandMarker::Execution)
+            } else {
+                // Ledger/PlainUi without the plain transcript keeps its old line.
+                display::command_lines(command, self.caps)
+            };
+            self.print_lines(&lines);
         }
         if let Some(risk) = risk {
             self.show_risk(risk);
@@ -487,7 +564,14 @@ impl PlainUi {
 
     fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
         for command in commands {
-            self.print_lines(&display::command_lines(command, self.caps));
+            let lines = if self.transcript.is_some() {
+                // The complete literal action is repeated immediately above the
+                // approval wording, never hidden by a previous step.
+                plain_controls::command_lines(command, self.caps, CommandMarker::Approval)
+            } else {
+                display::command_lines(command, self.caps)
+            };
+            self.print_lines(&lines);
             self.shown_commands.insert(command.clone());
         }
         self.show_risk(risk);
@@ -544,6 +628,7 @@ impl UiSink for PlainUi {
         self.risk_shown = false;
         if let Some(transcript) = &mut self.transcript {
             transcript.reply_cost = None;
+            transcript.reply_metadata = None;
             return; // The header is printed when the reply and its actual cost arrive.
         }
         let elapsed = self.run_started.elapsed().as_secs();
@@ -566,14 +651,15 @@ impl UiSink for PlainUi {
             self.print_lines(&[format!(
                 "{} {}",
                 display::output_header(meta, self.caps),
-                display::paint(self.caps, "2", "in submission")
+                display::paint(self.caps, THEME.muted, "in submission")
             )]);
         }
     }
 
-    fn on_response_cost(&mut self, cost: Option<f64>) {
+    fn on_reply_usage(&mut self, cost: Option<f64>, response: Option<&serde_json::Value>) {
         if let Some(t) = &mut self.transcript {
             t.reply_cost = cost;
+            t.reply_metadata = Some(ResponseMetadata::from_response(&self.model_name, response));
         }
     }
 
@@ -611,33 +697,28 @@ impl UiSink for PlainUi {
                 }
                 self.print_lines(&[format!(
                     "{} {task}",
-                    display::paint(self.caps, "2", "task:")
+                    display::paint(self.caps, THEME.muted, "task:")
                 )]);
             }
             AgentEvent::QueryStarted { step, cost } => {
                 self.stop_status();
                 self.n_calls = step;
                 self.cost = cost;
-                self.spinner = Spinner::start(self.caps, "thinking");
+                self.spinner = Spinner::start(self.caps, "thinking", self.transcript.is_some());
             }
             AgentEvent::MessageAdded { role, content } => {
                 self.stop_status();
-                if let Some(t) = &self.transcript {
+                if let Some(t) = &mut self.transcript {
                     // Initial system + templated instance are saved unchanged, but are
                     // not user-visible replies. RunStarted supplies the real task.
                     if !t.started {
                         return;
                     }
-                    if role == "assistant" {
-                        self.print_lines(&super::plain_transcript::step(
-                            self.n_calls,
-                            t.reply_cost,
-                            &content,
-                            display::terminal_width(),
-                            self.caps,
-                        ));
-                        return;
+                    let lines = plain_message_lines(t, &role, &content, self.n_calls, self.caps);
+                    if !lines.is_empty() {
+                        self.print_lines(&lines);
                     }
+                    return;
                 }
                 match role.as_str() {
                     // The structured action list renders commands once; the
@@ -652,14 +733,16 @@ impl UiSink for PlainUi {
                     // as raw JSON here.
                     "tool" | "exit" => {}
                     _ => {
-                        let text = content.trim_end();
+                        let text = display::sanitize_terminal_text(&content);
+                        let text = text.trim_end();
                         if !text.is_empty() {
+                            let role = display::sanitize_terminal_text(&role).replace('\n', "?");
                             let mut lines =
                                 vec![String::new(), display::role_label(&role, self.caps)];
                             if role == "system" {
                                 lines.extend(
                                     text.lines()
-                                        .map(|line| display::paint(self.caps, "2", line)),
+                                        .map(|line| display::paint(self.caps, THEME.muted, line)),
                                 );
                             } else {
                                 lines.extend(text.lines().map(str::to_string));
@@ -673,7 +756,7 @@ impl UiSink for PlainUi {
                 self.show_command(&command, Some(&risk));
                 // Long-running commands get the same transient status line as a
                 // model wait; CommandFinished erases it.
-                self.spinner = Spinner::start(self.caps, "running");
+                self.spinner = Spinner::start(self.caps, "running", self.transcript.is_some());
             }
             AgentEvent::CommandOutputLine { line, .. } => {
                 if let Some(spinner) = &self.spinner {
@@ -698,33 +781,42 @@ impl UiSink for PlainUi {
                     timed_out,
                     lines,
                 };
+                if self.transcript.is_some() {
+                    // Resolve the location only when the renderer actually
+                    // omits lines. Restored diff headers can make every raw
+                    // line visible even when the raw output exceeds the tail.
+                    let caps = self.caps;
+                    let interactive = caps.interactive;
+                    let trajectory_path = self.trajectory_path.clone();
+                    let mut location = |_omitted: usize| {
+                        if interactive {
+                            self.full_output_location(&output)
+                                .map(super::plain_diff::OmissionLocation::FullOutput)
+                        } else {
+                            // A pipe has not saved this observation yet, so the
+                            // trajectory is a future location, not a verified
+                            // copy. Never create a duplicate temp file here.
+                            trajectory_path.as_ref().map(|path| {
+                                super::plain_diff::OmissionLocation::TrajectoryAfterStep(
+                                    path.display().to_string(),
+                                )
+                            })
+                        }
+                    };
+                    let lines = super::plain_diff::output(meta, &output, caps, &mut location)
+                        .unwrap_or_else(|| {
+                            super::plain_diff::output_lines(meta, &output, caps, &mut location)
+                        });
+                    self.print_lines(&lines);
+                    return;
+                }
                 let location = if lines <= display::PREVIEW_HEAD + display::PREVIEW_TAIL {
                     None
                 } else if self.caps.interactive {
                     self.full_output_location(&output)
                 } else {
-                    // No duplicate output files for pipes, CI or library users.
                     None
                 };
-                if self.transcript.is_some() {
-                    if let Some(lines) =
-                        super::plain_diff::output(meta, &output, self.caps, location.as_deref())
-                    {
-                        self.print_lines(&lines);
-                    } else {
-                        let mut lines = display::output_lines_with_location(
-                            meta,
-                            &output,
-                            self.caps,
-                            location.as_deref(),
-                        );
-                        for line in lines.iter_mut().skip(1) {
-                            *line = display::paint(self.caps, "2", line);
-                        }
-                        self.print_lines(&lines);
-                    }
-                    return;
-                }
                 self.print_lines(&display::output_lines_with_location(
                     meta,
                     &output,
@@ -814,22 +906,42 @@ impl UiSink for PlainUi {
             return ConfirmDecision::Run;
         }
 
-        // Approval cards must still see every real command before they choose.
-        self.show_approval_commands(commands, risk);
+        let plain = self.transcript.is_some();
+        // The plain transcript first shows the proposed batch, then repeats the
+        // complete literal commands immediately above every approval prompt.
+        // Legacy PlainUi/Ledger keeps its old once-before-the-loop preview.
+        if plain {
+            for command in commands {
+                self.show_command(command, None);
+            }
+        } else {
+            self.show_approval_commands(commands, risk);
+        }
 
         loop {
-            if risk.requires_typed_confirm {
+            if plain {
+                // Re-render the commands on every prompt so help or `/model`
+                // redraws cannot leave an approval without its pending actions.
+                self.show_approval_commands(commands, risk);
+                print!(
+                    "{}",
+                    plain_controls::approval_prompt(self.caps, commands.len(), risk)
+                );
+            } else if risk.requires_typed_confirm {
                 // bashcrab extra on top of mini: typed `y` for destructive.
-                // The command was already rendered once above.
                 print!(
                     "{} {}\n{} ",
-                    display::paint(self.caps, "1;33", "Execute destructive action?"),
                     display::paint(
                         self.caps,
-                        "2;33",
+                        THEME.approval_warning,
+                        "Execute destructive action?"
+                    ),
+                    display::paint(
+                        self.caps,
+                        THEME.risk,
                         &format!("[destructive: {} — type y to confirm]", risk.summary)
                     ),
-                    display::paint(self.caps, "1;33", ">")
+                    display::paint(self.caps, THEME.approval_warning, ">")
                 );
             } else {
                 // D064/D065 — mini InteractiveAgent confirm wording, coloured.
@@ -837,13 +949,13 @@ impl UiSink for PlainUi {
                     "{} {} {} or {} to show available commands\n{} ",
                     display::paint(
                         self.caps,
-                        "1;33",
+                        THEME.approval_warning,
                         &format!("Execute {} action(s)?", commands.len())
                     ),
-                    display::paint(self.caps, "32", "Enter to confirm,"),
-                    display::paint(self.caps, "31", "type comment to reject,"),
-                    display::paint(self.caps, "34", "/h"),
-                    display::paint(self.caps, "1;33", ">")
+                    display::paint(self.caps, THEME.green, "Enter to confirm,"),
+                    display::paint(self.caps, THEME.red, "type comment to reject,"),
+                    display::paint(self.caps, THEME.approval_help, "/h"),
+                    display::paint(self.caps, THEME.approval_warning, ">")
                 );
             }
             let _ = io::stdout().flush();
@@ -1222,6 +1334,58 @@ impl UiSink for PlainUi {
     }
 }
 
+fn plain_message_lines(
+    transcript: &mut super::plain_transcript::PlainTranscript,
+    role: &str,
+    content: &str,
+    step: u64,
+    caps: DisplayCaps,
+) -> Vec<String> {
+    if matches!(role, "tool" | "exit") {
+        return Vec::new();
+    }
+
+    // A format error is a user-role message carrying the failed reply's usage.
+    // Take it exactly once: the assistant path spends it on its own step, and
+    // the non-assistant path prints the same metadata as a separate header.
+    let reply_cost = transcript.reply_cost.take();
+    let reply_metadata = transcript.reply_metadata.take();
+    if role == "assistant" {
+        return super::plain_transcript::step(
+            step,
+            reply_cost,
+            reply_metadata.as_ref(),
+            content,
+            caps,
+        );
+    }
+
+    let has_reply_metadata = reply_cost.is_some() || reply_metadata.is_some();
+    let mut lines = if has_reply_metadata {
+        super::plain_transcript::step(step, reply_cost, reply_metadata.as_ref(), "", caps)
+    } else {
+        Vec::new()
+    };
+    let text = display::sanitize_terminal_text(content);
+    let text = text.trim_end();
+    if !text.is_empty() {
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let role = display::sanitize_terminal_text(role).replace('\n', "?");
+        lines.push(display::role_label(&role, caps));
+        if role == "system" {
+            lines.extend(
+                text.lines()
+                    .map(|line| display::paint(caps, THEME.muted, line)),
+            );
+        } else {
+            lines.extend(text.lines().map(str::to_string));
+        }
+    }
+    lines
+}
+
 fn trajectory_contains_output(path: &std::path::Path, output: &str) -> bool {
     // Never read a device, FIFO, or large previous run to locate a preview.
     if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024) {
@@ -1291,6 +1455,97 @@ fn read_user_line_raw() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hostile_format_error_sample(caps: DisplayCaps) -> String {
+        let mut transcript = super::super::plain_transcript::PlainTranscript::new(None, None);
+        transcript.started = true;
+        transcript.reply_cost = Some(0.0003);
+        transcript.reply_metadata = Some(ResponseMetadata {
+            model: Some("synthetic/plain".into()),
+            input_tokens: Some(12),
+            output_tokens: Some(34),
+            total_tokens: Some(46),
+        });
+        plain_message_lines(
+            &mut transcript,
+            "us\x1b[31mer\nname",
+            "**format** `feedback`\nsafe \x1b]0;title\x07 \u{202e}rtl",
+            1,
+            caps,
+        )
+        .join("\n")
+    }
+
+    #[test]
+    fn non_assistant_format_error_color_snapshot() {
+        insta::assert_snapshot!(
+            "plain_non_assistant_format_error_ansi",
+            hostile_format_error_sample(DisplayCaps::ansi())
+        );
+    }
+
+    #[test]
+    fn non_assistant_format_error_no_color_snapshot() {
+        insta::assert_snapshot!(
+            "plain_non_assistant_format_error_no_color",
+            hostile_format_error_sample(DisplayCaps::plain())
+        );
+    }
+
+    #[test]
+    fn non_assistant_messages_sanitize_content_and_role_name() {
+        let mut transcript = super::super::plain_transcript::PlainTranscript::new(None, None);
+        transcript.started = true;
+        let lines = plain_message_lines(
+            &mut transcript,
+            "us\x1b[31mer\nname",
+            "safe \x1b[31mred\x1b[0m \u{202e}rtl \x07bell",
+            1,
+            DisplayCaps::plain(),
+        );
+        let text = lines.join("\n");
+        assert!(!text.contains('\x1b'), "{text:?}");
+        assert!(!text.contains('\u{202e}'), "{text:?}");
+        assert!(!text.contains('\x07'), "{text:?}");
+        assert!(text.contains("User?name:"), "{text:?}");
+        assert!(text.contains("safe red ?rtl ?bell"), "{text:?}");
+    }
+
+    #[test]
+    fn format_error_pending_usage_renders_once_without_assistant_markdown() {
+        let mut transcript = super::super::plain_transcript::PlainTranscript::new(None, None);
+        transcript.started = true;
+        transcript.reply_cost = Some(0.0003);
+        transcript.reply_metadata = Some(ResponseMetadata {
+            model: Some("synthetic/plain".into()),
+            input_tokens: Some(12),
+            output_tokens: Some(34),
+            total_tokens: Some(46),
+        });
+        let feedback = "**format** `feedback`";
+        let first = plain_message_lines(&mut transcript, "user", feedback, 1, DisplayCaps::ansi());
+        let rendered = first.join("\n");
+        assert!(rendered.contains("step 1"), "{rendered:?}");
+        assert!(rendered.contains("$0.0003"), "{rendered:?}");
+        assert!(rendered.contains("synthetic/plain"), "{rendered:?}");
+        assert!(rendered.contains("12 in · 34 out tokens"), "{rendered:?}");
+        assert!(rendered.contains(feedback), "{rendered:?}");
+        assert!(!rendered.contains("\x1b[1mformat"), "{rendered:?}");
+        assert!(!rendered.contains("\x1b[36mfeedback"), "{rendered:?}");
+        assert_eq!(transcript.reply_cost, None);
+        assert_eq!(transcript.reply_metadata, None);
+
+        let later = plain_message_lines(
+            &mut transcript,
+            "user",
+            "later feedback",
+            2,
+            DisplayCaps::ansi(),
+        );
+        let later = later.join("\n");
+        assert!(!later.contains("step 2"), "{later:?}");
+        assert!(!later.contains("synthetic/plain"), "{later:?}");
+    }
 
     #[test]
     fn change_snapshots_are_opt_in_for_visible_interactive_uis() {
@@ -1387,5 +1642,57 @@ mod tests {
         assert_ne!(location, trajectory.display().to_string());
         assert!(std::path::Path::new(&location).exists());
         std::fs::remove_file(location).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod response_metadata_tests {
+    use super::ResponseMetadata;
+    use serde_json::json;
+
+    #[test]
+    fn response_metadata_accepts_chat_and_responses_usage_aliases() {
+        let chat = json!({"usage": {
+            "prompt_tokens": 12,
+            "completion_tokens": 34,
+            "total_tokens": 46
+        }});
+        let metadata = ResponseMetadata::from_response("synthetic/plain", Some(&chat));
+        assert_eq!(metadata.model.as_deref(), Some("synthetic/plain"));
+        assert_eq!(metadata.input_tokens, Some(12));
+        assert_eq!(metadata.output_tokens, Some(34));
+        assert_eq!(metadata.total_tokens, Some(46));
+
+        let responses = json!({"usage": {
+            "input_tokens": 1,
+            "output_tokens": 2,
+            "total_tokens": 3
+        }});
+        let metadata = ResponseMetadata::from_response("synthetic/plain", Some(&responses));
+        assert_eq!(metadata.input_tokens, Some(1));
+        assert_eq!(metadata.output_tokens, Some(2));
+        assert_eq!(metadata.total_tokens, Some(3));
+    }
+
+    #[test]
+    fn response_metadata_preserves_zero_and_missing_counts() {
+        let zero = json!({"usage": {"input_tokens": 0, "output_tokens": 0}});
+        let metadata = ResponseMetadata::from_response("model", Some(&zero));
+        assert_eq!(metadata.input_tokens, Some(0));
+        assert_eq!(metadata.output_tokens, Some(0));
+        assert_eq!(metadata.total_tokens, None);
+
+        let missing = json!({"usage": {"total_tokens": null}});
+        let metadata = ResponseMetadata::from_response("model", Some(&missing));
+        assert_eq!(metadata.input_tokens, None);
+        assert_eq!(metadata.output_tokens, None);
+        assert_eq!(metadata.total_tokens, None);
+        assert_eq!(
+            ResponseMetadata::from_response("model", None),
+            ResponseMetadata {
+                model: Some("model".into()),
+                ..ResponseMetadata::default()
+            }
+        );
     }
 }

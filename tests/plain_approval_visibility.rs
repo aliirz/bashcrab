@@ -79,14 +79,11 @@ fn check_approval_display(message: Value, commands: &[&str]) {
         stdout[..prompt].contains("step 1 · $1.0000"),
         "step header must stay visible before approval:\n{stdout}"
     );
-    // The structured command is rendered once, before the prompt, without the
-    // assistant's fenced copy leaking into the transcript.
+    // The proposal and the approval preview both show the literal action.
+    // Nothing repeats the proposed command after this rejected approval.
     for command in commands {
-        assert_eq!(
-            stdout.matches(command).count(),
-            1,
-            "command {command:?} must be shown exactly once before approval:\n{stdout}"
-        );
+        assert_eq!(stdout[..prompt].matches(command).count(), 2, "{stdout}");
+        assert!(!stdout[prompt..].contains(command), "{stdout}");
     }
     for command in commands {
         assert!(

@@ -1,0 +1,12 @@
+---
+source: src/agent/plain_transcript.rs
+expression: "finish_with_worktree(DisplayCaps::plain())"
+---
+
+OK Submitted · 1 step · $0.0003 · 00:12
+  main <HASH> (no new commits)
+  Net file changes (start → finish, includes commits):
+  tracked.txt | 2 +-
+  1 file changed, 1 insertion(+), 1 deletion(-)
+  trajectory: /tmp/bashcrab fixture/it's a run.traj.json
+  inspect: bashcrab-extra inspect '/tmp/bashcrab fixture/it'"'"'s a run.traj.json'
