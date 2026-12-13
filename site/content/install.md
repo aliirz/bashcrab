@@ -1,14 +1,21 @@
 +++
 title = "Install"
 weight = 1
-description = "Build bashcrab from source on macOS or Linux and connect a model. No published package yet."
+description = "Build bashcrab from source on macOS or Linux. Connect a model. No published package yet."
 +++
 
-<p class="lede">Build from source on macOS or Linux. There is no published package yet.</p>
+<p class="lede">Build bashcrab from source on macOS or Linux. There is no published package yet.</p>
 
 ## Build from this repository
 
-Check `rustc --version` for **1.89 or newer**. System packages older than 1.89 will fail to build — use [rustup](https://rustup.rs/).
+Check `rustc --version`. You need **1.89 or newer**.
+
+CAUTION: System packages older than 1.89 fail the build. Install Rust with [rustup](https://rustup.rs/).
+
+1. Clone this repository.
+2. Switch to `main`.
+3. Install the binary with Cargo.
+4. Check the version.
 
 ```sh
 git clone https://github.com/aliirz/bashcrab
@@ -22,21 +29,23 @@ bashcrab --version
 cargo install bashcrab --locked
 and keep the source build for people tracking main. -->
 
-If your shell cannot find the command, add Cargo’s binary directory (usually `~/.cargo/bin`) to your `PATH`.
+If the shell does not find `bashcrab`, add `~/.cargo/bin` to your `PATH`.
 
-Shell completion covers the flags and config names:
+Install shell completion for flags and config names:
 
 ```sh
 bashcrab --install-completion
 ```
 
-`--show-completion` prints the script instead of installing it, for a shell it does not detect.
+`--show-completion` prints the script. Use it when the shell is not detected.
 
 ## Connect a model
 
-On a terminal, the first interactive run asks for your setup. When no model is configured, bashcrab fetches OpenRouter's public model list and lets you pick one, then asks for `OPENROUTER_API_KEY` if the environment does not already have it. Both choices go into the global `.env` file.
+On the first interactive run in a terminal, bashcrab asks for setup.
 
-Change the default later with `/model` at a prompt, or manage the file with `bashcrab-extra`:
+If no model is set, bashcrab loads the OpenRouter public model list. Select a model. If `OPENROUTER_API_KEY` is missing, bashcrab asks for the key. Both values go into the global `.env` file.
+
+Change the default later with `/model` at a prompt. Or manage the file with `bashcrab-extra`:
 
 ```sh
 bashcrab-extra config setup
@@ -44,20 +53,27 @@ bashcrab-extra config set OPENROUTER_API_KEY sk-or-...
 bashcrab-extra config path
 ```
 
-Keys in your shell environment also work. Keep them out of your checkout. Use a model ID available to your account; model calls can incur charges.
+You can also set keys in the shell environment. Do not put keys in your checkout.
 
-The model name chooses the provider, and each provider reads its own key. An `openrouter/` prefix sends the request to OpenRouter with `OPENROUTER_API_KEY`; `openai/`, `anthropic/`, `gemini/` and `deepseek/` go straight to those providers with `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and so on.
+WARNING: Model calls can incur charges. Use a model ID that your account can use.
+
+The model name selects the provider. Each provider reads its own key.
+
+- `openrouter/` uses `OPENROUTER_API_KEY`.
+- `openai/`, `anthropic/`, `gemini/`, and `deepseek/` use that provider key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and so on).
 
 ```sh
 bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
   -t "List the test directories in this checkout"
 ```
 
-Start in a disposable checkout. Local commands run with your permissions. The terminal shows plain output by default; add `--tui` for the [Ledger](@/ledger.md) while you learn what the agent runs.
+WARNING: Local commands run with your permissions. Start in a disposable checkout.
+
+The terminal shows plain output by default. Pass `--tui` for the [Ledger](@/ledger.md).
 
 ## Troubleshooting
 
-- **Rust version**: `rustc --version` must report 1.89 or newer.
-- **Command not found**: ensure `~/.cargo/bin` is on `PATH`, then open a new shell.
-- **Model / key errors**: confirm the model ID your account can use, and that the matching `*_API_KEY` is set (`bashcrab-extra config path`).
-- **Pinned docs**: this manual tracks `main`. After a tagged release, prefer the tag’s notes over older commit hashes.
+1. **Rust version.** Run `rustc --version`. The version must be 1.89 or newer.
+2. **Command not found.** Put `~/.cargo/bin` on `PATH`. Open a new shell.
+3. **Model or key errors.** Check the model ID and the matching `*_API_KEY`. Run `bashcrab-extra config path`.
+4. **Pinned docs.** This manual tracks `main`. After a tagged release, use the tag notes.

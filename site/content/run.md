@@ -1,18 +1,21 @@
 +++
 title = "Unattended runs"
 weight = 3
-description = "Use bashcrab run for plain output, save a trajectory, and read exit codes."
+description = "Use bashcrab run for plain output. Save a trajectory. Read exit codes."
 +++
 
-<p class="lede"><code>bashcrab run</code> is the non-interactive entry point and always prints plain output.</p>
+<p class="lede"><code>bashcrab run</code> is the non-interactive entry point. It always prints plain output.</p>
 
-Plain output is also the default for an interactive task when you omit `--tui`. Plain output and unattended execution are separate choices: the agent still asks before each command unless you pass `-y`. Assistant replies appear in scrollback before each approval and stay there after you finish.
+Omit `--tui` on an interactive task to get plain output by default. Plain output and unattended execution are separate. Pass `-y` to skip approval. Without `-y`, the agent asks before each command. Assistant replies show in scrollback before each approval. They stay after you finish.
 
 {{ figure(src="/img/run-example.png", alt="Terminal output of bashcrab run with two steps, a submission line that says tests passed, and a Submitted summary with trajectory path.", caption="Unattended plain output from a deterministic fixture (`bashcrab run -y`).", width="985", height="680") }}
 
 ## An unattended run
 
-Set up a model first. Run this in a disposable checkout: `-y` lets the agent execute commands without asking you.
+WARNING: `-y` lets the agent run commands without approval. Use a disposable checkout.
+
+1. Set up a model.
+2. Run the command below in a disposable checkout.
 
 ```sh
 bashcrab run -t "Run the existing tests and report failures" \
@@ -20,15 +23,31 @@ bashcrab run -t "Run the existing tests and report failures" \
   -y --step-limit 12 --cost-limit 1 -o run.traj.json
 ```
 
-Useful flags: `-t` task, `-m` model, `-c` config overlay, `-o` trajectory path, `-y` yolo, `--tui` / `--no-tui`, `-l` / `--cost-limit`, `--step-limit`, `--environment-class` (`local` or `docker`). Run `bashcrab --help` for the rest.
+Common flags:
 
-Long output prints its first and last five lines. In a terminal, the run names a `full output:` path for the rest; piped runs write no separate file. That file is a private `bashcrab-output-*` file in the system temp directory, so remove it once you have read it. Set `NO_COLOR=1` to turn off colour.
+| Flag | Meaning |
+|------|---------|
+| `-t` | Task |
+| `-m` | Model |
+| `-c` | Config overlay |
+| `-o` | Trajectory path |
+| `-y` | Yolo (no approval) |
+| `--tui` / `--no-tui` | Ledger or plain output |
+| `-l` / `--cost-limit` | Cost limit |
+| `--step-limit` | Step limit |
+| `--environment-class` | `local` or `docker` |
+
+Run `bashcrab --help` for the full list.
+
+Long output prints the first five lines and the last five lines. In a terminal, the run names a `full output:` path for the rest. Piped runs do not write that file. The file is a private `bashcrab-output-*` file in the system temp directory. Remove it after you read it. Set `NO_COLOR=1` to turn off colour.
 
 ## Trajectories
 
-`-o` sets the path for the JSON trajectory. The format tag is `mini-swe-agent-1.1`, so mini’s inspector can read it. Check the file for private paths, file contents and command output before sharing it.
+`-o` sets the path for the JSON trajectory. The format tag is `mini-swe-agent-1.1`. The mini inspector can read that format.
 
-A short fixture excerpt from this repository (`tests/fixtures/sample.traj.json`):
+WARNING: Check the file for private paths, file contents, and command output before you share it.
+
+Fixture excerpt from this repository (`tests/fixtures/sample.traj.json`):
 
 ```json
 {
@@ -48,12 +67,14 @@ A short fixture excerpt from this repository (`tests/fixtures/sample.traj.json`)
 }
 ```
 
-The completion sentinel is `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. Inspect a saved file with `bashcrab-extra inspect` when you want a terminal view.
+The completion sentinel is `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. Inspect a saved file with `bashcrab-extra inspect`.
 
 ## Exit codes
 
-- **0**: the run ended through the agent loop: submitted, step or cost limit reached, repeated response-format errors, or time limit reached.
-- **1**: an uncaught error ended the process.
-- **130**: Ctrl+C escaped the interrupt prompt. The trajectory is saved without an exit message.
+| Code | Meaning |
+|------|---------|
+| **0** | The run ended in the agent loop: submitted, step or cost limit, repeated format errors, or time limit. |
+| **1** | An uncaught error ended the process. |
+| **130** | Ctrl+C left the interrupt prompt. The trajectory is saved without an exit message. |
 
-A limit or an interruption still leaves a saved trajectory, so you can read where the run stopped.
+A limit or an interrupt still saves a trajectory. Read the file to see where the run stopped.
