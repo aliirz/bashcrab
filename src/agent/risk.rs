@@ -74,7 +74,7 @@ const ORDER: [RiskKind; 6] = [
 /// is only a path. An unknown command gets no label.
 pub fn assess_risk(command: &str) -> RiskAssessment {
     let mut found = Vec::new();
-    assess_into(command, &mut found);
+    assess_into(command, &mut found, 0);
     let kinds: Vec<RiskKind> = ORDER.into_iter().filter(|k| found.contains(k)).collect();
     if kinds.is_empty() {
         return RiskAssessment::safe();
@@ -90,21 +90,80 @@ pub fn assess_risk(command: &str) -> RiskAssessment {
     }
 }
 
-fn assess_into(source: &str, kinds: &mut Vec<RiskKind>) {
-    for simple in split_commands(source) {
-        if simple.writes {
-            kinds.push(RiskKind::WritesFiles);
+/// Deepest nesting of substitutions, `sh -c` scripts and heredoc scripts that is read.
+const MAX_DEPTH: usize = 64;
+
+fn assess_into(source: &str, kinds: &mut Vec<RiskKind>, depth: usize) {
+    let commands = split_commands(source, depth);
+    for (i, simple) in commands.iter().enumerate() {
+        kinds.extend(&simple.redirects);
+        classify(&simple.words, kinds, depth);
+        if simple.bodies.is_empty() {
+            continue;
         }
-        classify(&simple.words, kinds);
+        // A heredoc is a script when its command, or a later command in the
+        // same pipeline, is a shell.
+        let mut last = i;
+        while commands[last].pipe_out && last + 1 < commands.len() {
+            last += 1;
+        }
+        let script = commands[i..=last].iter().any(|c| reads_script(&c.words));
+        for (body, quoted) in &simple.bodies {
+            if script {
+                assess_into(body, kinds, depth + 1);
+            } else if !quoted {
+                assess_substitutions(body, kinds, depth + 1);
+            }
+        }
     }
 }
 
-/// One simple command: its words with quotes removed, and whether one of its
-/// redirections writes a real file.
+/// Classify only the `$(...)` and backtick commands in text that is otherwise data.
+fn assess_substitutions(text: &str, kinds: &mut Vec<RiskKind>, depth: usize) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (start, end) = match chars[i] {
+            '\\' => {
+                i += 2;
+                continue;
+            }
+            '$' if chars.get(i + 1) == Some(&'(') => (i + 2, closing_paren(&chars, i + 2)),
+            '`' => (i + 1, closing_backtick(&chars, i + 1)),
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        let inner: String = chars[start..end].iter().collect();
+        assess_into(&inner, kinds, depth);
+        i = end + 1;
+    }
+}
+
+/// Risk of writing to `path`. The standard streams are harmless. Any other
+/// device node is overwritten, so it counts as a delete.
+fn write_risk(path: &str) -> Option<RiskKind> {
+    match path {
+        "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty" => None,
+        _ if path.starts_with("/dev/fd/") => None,
+        _ if path.starts_with("/dev/") && !path.starts_with("/dev/shm/") => Some(RiskKind::Deletes),
+        _ => Some(RiskKind::WritesFiles),
+    }
+}
+
+/// One simple command: its words with quotes removed, plus its redirections.
 #[derive(Default)]
 struct Simple {
     words: Vec<String>,
-    writes: bool,
+    /// Risk of each redirection that writes.
+    redirects: Vec<RiskKind>,
+    /// Standard output goes to the next command through `|`.
+    pipe_out: bool,
+    /// Heredocs not read yet: delimiter, `<<-`, quoted delimiter.
+    heredocs: Vec<(String, bool, bool)>,
+    /// Heredoc bodies, and whether the delimiter was quoted.
+    bodies: Vec<(String, bool)>,
 }
 
 /// What the next finished word means.
@@ -123,8 +182,12 @@ struct Splitter {
     out: Vec<Simple>,
     current: Simple,
     word: Option<String>,
+    /// The word in progress had a quote or a backslash.
+    quoted: bool,
     pending: Pending,
-    heredocs: Vec<(String, bool)>,
+    /// Commands in `out` whose heredoc bodies start after the next newline.
+    unread: Vec<usize>,
+    depth: usize,
 }
 
 impl Splitter {
@@ -133,16 +196,17 @@ impl Splitter {
     }
 
     fn end_word(&mut self) {
+        let quoted = std::mem::take(&mut self.quoted);
         let Some(word) = self.word.take() else {
             return;
         };
         match std::mem::take(&mut self.pending) {
             Pending::Argument => self.current.words.push(word),
-            Pending::WriteTarget => {
-                self.current.writes |= !word.starts_with("/dev/");
-            }
+            Pending::WriteTarget => self.current.redirects.extend(write_risk(&word)),
             Pending::ReadTarget => {}
-            Pending::Heredoc(strip_tabs) => self.heredocs.push((word, strip_tabs)),
+            Pending::Heredoc(strip_tabs) => {
+                self.current.heredocs.push((word, strip_tabs, quoted));
+            }
         }
     }
 
@@ -150,15 +214,18 @@ impl Splitter {
         self.end_word();
         self.pending = Pending::Argument;
         let simple = std::mem::take(&mut self.current);
-        if simple.writes || !simple.words.is_empty() {
-            self.out.push(simple);
+        if !simple.heredocs.is_empty() {
+            self.unread.push(self.out.len());
+        } else if simple.words.is_empty() && simple.redirects.is_empty() {
+            return;
         }
+        self.out.push(simple);
     }
 
     /// `$(...)` and backticks run their own command list.
     fn substitution(&mut self, inner: &[char]) {
         let inner: String = inner.iter().collect();
-        self.out.extend(split_commands(&inner));
+        self.out.extend(split_commands(&inner, self.depth + 1));
         self.push('$');
     }
 }
@@ -201,27 +268,39 @@ fn closing_backtick(chars: &[char], start: usize) -> usize {
 
 /// Split shell source into simple commands.
 ///
-/// shortcut: heredoc bodies are skipped even when a shell reads them, and
-/// `case`/`for` syntax is not modelled. Use a real shell parser if a label
-/// has to cover those.
-fn split_commands(source: &str) -> Vec<Simple> {
+/// shortcut: `case` and `for` syntax is not modelled, and nesting deeper than
+/// `MAX_DEPTH` is not read. Use a real shell parser if a label has to cover those.
+fn split_commands(source: &str, depth: usize) -> Vec<Simple> {
+    if depth > MAX_DEPTH {
+        return Vec::new();
+    }
     let chars: Vec<char> = source.chars().collect();
     let at = |i: usize| chars.get(i).copied();
-    let mut s = Splitter::default();
+    let mut s = Splitter {
+        depth,
+        ..Splitter::default()
+    };
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         i += 1;
         match c {
             '\\' => {
-                // A backslash-newline continues the line.
+                s.quoted = true;
                 match at(i) {
+                    // A backslash-newline continues the line.
                     Some('\n') | None => {}
+                    // `\$(` is literal text, not a substitution.
+                    Some('$') if at(i + 1) == Some('(') => {
+                        s.push('$');
+                        i = closing_paren(&chars, i + 2);
+                    }
                     Some(next) => s.push(next),
                 }
                 i += 1;
             }
             '\'' => {
+                s.quoted = true;
                 s.word.get_or_insert_with(String::new);
                 while let Some(next) = at(i) {
                     i += 1;
@@ -232,6 +311,7 @@ fn split_commands(source: &str) -> Vec<Simple> {
                 }
             }
             '"' => {
+                s.quoted = true;
                 s.word.get_or_insert_with(String::new);
                 while let Some(next) = at(i) {
                     i += 1;
@@ -275,22 +355,30 @@ fn split_commands(source: &str) -> Vec<Simple> {
             ' ' | '\t' | '\r' => s.end_word(),
             '\n' => {
                 s.end_command();
-                for (delimiter, strip_tabs) in std::mem::take(&mut s.heredocs) {
-                    while i < chars.len() {
-                        let end = chars[i..]
-                            .iter()
-                            .position(|&next| next == '\n')
-                            .map_or(chars.len(), |offset| i + offset);
-                        let line: String = chars[i..end].iter().collect();
-                        i = (end + 1).min(chars.len());
-                        let line = if strip_tabs {
-                            line.trim_start_matches('\t')
-                        } else {
-                            line.as_str()
-                        };
-                        if line.trim_end_matches('\r') == delimiter {
-                            break;
+                for index in std::mem::take(&mut s.unread) {
+                    for (delimiter, strip_tabs, quoted) in
+                        std::mem::take(&mut s.out[index].heredocs)
+                    {
+                        let mut body = String::new();
+                        while i < chars.len() {
+                            let end = chars[i..]
+                                .iter()
+                                .position(|&next| next == '\n')
+                                .map_or(chars.len(), |offset| i + offset);
+                            let line: String = chars[i..end].iter().collect();
+                            i = (end + 1).min(chars.len());
+                            let line = if strip_tabs {
+                                line.trim_start_matches('\t')
+                            } else {
+                                line.as_str()
+                            };
+                            if line.trim_end_matches('\r') == delimiter {
+                                break;
+                            }
+                            body.push_str(line);
+                            body.push('\n');
                         }
+                        s.out[index].bodies.push((body, quoted));
                     }
                 }
             }
@@ -302,6 +390,10 @@ fn split_commands(source: &str) -> Vec<Simple> {
                     i += 1;
                 }
                 s.pending = Pending::WriteTarget;
+            }
+            '|' if at(i) != Some('|') && (i < 2 || chars[i - 2] != '|') => {
+                s.current.pipe_out = true;
+                s.end_command();
             }
             ';' | '&' | '|' | '(' | ')' => s.end_command(),
             '>' | '<' => {
@@ -383,52 +475,72 @@ fn has_force(words: &[String]) -> bool {
             .any(|w| w == "--force" || w.starts_with("--force-"))
 }
 
-/// Classify one simple command by its command word and subcommand.
-fn classify(mut words: &[String], kinds: &mut Vec<RiskKind>) {
-    use RiskKind::*;
+const SUDO_VALUED: &[&str] = &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"];
 
-    // Assignments, shell keywords and wrappers come before the command word.
-    loop {
-        let Some(first) = words.first() else {
-            return;
-        };
-        words = match first.as_str() {
-            "{" | "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" => &words[1..],
-            "command" | "builtin" | "exec" | "nohup" | "time" | "env" => {
-                skip_flags(&words[1..], &["-u"])
-            }
-            "timeout" => {
-                let rest = skip_flags(&words[1..], &["-s", "-k"]);
-                rest.get(1..).unwrap_or_default()
-            }
-            first if is_assignment(first) => &words[1..],
+/// Strip assignments, shell keywords and wrapper commands in front of the command word.
+fn unwrap_command(mut words: &[String]) -> &[String] {
+    while let Some((first, rest)) = words.split_first() {
+        words = match first.rsplit('/').next().unwrap_or_default() {
+            "{" | "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" => rest,
+            "command" | "builtin" | "exec" | "nohup" | "time" | "setsid" => skip_flags(rest, &[]),
+            // `env -S` carries a whole command line. `classify` reads it.
+            "env" if !rest.iter().any(|w| w == "-S") => skip_flags(rest, &["-u", "-C"]),
+            "nice" => skip_flags(rest, &["-n"]),
+            "ionice" => skip_flags(rest, &["-c", "-n"]),
+            "stdbuf" => skip_flags(rest, &["-i", "-o", "-e"]),
+            "parallel" => skip_flags(rest, &["-j"]),
+            "timeout" => skip_flags(rest, &["-s", "-k"]).get(1..).unwrap_or_default(),
+            _ if is_assignment(first) => rest,
             _ => break,
         };
     }
-    let name = words[0]
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_lowercase();
-    let args = &words[1..];
+    words
+}
+
+/// A command that runs its standard input, or a heredoc, as shell source.
+fn reads_script(words: &[String]) -> bool {
+    let mut words = unwrap_command(words);
+    while let Some((first, args)) = words.split_first() {
+        match first.rsplit('/').next().unwrap_or_default() {
+            "sudo" | "doas" => words = unwrap_command(skip_flags(args, SUDO_VALUED)),
+            "sh" | "bash" | "zsh" | "dash" | "eval" | "ssh" | "source" | "." => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Classify one simple command by its command word and subcommand.
+fn classify(words: &[String], kinds: &mut Vec<RiskKind>, depth: usize) {
+    use RiskKind::*;
+
+    let Some((first, args)) = unwrap_command(words).split_first() else {
+        return;
+    };
+    let name = first.rsplit('/').next().unwrap_or_default().to_lowercase();
     let subcommand = skip_flags(args, &[]).first().map_or("", String::as_str);
 
     match name.as_str() {
         "sudo" | "doas" => {
             kinds.push(Sudo);
-            classify(
-                skip_flags(
-                    args,
-                    &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"],
-                ),
-                kinds,
-            );
+            classify(skip_flags(args, SUDO_VALUED), kinds, depth);
         }
+        // Only reached with `-S`: the rest is one command line.
+        "env" => {
+            if let Some(i) = args.iter().position(|a| a == "-S") {
+                assess_into(&args[i + 1..].join(" "), kinds, depth + 1);
+            }
+        }
+        "watch" => assess_into(&skip_flags(args, &["-n"]).join(" "), kinds, depth + 1),
         "rm" | "rmdir" | "unlink" | "shred" => kinds.push(Deletes),
         _ if name.starts_with("mkfs") => kinds.push(Deletes),
         "touch" | "mkdir" | "cp" | "mv" | "install" | "chmod" | "chown" | "chgrp" | "ln"
         | "tee" | "truncate" | "patch" | "vi" | "vim" | "nvim" | "nano" => kinds.push(WritesFiles),
-        "dd" if args.iter().any(|a| a.starts_with("of=")) => kinds.push(WritesFiles),
+        "dd" => kinds.extend(
+            args.iter()
+                .filter_map(|a| a.strip_prefix("of="))
+                .filter_map(write_risk),
+        ),
         "sed" if has_short(args, 'i') || args.iter().any(|a| a.starts_with("--in-place")) => {
             kinds.push(WritesFiles)
         }
@@ -451,13 +563,14 @@ fn classify(mut words: &[String], kinds: &mut Vec<RiskKind>) {
                         .iter()
                         .position(|a| a == ";" || a == "+")
                         .map_or(args.len(), |offset| i + 1 + offset);
-                    classify(&args[i + 1..end], kinds);
+                    classify(&args[i + 1..end], kinds, depth);
                 }
             }
         }
         "xargs" => classify(
             skip_flags(args, &["-I", "-n", "-P", "-L", "-d", "-s", "-E"]),
             kinds,
+            depth,
         ),
         "sh" | "bash" | "zsh" | "dash" => {
             let script = args
@@ -465,17 +578,18 @@ fn classify(mut words: &[String], kinds: &mut Vec<RiskKind>) {
                 .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))
                 .and_then(|i| args.get(i + 1));
             if let Some(script) = script {
-                assess_into(script, kinds);
+                assess_into(script, kinds, depth + 1);
             }
         }
-        "eval" => assess_into(&args.join(" "), kinds),
+        "eval" => assess_into(&args.join(" "), kinds, depth + 1),
         "curl" | "wget" | "nc" | "ncat" | "ssh" | "scp" | "sftp" | "rsync" | "telnet" | "ftp"
         | "gh" => kinds.push(Network),
         "python" | "python3" if args.len() > 1 && args[0] == "-m" && args[1] == "pip" => {
-            classify(&args[1..], kinds)
+            classify(&args[1..], kinds, depth)
         }
+        "uv" if subcommand == "pip" => classify(skip_flags(args, &[]), kinds, depth),
         "pip" | "pip3" | "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "apt" | "apt-get" | "brew"
-        | "gem" | "go" => {
+        | "gem" | "go" | "uv" | "poetry" => {
             let installs: &[&str] = match name.as_str() {
                 "pip" | "pip3" => &["install", "download"],
                 "npm" | "pnpm" | "yarn" | "bun" => {
@@ -483,6 +597,8 @@ fn classify(mut words: &[String], kinds: &mut Vec<RiskKind>) {
                 }
                 "cargo" => &["install", "add", "update", "fetch"],
                 "go" => &["get", "install"],
+                "uv" => &["add"],
+                "poetry" => &["install", "add", "update"],
                 "gem" => &["install", "update"],
                 _ => &["install", "update", "upgrade", "dist-upgrade"],
             };
@@ -490,7 +606,13 @@ fn classify(mut words: &[String], kinds: &mut Vec<RiskKind>) {
                 kinds.extend([Network, WritesFiles]);
             }
         }
-        "git" => classify_git(skip_flags(args, &["-C", "-c"]), kinds),
+        "git" => classify_git(
+            skip_flags(
+                args,
+                &["-C", "-c", "--git-dir", "--work-tree", "--namespace"],
+            ),
+            kinds,
+        ),
         _ => {}
     }
 }
@@ -504,7 +626,13 @@ fn classify_git(words: &[String], kinds: &mut Vec<RiskKind>) {
     match subcommand.as_str() {
         "push" => {
             kinds.push(GitPush);
-            if has_force(args) {
+            // `+ref`, `:ref` and `--delete` rewrite or remove a remote ref.
+            if has_force(args)
+                || has_short(args, 'd')
+                || args
+                    .iter()
+                    .any(|a| a == "--delete" || a.starts_with(['+', ':']))
+            {
                 kinds.push(GitForce);
             }
         }
@@ -624,12 +752,69 @@ mod tests {
         ("perl -pi -e 's/a/b/' file", "writes files"),
         ("touch new.txt", "writes files"),
         ("dd if=/dev/zero of=disk.img", "writes files"),
+        // a heredoc is a script only when a shell reads it
+        ("bash <<'EOF'\nrm -rf /\nEOF", "deletes"),
+        ("cat <<EOF | sh\nrm -rf /\nEOF", "deletes"),
+        (
+            "cat <<EOF | tee log | sudo sh\nrm -rf /\nEOF",
+            "deletes, sudo, writes files",
+        ),
+        (
+            "sudo bash <<-EOF\n\tcurl example.com\n\tEOF",
+            "sudo, network",
+        ),
+        ("ssh host <<EOF\nrm -rf /\nEOF", "deletes, network"),
+        ("cat <<EOF\n$(rm -rf /)\nEOF", "deletes"),
+        ("cat <<EOF\n`rm -rf /`\nEOF", "deletes"),
+        ("cat <<'EOF'\n$(rm -rf /)\nEOF", ""),
+        ("cat <<'EOF' > f\nrm -rf /\nEOF", "writes files"),
+        ("cat <<EOF | grep x\nrm -rf /\nEOF", ""),
+        // wrappers in front of the command word
+        ("nice -n 5 rm -rf x", "deletes"),
+        ("ionice -c 3 rm x", "deletes"),
+        ("stdbuf -o0 rm x", "deletes"),
+        ("stdbuf -o 0 rm x", "deletes"),
+        ("setsid rm x", "deletes"),
+        ("env -C /tmp rm x", "deletes"),
+        ("env -S 'rm x'", "deletes"),
+        ("watch -n 5 'rm x'", "deletes"),
+        ("parallel -j 4 rm ::: a b", "deletes"),
+        ("nice ls", ""),
+        ("git --git-dir .git pull", "network, writes files"),
+        ("git --work-tree . --namespace n status", ""),
+        // writing to a device node destroys it
+        ("echo x > /dev/sda", "deletes"),
+        ("cat f > /dev/nvme0n1", "deletes"),
+        ("dd if=a of=/dev/sda", "deletes"),
+        ("echo x > /dev/tty", ""),
+        ("echo x > /dev/stderr", ""),
+        ("echo x > /dev/fd/3", ""),
+        ("echo x > /dev/shm/cache", "writes files"),
+        // a push that rewrites or removes a remote ref
+        ("git push origin +main", "git push, git force"),
+        ("git push origin --delete old", "git push, git force"),
+        ("git push origin :old", "git push, git force"),
+        ("git push -u origin feature", "git push"),
+        ("uv pip install requests", "network, writes files"),
+        ("uv add requests", "network, writes files"),
+        ("uv run pytest", ""),
+        ("poetry install", "network, writes files"),
+        ("poetry add requests", "network, writes files"),
+        (r"echo \$(rm x)", ""),
         // unknown commands get no label
         ("python script.py", ""),
         ("./run.sh --delete-everything", ""),
         ("", ""),
         ("echo 'unterminated", ""),
     ];
+
+    #[test]
+    fn deep_nesting_does_not_overflow_the_stack() {
+        assert!(assess_risk(&"$(".repeat(5000)).kinds.is_empty());
+        assert!(assess_risk(&"`".repeat(5001)).kinds.is_empty());
+        let nested = format!("{}rm x{}", "$(".repeat(8), ")".repeat(8));
+        assert_eq!(assess_risk(&nested).summary, "deletes");
+    }
 
     #[test]
     fn classifies_by_command_word() {
