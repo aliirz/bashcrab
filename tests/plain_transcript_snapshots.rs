@@ -11,14 +11,17 @@ use nix::pty::openpty;
 use regex::Regex;
 use serde_json::json;
 use std::fs::File;
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
 const BRANCH: &str = "plain-fixture";
 const REPLY_COST: f64 = 0.0003;
@@ -127,85 +130,57 @@ fn replies() -> Vec<String> {
     ]
 }
 
-/// Minimal HTTP/1.1 loopback model. The deterministic test model has a fixed
-/// $1 call price, so real $0.0003 usage costs come from an offline local socket.
-fn loopback_model(replies: Vec<String>) -> (String, thread::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let handle = thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut served = 0usize;
-        while served < replies.len() && Instant::now() < deadline {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    if serve_reply(stream, &replies[served]) {
-                        served += 1;
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(5));
-                }
-                Err(_) => break,
-            }
-        }
-    });
-    (url, handle)
+/// Loopback model served by wiremock. Each POST is keyed by arrival order, and
+/// the expectation bounds the whole run to exactly one call per fixed reply.
+struct SequenceResponder {
+    replies: Vec<String>,
+    calls: Arc<AtomicUsize>,
 }
 
-fn serve_reply(mut stream: TcpStream, content: &str) -> bool {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let mut request = Vec::new();
-    let mut chunk = [0u8; 4096];
-    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-        match stream.read(&mut chunk) {
-            // An idle/preconnected socket is not a model request.
-            Ok(0) | Err(_) if request.is_empty() => return false,
-            Ok(0) | Err(_) => panic!("incomplete fixture HTTP request"),
-            Ok(read) => request.extend_from_slice(&chunk[..read]),
-        }
+impl Respond for SequenceResponder {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            call < self.replies.len(),
+            "model called {} times; only {} replies are scripted",
+            call + 1,
+            self.replies.len()
+        );
+        ResponseTemplate::new(200).set_body_json(json!({
+            "id": "chatcmpl-plain-loopback",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "synthetic/plain",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": self.replies[call]}
+            }],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 1,
+                "total_tokens": 2,
+                "cost": REPLY_COST
+            }
+        }))
     }
-    // Drain the complete POST before closing the socket. Closing with unread
-    // bytes can reset the connection and discard an otherwise valid reply.
-    let end = request.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    let payload_len = std::str::from_utf8(&request[..end])
-        .unwrap()
-        .lines()
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
-        .map(|(_, v)| v.trim().parse::<usize>().unwrap())
-        .unwrap();
-    assert!(payload_len < 1_000_000);
-    let remaining = (end + payload_len).saturating_sub(request.len());
-    stream.read_exact(&mut vec![0; remaining]).unwrap();
-    let body = json!({
-        "id": "chatcmpl-plain-loopback",
-        "object": "chat.completion",
-        "created": 1,
-        "model": "synthetic/plain",
-        "choices": [{
-            "index": 0,
-            "finish_reason": "stop",
-            "message": {"role": "assistant", "content": content}
-        }],
-        "usage": {
-            "prompt_tokens": 1,
-            "completion_tokens": 1,
-            "total_tokens": 2,
-            "cost": REPLY_COST
-        }
-    })
-    .to_string();
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    stream.write_all(response.as_bytes()).unwrap();
-    stream.flush().unwrap();
-    true
+}
+
+async fn loopback_model(replies: Vec<String>) -> MockServer {
+    let server = MockServer::start().await;
+    let expected = replies.len();
+    let responder = SequenceResponder {
+        replies,
+        calls: Arc::new(AtomicUsize::new(0)),
+    };
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(responder)
+        .expect(expected as u64)
+        .named("plain transcript fixed reply sequence")
+        .mount(&server)
+        .await;
+    server
 }
 
 fn write_config(fixture: &Fixture, base_url: &str) {
@@ -266,6 +241,10 @@ fn spawn_cli(fixture: &Fixture, no_color: bool) -> CliRun {
         .env("MSWEA_CONFIGURED", "true")
         .env("TERM", "xterm")
         .env("COLUMNS", "80")
+        // The child runs with a cleared environment, so an inherited coverage
+        // profile path is not present here. Direct any instrumented child's
+        // profile into the disposable fixture home, never into the Git repo.
+        .env("LLVM_PROFILE_FILE", fixture.home.path().join("%p.profraw"))
         .env("PATH", "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
         .current_dir(&fixture.repo)
         .arg("-c")
@@ -504,24 +483,38 @@ fn assert_transcript(fixture: &Fixture, output: &str, color: bool) {
     }
 }
 
-#[test]
-fn plain_transcript_golden_snapshots() {
+fn assert_no_unexpected_repo_artifacts(fixture: &Fixture) {
+    let status = git(
+        &fixture.repo,
+        &["status", "--porcelain", "--untracked-files=all"],
+    );
+    assert!(
+        status.stdout.is_empty(),
+        "fixture repo has unexpected artifacts:\n{}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_transcript_golden_snapshots() {
     let fixture = fixture();
     let replies = replies();
 
-    let (color_url, color_server) = loopback_model(replies.clone());
-    write_config(&fixture, &color_url);
+    let color_server = loopback_model(replies.clone()).await;
+    write_config(&fixture, &color_server.uri());
     let color = spawn_cli(&fixture, false).finish();
-    color_server.join().unwrap();
+    color_server.verify().await;
+    assert_no_unexpected_repo_artifacts(&fixture);
     assert_transcript(&fixture, &color, true);
     insta::assert_snapshot!("plain_transcript_color", normalize(&fixture, &color));
 
     // Restore the disposable test repo to its starting commit for the second run.
     git(&fixture.repo, &["reset", "--hard", &fixture.head]);
-    let (no_color_url, no_color_server) = loopback_model(replies);
-    write_config(&fixture, &no_color_url);
+    let no_color_server = loopback_model(replies).await;
+    write_config(&fixture, &no_color_server.uri());
     let no_color = spawn_cli(&fixture, true).finish();
-    no_color_server.join().unwrap();
+    no_color_server.verify().await;
+    assert_no_unexpected_repo_artifacts(&fixture);
     assert_transcript(&fixture, &no_color, false);
     insta::assert_snapshot!("plain_transcript_no_color", normalize(&fixture, &no_color));
 }
