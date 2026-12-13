@@ -7,14 +7,25 @@ Plain output is the default. Pass `--tui` to open the Ledger instead; it needs a
 
 ## At a pending command
 
-- **Enter** approves an ordinary command in confirm mode.
-- **e** opens the command for editing.
-- **r** rejects it. **i** lets you give the agent an instruction.
-- For a command marked destructive, type **y** to confirm. Enter alone does not approve it.
+The approval field takes text first. **Enter** on an empty field runs the command. Type a comment and press Enter to reject the command with that note.
+
+Press **Tab** on the empty field to enter shortcut mode, then:
+
+- **e** edits the command. **r** rejects it. **i** sends an instruction instead.
+- **m** cycles confirm, step, yolo and human.
+- **y** copies the command when it is not destructive; **Shift-Y** runs it and switches to yolo.
+
+For a command marked destructive, neither Enter nor **Shift-Y** is enough. Type **y** and then press Enter. The card says so when you try.
 
 ## During the run
 
-Use **j** and **k** to scroll; **o** toggles folded output. The status line shows the mode, step count, cost and working directory. Review the history before approving the next action: files persist, but a `cd` in one command does not carry over to the next.
+Use **j** and **k** to scroll; **o** toggles folded output. The status line shows the mode, step count, cost and working directory. While the agent waits, the status line keeps reporting progress.
+
+After a command in a local Git worktree, the Ledger shows a unified diff of small text files the command changed. It compares the files immediately before and after that command, so your earlier edits do not appear as new work. Binary files, symlinks, sensitive paths and incomplete snapshots are skipped. Container and remote commands get no diff.
+
+Long output collapses to its first and last five lines. Follow the `full output:` path for the rest.
+
+Review the history before approving the next action: files persist, but a `cd` in one command does not carry over to the next.
 
 Confirm is the starting mode. **m** cycles the display through confirm, step, yolo and human. Without `--tui`, the same modes print as plain output.
 

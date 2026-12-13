@@ -28,7 +28,11 @@ Later values override earlier ones. For one setting, you can pass `-c mini.yaml 
 
 ## What goes where
 
-`agent` holds prompts, limits and the interaction mode. `model` holds the model name, class and provider settings. `environment` controls command execution, including the timeout. Use `mini_textbased.yaml` instead of `mini.yaml` for fenced shell commands rather than native tool calls.
+`agent` holds prompts, limits and the interaction mode. `model` holds the model name, class and provider settings. `environment` controls command execution, including the timeout.
+
+For fenced shell commands instead of native tool calls, pass both the config and the class: `-c mini_textbased.yaml --model-class litellm_textbased`. The file alone changes the prompts and leaves the model class on tool calls.
+
+A custom `base_url` sends the matching provider credential to that URL. Point it at a trusted endpoint, and use a gateway key rather than a production key.
 
 The default model class is `litellm`, which routes by the model-name prefix. Set `model_class` to `openrouter` to use the native OpenRouter client instead. An unknown value fails with the list of accepted classes.
 

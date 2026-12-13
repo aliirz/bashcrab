@@ -12,7 +12,7 @@ Check `rustc --version` for **1.89 or newer**. The checkout below matches this e
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach 9c31de0
+git switch --detach e3e8e04
 cargo install --path . --locked
 bashcrab --version
 ```

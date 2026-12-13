@@ -15,6 +15,8 @@ bashcrab run -t "Run the existing tests and report failures" \
   -y --step-limit 12 --cost-limit 1 -o run.traj.json
 ```
 
+Long output prints its first and last five lines. In a terminal, the run names a `full output:` path for the rest; piped runs write no separate file. That file is a private `bashcrab-output-*` file in the system temp directory, so remove it once you have read it. Set `NO_COLOR=1` to turn off colour.
+
 `-o` sets the path for the JSON trajectory. Its `mini-swe-agent-1.1` format lets you inspect the messages after the process exits. Check it for private paths, file contents and command output before sharing it.
 
 ## Exit codes
