@@ -1,0 +1,15 @@
+# Plain transcript revision
+
+Scope: update the existing `ux/plain-output` PR against `main` (`a7a884a`); do not merge. Make real commands easy to review and their results easy to find without changing what the agent sends, saves, approves, or executes. The Ledger is not being restyled.
+
+1. Start with a dim `model · mode · repo (branch)` and `task:` containing the user's task. Do not render the initial system/instance templates. Keep them in the trajectory.
+2. Put the dim step metadata on its own line, followed by normal-weight assistant reasoning, a barred and syntax-highlighted command, and its result. Keep existing success/failure marks and per-command worktree diffs.
+3. Show the last five output lines on success or fifteen on failure/timeout. Place the number omitted and the full-output location **above** the tail. Retain the current private storage policy; don't write duplicate output files for piped runs.
+4. Render unified diffs in command results with red/green lines and line numbers. For a clipped diff, show the applicable file and hunk headers as context outside the body-line budget; don't repeat a header already visible. A strict tail loses the file/line context; printing the entire final hunk can flood the screen. Ali selected the bounded tail plus headers.
+5. Show model, provider-reported tokens (or unavailable), and actual reply cost in the step metadata. Keep sub-cent costs visible in both step and total. Don't estimate missing usage, change billing, or query the model again.
+6. At finish show status, steps, cost, elapsed time, HEAD transition, relevant Git file-change stats, trajectory path, and a copyable, shell-quoted `bashcrab-extra inspect` invocation. Distinguish pre-existing worktree edits from this run's changes. Remote environments don't use host Git. Diagnostic Git reads must not execute worktree filters or affect the run.
+7. At approval put all proposed commands immediately above mini's existing wording, with a left bar and accent `>`. Repeat the command intentionally at approval, not in the execution result. Destructive actions still require typed `y`. Render commands literally, never as Markdown.
+8. Render light Markdown in assistant prose: bold, inline code, bullets and fenced blocks. Preserve code text, whitespace, and unmatched markup. Strip untrusted terminal controls before styling. `NO_COLOR` must retain legible structure without SGR.
+9. Plain renderer colors come from one theme. A spinner frame and final erase each use paired synchronized-output controls on a capable TTY. Elapsed time advances while waiting; no animation, synchronized-output controls or color escapes on redirected output. Do not change Ledger's theme.
+
+Acceptance: paired color and `NO_COLOR` snapshots cover all nine items, including deterministic spinner frames/clock and both tail sizes. Exercise PTY redraw/cleanup, approval wording and complete command visibility, non-TTY escape-free output, and existing mini parity. Refresh same-task terminal evidence. Run fmt, clippy, full Rust tests and CI on the updated PR head. No parity test changes.
