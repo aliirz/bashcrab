@@ -24,11 +24,11 @@ expression: content
 │Read the README                                                                                   │
 │$ cat README.md                                                                                   │
 │risk: looks safe                                                                                  │
-│[Enter] run   [e] edit   [r] reject   [i] instruct   Shift-Y yolo                                 │
+│[Enter] run · type feedback to reject · Tab shortcuts                                             │
 │                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ────────────────────────────────────────────────────────────────────────────────────────────────────
->   (? help · m mode · o fold · Space pause)
+confirm> type text to reject · Enter on empty runs · Tab shortcuts
 
  anthropic/claude-sonnet… │ step 3/50 ░░░░░░░░ │ $0.120/$3.00 │ CONFIRM │ 01:35 │ /tmp/proj (main)

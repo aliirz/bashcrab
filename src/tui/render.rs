@@ -35,6 +35,18 @@ pub fn draw_ledger(frame: &mut Frame<'_>, state: &LedgerState) {
 
     if state.help_visible {
         draw_help_overlay(frame, area);
+    } else if let Some(help) = state
+        .status_flash
+        .as_deref()
+        .filter(|s| s.starts_with("Current mode:"))
+    {
+        // Slash help spans several lines; the two-line input field would hide the commands.
+        let popup = centered(area, 90, 10);
+        frame.render_widget(ratatui::widgets::Clear, popup);
+        frame.render_widget(
+            Paragraph::new(help).block(Block::default().borders(Borders::ALL).title(" /h ")),
+            popup,
+        );
     }
 
     if matches!(state.phase, Phase::Summary { .. }) {
@@ -154,10 +166,12 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 } else {
                     format!("risk: {}", p.risk.summary)
                 };
-                let actions = if p.awaiting_typed_y {
-                    "[y] confirm destructive   [e] edit   [r] reject   [i] instruct   Shift-Y yolo"
+                let actions = if state.shortcut_mode {
+                    "shortcut mode · [Enter] run · [e] edit · [r] reject · [i] instruct · [m] mode · Tab text"
+                } else if p.awaiting_typed_y {
+                    "type y then Enter to confirm destructive · type feedback to reject · Tab shortcuts"
                 } else {
-                    "[Enter] run   [e] edit   [r] reject   [i] instruct   Shift-Y yolo"
+                    "[Enter] run · type feedback to reject · Tab shortcuts"
                 };
                 let body = vec![
                     Line::from(Span::styled(
@@ -219,6 +233,17 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 )),
             ],
         ),
+        Phase::ConfirmMultiline => (
+            " multiline reject note ",
+            BLUE,
+            vec![
+                Line::from(state.input_buf.clone()),
+                Line::from(Span::styled(
+                    "type lines · [Esc] then [Enter] submit · [Esc] toggles arming",
+                    Style::default().fg(MUTED),
+                )),
+            ],
+        ),
         Phase::HumanCommand => (
             " human mode ",
             BLUE,
@@ -259,6 +284,24 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             (format!("{label}> "), state.input_buf.clone())
         }
         Phase::EditCommand => ("edit> ".into(), state.input_buf.clone()),
+        Phase::ConfirmMultiline => (
+            "multiline> ".into(),
+            if state.input_buf.is_empty() {
+                state.status_flash.clone().unwrap_or_default()
+            } else {
+                state.input_buf.clone()
+            },
+        ),
+        Phase::Confirm => (
+            "confirm> ".into(),
+            if state.input_buf.is_empty() {
+                state.status_flash.clone().unwrap_or_else(|| {
+                    "type text to reject · Enter on empty runs · Tab shortcuts".into()
+                })
+            } else {
+                state.input_buf.clone()
+            },
+        ),
         Phase::HumanCommand => ("human> ".into(), state.input_buf.clone()),
         _ => {
             let chip = "";
@@ -270,11 +313,19 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         }
     };
 
-    let line = Line::from(vec![
-        Span::styled(prefix, Style::default().fg(ORANGE)),
-        Span::raw(text),
-    ]);
-    let para = Paragraph::new(line).block(Block::default().borders(Borders::TOP));
+    let mut lines = Vec::new();
+    for (i, part) in text.split('\n').enumerate() {
+        let p = if i == 0 {
+            prefix.clone()
+        } else {
+            " ".repeat(prefix.chars().count())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(p, Style::default().fg(ORANGE)),
+            Span::raw(part.to_string()),
+        ]));
+    }
+    let para = Paragraph::new(lines).block(Block::default().borders(Borders::TOP));
     frame.render_widget(para, area);
 }
 
@@ -348,9 +399,11 @@ fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
 fn draw_help_overlay(frame: &mut Frame<'_>, area: Rect) {
     let help = "\
  keys
- Enter run · e edit · Ctrl-E $EDITOR · r reject · i instruct
+ Approval is text entry: Enter on empty runs, typed text rejects, Tab shortcuts.
+ Enter run · e edit · Ctrl-E $EDITOR · r reject · i instruct (shortcut mode)
  Shift-Y run + YOLO · m cycle mode · Space pause · o fold output
  j/k or ↑↓ select step · y copy command · ? help · Ctrl-C×2 quit
+ /y yolo · /c confirm · /u human · /h help · /m multiline reject note
  Ledger only (no visual/-v UI) · j on summary exports trajectory path
  Esc/q/? closes this help
 ";

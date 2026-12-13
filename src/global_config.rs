@@ -77,7 +77,7 @@ openai/gpt-5.4 or openai/gpt-5.4-mini (OPENAI_API_KEY)\n\
 gemini/gemini-3-pro-preview (GEMINI_API_KEY)\n\n\
 Note: Please always include the provider (e.g., \"openai/\") in the model name.\n\n\
 You can leave any setting blank to skip it.\n\n\
-More information at https://mini-swe-agent.com/latest/quickstart/\n\
+More information at https://github.com/aliirz/bashcrab#readme\n\
 To find the best model, check the leaderboard at https://swebench.com/\n";
 
 /// D081 — note shown before API key prompts.
@@ -175,7 +175,11 @@ pub fn print_startup() {
             .unwrap_or_default()
             .is_empty()
     {
-        println!("This is mini-swe-agent version {}.\nCheck the v2 migration guide at https://klieret.short.gy/mini-v2-migration\nLoading global config from '{}'", crate::MINI_VERSION, global_config_file().display());
+        println!(
+            "bashcrab {}\nLoading global config from '{}'",
+            crate::VERSION,
+            global_config_file().display()
+        );
     }
 }
 

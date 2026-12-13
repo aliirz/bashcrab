@@ -68,6 +68,7 @@ fn check_approval_display(message: Value, commands: &[&str]) {
     );
 
     let prompt = stdout.find("Execute 1 action(s)?").expect(&stdout);
+    assert!(stdout[..prompt].contains("bashcrab (step 1, $0.00):"));
     for command in commands {
         assert!(
             stdout[..prompt].contains(command),

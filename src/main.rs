@@ -21,9 +21,9 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(
     name = "bashcrab",
-    about = "Run mini-SWE-agent in your local environment.
+    about = "Run bashcrab in your local environment.
 
-More information about the usage: https://mini-swe-agent.com/latest/usage/mini/",
+Usage guide: https://github.com/aliirz/bashcrab#readme",
     version,
     disable_help_subcommand = true
 )]
@@ -39,15 +39,15 @@ struct Cli {
     #[arg(short = 'm', long = "model", global = true)]
     model: Option<String>,
 
-    /// Model class to use (e.g., 'litellm' or 'minisweagent.models.litellm_model.LitellmModel')
+    /// Model class to use (e.g., 'litellm' or 'openrouter')
     #[arg(long = "model-class", global = true, help_heading = "Advanced")]
     model_class: Option<String>,
 
-    /// Agent class to use (e.g., 'interactive' or 'minisweagent.agents.interactive.InteractiveAgent')
+    /// Agent class to use (e.g., 'interactive' or 'default')
     #[arg(long = "agent-class", global = true, help_heading = "Advanced")]
     agent_class: Option<String>,
 
-    /// Environment class to use (e.g., 'local' or 'minisweagent.environments.local.LocalEnvironment')
+    /// Environment class to use (e.g., 'local' or 'docker')
     #[arg(long = "environment-class", global = true, help_heading = "Advanced")]
     environment_class: Option<String>,
 

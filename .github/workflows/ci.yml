@@ -143,9 +143,7 @@ jobs:
           BASHCRAB_SMOKE_MODEL: ${{ vars.BASHCRAB_SMOKE_MODEL }}
           BASHCRAB_SMOKE_COST_LIMIT: "0.05"
           BASHCRAB_SMOKE_OUT: ${{ github.workspace }}/target/smoke
-        run: |
-          export BASHCRAB_SMOKE_MODEL="${BASHCRAB_SMOKE_MODEL:-openrouter/auto}"
-          bash scripts/live_smoke.sh
+        run: bash scripts/live_smoke.sh
       - uses: actions/upload-artifact@v4
         if: steps.key.outputs.present == 'true'
         with:

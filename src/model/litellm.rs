@@ -246,6 +246,18 @@ impl LitellmModel {
                 }
             }
         }
+        // D026: LiteLLM treats Anthropic's api_base as a host root and appends
+        // `/v1/messages`; liter-llm appends only `/messages`. Normalize a bare
+        // origin here, while keeping an explicit `/v1` (or any other path) as is.
+        if provider_env_var_for_model(&config) == Some("ANTHROPIC_API_KEY") {
+            if let Some(url) = config
+                .base_url
+                .as_deref()
+                .and_then(anthropic_bare_origin_base)
+            {
+                config.base_url = Some(url);
+            }
+        }
         // Move the credential out of serializable kwargs before saving config.
         let explicit_key = resolve_api_key(&config);
         config.model_kwargs.remove("api_key");
@@ -737,6 +749,15 @@ impl LitellmModel {
 
 fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
     let mut api_key = resolve_api_key(config);
+    // liter-llm's OpenAI `base_url` route is a generic OpenAI-compatible
+    // provider with no env key of its own, so load the prefix's provider key
+    // here. Anthropic keeps its env key in liter-llm, but loading it by the
+    // same explicit route keeps both prefixes on one credential rule.
+    if api_key.is_empty() && config.base_url.is_some() {
+        if let Some(env_var) = provider_env_var_for_model(config) {
+            api_key = std::env::var(env_var).unwrap_or_default();
+        }
+    }
     if api_key.is_empty() && config.model_name.starts_with("openrouter/") {
         api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
@@ -789,6 +810,51 @@ fn resolve_api_key(config: &LitellmConfig) -> String {
         }
     }
     String::new()
+}
+
+/// The built-in provider key for a model whose routing is still the provider
+/// named by its `provider/` prefix. Bare model names stay on liter-llm's normal
+/// default routing, and a custom provider (including a generic
+/// `custom_llm_provider` override) owns its own credential instead of receiving
+/// an unrelated built-in key.
+fn provider_env_var_for_model(config: &LitellmConfig) -> Option<&'static str> {
+    let (prefix, _) = config.model_name.split_once('/')?;
+    let env_var = match prefix {
+        "openai" => "OPENAI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        _ => return None,
+    };
+    if let Some(Value::String(custom)) = config.model_kwargs.get("custom_llm_provider") {
+        if !custom.is_empty() && custom != prefix {
+            return None;
+        }
+    }
+    if config.providers.as_ref().is_some_and(|providers| {
+        providers.iter().any(|provider| {
+            provider.model_prefixes.iter().any(|model_prefix| {
+                !model_prefix.is_empty() && config.model_name.starts_with(model_prefix.as_str())
+            })
+        })
+    }) {
+        return None;
+    }
+    Some(env_var)
+}
+
+/// D026: a bare origin such as `http://127.0.0.1:8000` has no endpoint path.
+/// Anthropic's default root already includes `/v1`, so add it before liter-llm
+/// appends `/messages`. A URL with an explicit path is left untouched.
+fn anthropic_bare_origin_base(base_url: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(base_url).ok()?;
+    if url.path() != "/"
+        || !matches!(url.scheme(), "http" | "https")
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    url.set_path("/v1");
+    Some(url.to_string())
 }
 
 fn maybe_load_registry(path: Option<&Path>) -> Result<()> {

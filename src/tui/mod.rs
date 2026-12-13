@@ -15,14 +15,16 @@ use crate::agent::{
 };
 use async_trait::async_trait;
 use crossterm::cursor::Show;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
-use std::io::{self, Stdout};
+use std::io::{self, Stdout, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -40,7 +42,7 @@ impl TerminalGuard {
         // Install restoration before any subsequent fallible initialization.
         let restore = TerminalRestore;
         let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
+        execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
         let backend = CrosstermBackend::new(stdout);
         let terminal = Terminal::new(backend)?;
         Ok(Self {
@@ -59,13 +61,23 @@ impl TerminalGuard {
 impl Drop for TerminalRestore {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            Show
+        );
     }
 }
 
 #[async_trait]
 impl UiSink for LedgerUi {
     fn on_event(&mut self, event: AgentEvent) {
+        // Ledger cards replace the screen. Between cards (YOLO, whitelisted
+        // commands, model waits), leave permanent plain progress in scrollback.
+        if self.state.pending.is_none() {
+            self.live_progress.on_event(event.clone());
+        }
         self.state.handle_event(event);
     }
 
@@ -108,6 +120,18 @@ impl UiSink for LedgerUi {
     }
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
+        // The submit command is reported as Submitted before CommandFinished,
+        // so show its captured output here for the permanent scrollback.
+        if self.state.pending.is_none() && !submission.trim().is_empty() {
+            let lines: Vec<&str> = submission.lines().collect();
+            for line in lines.iter().take(20) {
+                println!("  {line}");
+            }
+            if lines.len() > 20 {
+                println!("  … ({} more lines)", lines.len() - 20);
+            }
+            let _ = io::stdout().flush();
+        }
         let mut prompt = self.line_prompt();
         let result = prompt.on_agent_wants_to_finish(submission).await;
         self.finish_line_prompt(&prompt);
@@ -189,9 +213,14 @@ impl LedgerUi {
                         }
 
                         if let Some(decision) = self.state.handle_key(key) {
+                            // Make slash/mode messages visible before leaving the card.
+                            if self.state.status_flash.is_some() {
+                                let _ = guard.draw(&self.state);
+                            }
                             return decision;
                         }
                     }
+                    Ok(Event::Paste(text)) => self.state.handle_paste(&text),
                     Ok(Event::Resize(_, _)) => {}
                     Err(error) => return self.approval_failed(error),
                     _ => {}

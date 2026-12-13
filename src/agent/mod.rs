@@ -564,7 +564,14 @@ impl DefaultAgent {
                 )
             };
             let decision = self.ui.confirm_command(&thought, &display, &risk).await;
-            // Batch confirm never edits a single command string; ignore Edit body.
+            // An edit to a combined preview is not approval of the original actions.
+            let decision = match decision {
+                ConfirmDecision::Edit(_) if actions.len() > 1 => ConfirmDecision::Reject(
+                    "Ledger cannot edit multiple actions at once. Propose one action at a time."
+                        .into(),
+                ),
+                other => other,
+            };
             let mut scratch = display.clone();
             if let Err(e) = self
                 .apply_confirm_decision(decision, &display, &mut scratch)

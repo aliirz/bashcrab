@@ -161,7 +161,7 @@ enum ConfigAction {
 
 fn print_help() {
     // D436: mini-extra docstring list (no args / -h / unknown).
-    println!("This is the central entry point for all extra commands from mini-swe-agent.\n");
+    println!("bashcrab-extra: configuration, trajectory inspection, and benchmarks.\n");
     println!("Available sub-commands:\n");
     println!("  config: Manage the global config file");
     println!("  inspect or i or inspector: Run inspector (browse trajectories)");
