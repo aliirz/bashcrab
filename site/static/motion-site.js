@@ -1,5 +1,5 @@
 /**
- * Subtle Motion.dev enhancements for the field manual.
+ * Subtle Motion.dev enhancements for the field manual (pinned ESM build).
  * Progressive enhancement: content is visible without this module.
  * Respects prefers-reduced-motion and avoids layout shift.
  */

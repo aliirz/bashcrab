@@ -1,7 +1,7 @@
 +++
 title = "Cookbook"
 weight = 5
-description = "Run the library example and mix models, Docker and template variables."
+description = "Run the hello_world example and a few mix-and-match recipes from the repo."
 +++
 
 <p class="lede">The <code>hello_world</code> example runs the agent loop without the Ledger.</p>

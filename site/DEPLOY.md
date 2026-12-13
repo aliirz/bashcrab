@@ -3,7 +3,7 @@
 The workflow at `.github/workflows/pages.yml` runs when someone starts it by
 hand. Confirm DNS and Pages settings before the first public deploy.
 
-Publish when `main` is the product these pages describe.
+Publish when `main` matches what these pages describe.
 
 ## One-time setup
 

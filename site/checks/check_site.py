@@ -7,7 +7,7 @@ import sys
 SITE = Path(__file__).resolve().parents[1]
 errors = []
 
-# Core routes plus compare / CLI / trajectories added for the launch manual.
+# Overview plus the field-manual pages (compare is a light README/BENCHMARKS digest).
 ROUTES = (
     '',
     'install',
@@ -16,8 +16,6 @@ ROUTES = (
     'config',
     'cookbook',
     'compare',
-    'cli',
-    'trajectories',
 )
 
 for section in ROUTES:

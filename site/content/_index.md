@@ -1,12 +1,12 @@
 +++
 title = "Overview"
-description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. Approve each command in plain scrollback or the Ledger TUI."
+description = "A bash-only coding agent in Rust, inspired by mini-swe-agent. The harness Ali uses day to day — plain scrollback or the Ledger TUI."
 sort_by = "weight"
 +++
 
 <p class="lede">Inspired by <a href="https://mini-swe-agent.com/latest/">mini-swe-agent</a>. Written in Rust.</p>
 
-Give bashcrab a task in your checkout. It prints plain output by default and asks before each command. Add `--tui` for the Ledger, where you can read the next command, edit it, or send the agent back with a note before anything runs.
+bashcrab is a personal coding harness: give it a task in your checkout, read what it wants to run, and approve each command. Plain output is the default. Add `--tui` for the Ledger, where you can edit a command or send a note back before anything runs. Others are welcome to use it; the pages here are mainly so you can see how it works.
 
 {{ figure(src="/img/plain-scrollback.png", alt="Terminal transcript of bashcrab in plain mode: the agent proposes cat README.md, waits for Enter to confirm, then prints the README and submits a short answer.", caption="Plain scrollback from a deterministic fixture run — no API key. Each command still asks before it runs.", width="985", height="680") }}
 
@@ -49,10 +49,10 @@ bashcrab --tui -m openrouter/anthropic/claude-sonnet-4.5 \
 
 The default configuration asks the model for a bash tool call. Each command starts in its own shell. Approve commands in the [Ledger](@/ledger.md), or save a trajectory with an [unattended run](@/run.md).
 
-## Why bashcrab
+## Next to mini
 
-See [Compare](@/compare.md) for how bashcrab sits next to mini-swe-agent on language, UI, environments and cold start. Claims there come from this repository’s README and `BENCHMARKS.md` only.
+A short, factual table lives on [Compare](@/compare.md) — language, UI, environments, and cold-start numbers from this repo’s README and `BENCHMARKS.md`. No claims beyond that.
 
-## Read the manual
+## Manual
 
-[Config](@/config.md) explains layering. [CLI](@/cli.md) lists the flags. [Trajectories](@/trajectories.md) shows the saved JSON. The [Cookbook](@/cookbook.md) runs the agent from Rust.
+[Install](@/install.md) · [Ledger](@/ledger.md) · [Unattended runs](@/run.md) · [Config](@/config.md) · [Cookbook](@/cookbook.md)

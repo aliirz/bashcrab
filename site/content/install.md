@@ -1,10 +1,10 @@
 +++
 title = "Install"
 weight = 1
-description = "Build bashcrab from source on macOS or Linux and connect a model."
+description = "Build bashcrab from source on macOS or Linux and connect a model. No published package yet."
 +++
 
-<p class="lede">Build bashcrab from source on macOS or Linux. There is no published package yet.</p>
+<p class="lede">Build from source on macOS or Linux. There is no published package yet.</p>
 
 ## Build from this repository
 

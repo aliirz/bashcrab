@@ -20,9 +20,35 @@ bashcrab run -t "Run the existing tests and report failures" \
   -y --step-limit 12 --cost-limit 1 -o run.traj.json
 ```
 
+Useful flags: `-t` task, `-m` model, `-c` config overlay, `-o` trajectory path, `-y` yolo, `--tui` / `--no-tui`, `-l` / `--cost-limit`, `--step-limit`, `--environment-class` (`local` or `docker`). Run `bashcrab --help` for the rest.
+
 Long output prints its first and last five lines. In a terminal, the run names a `full output:` path for the rest; piped runs write no separate file. That file is a private `bashcrab-output-*` file in the system temp directory, so remove it once you have read it. Set `NO_COLOR=1` to turn off colour.
 
-`-o` sets the path for the JSON trajectory. Its `mini-swe-agent-1.1` format lets you inspect the messages after the process exits. Check it for private paths, file contents and command output before sharing it. See [Trajectories](@/trajectories.md) for a short example.
+## Trajectories
+
+`-o` sets the path for the JSON trajectory. The format tag is `mini-swe-agent-1.1`, so mini’s inspector can read it. Check the file for private paths, file contents and command output before sharing it.
+
+A short fixture excerpt from this repository (`tests/fixtures/sample.traj.json`):
+
+```json
+{
+  "info": {
+    "model_stats": { "instance_cost": 0.01, "api_calls": 2 },
+    "exit_status": "Submitted",
+    "submission": "ok"
+  },
+  "messages": [
+    { "role": "user", "content": "List files." },
+    {
+      "role": "assistant",
+      "content": "```mswea_bash_command\nls -la\n```"
+    }
+  ],
+  "trajectory_format": "mini-swe-agent-1.1"
+}
+```
+
+The completion sentinel is `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. Inspect a saved file with `bashcrab-extra inspect` when you want a terminal view.
 
 ## Exit codes
 
