@@ -1,21 +1,26 @@
 +++
 title = "Install"
 weight = 1
-description = "Build the documented revision and connect a model."
+description = "Build bashcrab from source on macOS or Linux and connect a model."
 +++
-Build bashcrab from source on macOS or Linux. There is no published package yet.
 
-## Build this revision
+<p class="lede">Build bashcrab from source on macOS or Linux. There is no published package yet.</p>
 
-Check `rustc --version` for **1.89 or newer**. The checkout below matches this edition of the manual.
+## Build from this repository
+
+Check `rustc --version` for **1.89 or newer**. System packages older than 1.89 will fail to build — use [rustup](https://rustup.rs/).
 
 ```sh
 git clone https://github.com/aliirz/bashcrab
 cd bashcrab
-git switch --detach a7a884a
+git switch main
 cargo install --path . --locked
 bashcrab --version
 ```
+
+<!-- After the v0.1.0 crates.io publish, prefer:
+cargo install bashcrab --locked
+and keep the source build for people tracking main. -->
 
 If your shell cannot find the command, add Cargo’s binary directory (usually `~/.cargo/bin`) to your `PATH`.
 
@@ -49,3 +54,10 @@ bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
 ```
 
 Start in a disposable checkout. Local commands run with your permissions. The terminal shows plain output by default; add `--tui` for the [Ledger](@/ledger.md) while you learn what the agent runs.
+
+## Troubleshooting
+
+- **Rust version**: `rustc --version` must report 1.89 or newer.
+- **Command not found**: ensure `~/.cargo/bin` is on `PATH`, then open a new shell.
+- **Model / key errors**: confirm the model ID your account can use, and that the matching `*_API_KEY` is set (`bashcrab-extra config path`).
+- **Pinned docs**: this manual tracks `main`. After a tagged release, prefer the tag’s notes over older commit hashes.

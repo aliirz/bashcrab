@@ -1,9 +1,9 @@
 # Publishing the manual
 
-Nothing here is live. The workflow at `.github/workflows/pages.yml` runs only
-when someone starts it by hand, and `bashcrab.sh` has no DNS records yet.
+The workflow at `.github/workflows/pages.yml` runs when someone starts it by
+hand. Confirm DNS and Pages settings before the first public deploy.
 
-Publish when `main` is the product these pages describe, not before.
+Publish when `main` is the product these pages describe.
 
 ## One-time setup
 
@@ -26,3 +26,11 @@ uploads anything, so a broken route or a forbidden phrase stops the deploy.
 
 - Add the site link to the README.
 - Add a push trigger to the workflow only if every push to `main` should ship.
+
+## After crates.io (`v0.1.0`)
+
+1. On Install and Overview, lead with `cargo install bashcrab --locked` and
+   keep the source build for people tracking `main`.
+2. `check_site.py` already allows that crates.io install line so the Pages
+   build does not fail when you flip the docs.
+3. Point any remaining commit-hash doc links at the `v0.1.0` tag.
