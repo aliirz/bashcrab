@@ -1,0 +1,87 @@
+# Parity audit — issue #29
+
+Read-only source audit plus **synthetic, loopback-only runtime probes** against
+mini-swe-agent v2.4.6 (`main` @ `04d809c`). No real provider keys, local secrets,
+or paid API calls were used. Oracle sources/tests were inspected from the
+corresponding mini-swe-agent v2.4.6 checkout.
+
+Status meanings:
+
+- **Verified** — runtime test in this repo exercises the behaviour.
+- **Verified (synthetic)** — runtime test exercises the bashcrab path against a
+  loopback mock/PTY; no differential run against mini or real service.
+- **Unresolved** — no certification; an issue-ready repro is included below.
+
+## Bullet map
+
+| Issue #29 bullet | Status | Evidence / exact gap |
+|---|---|---|
+| OpenRouter / Requesty / Portkey classes: 401 wording, provider cost, `openrouter_textbased`, `portkey_response` | **Verified (synthetic), partial** | `tests/model_review_regressions.rs::auth_hints_follow_model_class_for_chat_text_and_responses` covers OpenRouter chat/textbased/response 401 wording. `requesty_failure_class_message_and_attempt_count_match_mini` covers Requesty 401/429/400/missing-cost. `openrouter_textbased_runtime_uses_provider_cost_and_omits_tools` covers fenced parsing, provider `usage.cost`, and no `tools`. `portkey_chat_and_responses_runtime_headers_and_cost` covers Portkey/Portkey-Response headers, actions, and `usage.cost`. Gap: Portkey HTTP-error/401 wording is not compared with mini's `portkey_ai` client; mini's OpenRouter URL is hardcoded, so these use bashcrab's `--base-url`/config base URL rather than a patched mini URL. |
+| `model_kwargs.custom_llm_provider` | **Verified (synthetic), partial** | `tests/litellm_api_base_env.rs::d20_generic_custom_provider_override_gets_no_builtin_credentials` runs a loopback request with `custom_llm_provider=custom` and `api_base`, proving no model-prefix credential is forwarded. `tests/docs_owned_parity.rs::d278_model_kwargs_api_base_not_in_body` proves routing knobs are not JSON body fields. Gap: pure `custom_llm_provider` without `api_base` is not runtime-certified; mini forwards it in `model_kwargs` to `litellm.completion`, while bashcrab currently strips it and uses it only for routing/auth selection. |
+| First-run setup wizard on a real TTY without `MSWEA_CONFIGURED` | **Verified** | `tests/setup_secrets.rs::first_run_setup_completes_on_a_real_tty_and_then_runs` spawns the real `bashcrab` binary on a PTY, answers both setup prompts, verifies `MSWEA_CONFIGURED='true'`, then verifies the same process runs a deterministic task to `Submitted`. Piped setup remains covered by `piped_setup_stores_a_secret_without_printing_it` and EOF by `d029_setup_eof_is_an_error_and_does_not_mark_configured`. |
+| Batch tools end to end: `swebench`, `swebench-single`, `programbench` | **Verified (synthetic), partial** | `tests/swebench_batch_mock.rs::swebench_batch_cli_end_to_end_with_progress` runs `bashcrab-extra swebench` against a loopback model and asserts `preds.json`, per-instance trajectories, `Overall Progress`, and the `Step N ($x)` progress text. `swebench_single_cli_end_to_end` runs the single-instance binary and checks stdout/trajectory. `tests/extra_cli.rs::programbench_cli_local_synthetic_instance_end_to_end` runs the ProgramBench binary with a local synthetic instance, progress, and trajectory. `tests/extra_cli.rs::programbench_local_preserves_repo_git_identity` verifies the local environment leaves an isolated temp repo's sentinel git identity (`.git/config`) untouched while using per-process author/committer env vars. Gap: real SWE-bench datasets/images and ProgramBench's Docker image/tag were not run; that is covered by the non-local environment item below. |
+| Non-local environments | **Docker differential; others unverified** | Both CLIs ran `python:3.12-slim` without network, returned `stdout-alpha` and code 7, then submitted the same answer in two mock calls. This also exposed a Bashcrab container-cleanup bug. Podman, Apptainer/Singularity, Bubblewrap, ConTree and SWE-ReX need provisioned runtimes ([#33](https://github.com/aliirz/bashcrab/issues/33)); unit/alias coverage does not certify them. |
+| Inspector (`bashcrab-extra inspect`) | **Verified** | `tests/extra_cli.rs::pty_inspector::inspect_runs_on_a_real_tty_and_quits_cleanly` runs the real inspector on a PTY, checks title/content, and quits cleanly. `inspect_empty_trajectory_uses_mini_no_data_title` reproduces mini's `Trajectory Inspector - No Data` title for an empty step list (the audit found and fixed the prior dash/case mismatch). Existing library coverage remains `tests/docs_owned_parity.rs` and `src/inspector.rs` unit tests. |
+| EOF at a prompt → mini `EOFError` exit status | **Verified** | `tests/interactive_parity.rs::eof_at_confirm_prompt_saves_eoferror_and_exits_one` feeds empty stdin to a real `bashcrab` confirm-mode run: exit code `1`, stderr `Aborted.`, saved trajectory `info.exit_status=EOFError`, and final `exit` message `extra.exit_status/traceback=EOFError`. |
+| Global config location vs mini platformdirs | **Intentional — Verified** | `src/global_config.rs::global_config_dir` uses `dirs::config_dir()/bashcrab`, i.e. the same platformdirs convention as mini but the bashcrab product name rather than `mini-swe-agent`. `MSWEA_GLOBAL_CONFIG_DIR` remains an exact override (mini parity). `tests/extra_cli.rs::default_global_config_path_is_bashcrab_not_mini_slug` verifies the default path is under HOME and uses `bashcrab`, not the mini slug. |
+
+## Commands run for the evidence above
+
+From the repository root, with loopback mocks/PTYs only:
+
+```sh
+cargo test --test model_review_regressions
+cargo test --test extra_cli
+cargo test --test setup_secrets
+cargo test --test interactive_parity
+cargo test --test swebench_batch_mock
+```
+
+The focused failure that drove the inspector fix was:
+
+```sh
+cargo test --test extra_cli pty_inspector::inspect_empty_trajectory_uses_mini_no_data_title
+```
+
+It failed because an existing trajectory file with an empty `messages` list showed
+`Trajectory 1/1 - empty.traj.json - Step 0/0`; mini shows
+`Trajectory Inspector - No Data` whenever the loaded step list is empty. The title
+logic in `src/inspector.rs` was corrected and the PTY test now passes.
+
+## Follow-ups
+
+Optional environments and real benchmark images: [#33](https://github.com/aliirz/bashcrab/issues/33). Portkey SDK failures and standalone custom provider selection: [#34](https://github.com/aliirz/bashcrab/issues/34).
+
+### 1. Non-local environment differential runtime
+
+**Title:** Certify docker/podman/singularity/bubblewrap/contree/swerex against mini on a loopback model
+
+**Repro:** For each class, start a loopback OpenAI-compatible mock and run the same
+deterministic command/submission through mini and bashcrab, e.g.
+`bashcrab --environment-class docker -m test/mock --base-url http://127.0.0.1:<port> ...`
+(and `podman`, `singularity`/`apptainer`, `bubblewrap`, `contree`,
+`swerex_docker`, `swerex_modal` with their required image/token fixtures).
+Compare command execution, timeout output, cleanup, and exit statuses. The two-call Docker result above is not evidence for the other backends.
+
+### 2. Portkey HTTP error/401 parity
+
+**Title:** Compare Portkey/Portkey-Response HTTP failures with mini `04d809c`
+
+**Repro:** Mount a loopback mock that returns 400, 401, 429, and 500 for both
+`/chat/completions` and `/responses`; set `PORTKEY_API_KEY` to a synthetic value
+and point the model at the mock. Compare the exception class, message, retry count,
+and saved `info.exit_status` against mini's `PortkeyModel` /
+`PortkeyResponseAPIModel` (`portkey_ai` client, abort exceptions
+`KeyboardInterrupt, TypeError, ValueError`). Current tests certify success paths
+and missing-key construction only.
+
+### 3. `custom_llm_provider` without `api_base`
+
+**Title:** Decide routing parity for `model_kwargs.custom_llm_provider` used alone
+
+**Repro:** Configure `model_class: litellm`, `model_name: <prefix>/<model>`, and
+`model_kwargs.custom_llm_provider: <provider>` with no `api_base` and no provider
+API key. Mini passes `custom_llm_provider` through `litellm.completion`; bashcrab
+currently removes it from the JSON body and uses it as an auth/routing hint. Run
+against a loopback endpoint configured as the custom provider and compare which
+endpoint/key is selected. No paid provider is needed.

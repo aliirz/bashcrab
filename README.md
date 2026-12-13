@@ -56,7 +56,9 @@ bashcrab run -t "Fix the failing test" -m openrouter/openai/gpt-4o -y -o out.tra
 Any OpenAI-compatible endpoint works:
 
 ```bash
-bashcrab --base-url http://127.0.0.1:8000/v1 -m local-model -t "…" --no-tui -y
+# For a local server that doesn't require authentication, use a placeholder, not a real key.
+OPENAI_API_KEY=local-only bashcrab --base-url http://127.0.0.1:8000/v1 \
+  -m openai/local-model -c mini.yaml -c model.cost_tracking=ignore_errors -t "…" --no-tui -y
 ```
 
 **Only use trusted endpoints and config files.** With `openai/…` or `anthropic/…` and a custom API base, the model client sends the matching provider credential to that URL. Use a gateway-specific key for a proxy rather than reusing a production key.

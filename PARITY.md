@@ -35,7 +35,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G04 | Non-TTY confirm refuses; `run` warns as unattended yolo | **Done** |
 | G05 | `action_regex` always DOTALL; clear error on unsupported dialect | **Done** |
 | G06 | `api_key` never serialised into trajectories | **Done** |
-| G07 | Cost tracking default enforces; `MSWEA_COST_TRACKING`; token prices | **Partial** — observed on a custom `openai/gpt-4o` chat endpoint: if it returns `usage.cost`, mini uses that amount; the liter-llm path drops the field and computes cost from tokens. |
+| G07 | Cost tracking default enforces; `MSWEA_COST_TRACKING`; token prices | **Done for tested chat paths** — `scripts/cli_parity_probe.py` compares full trajectories against mini on a custom `openai/gpt-4o` endpoint, with both token-only usage and an explicit provider `usage.cost`. |
 | G08 | Recursive YAML merge + `key=value` `-c` overlays | **Done** |
 | G09 | Interleaved stdout/stderr; timeout partial; `sh -c`; execute overrides | **Done** |
 
@@ -72,7 +72,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | G31 | Docker/env config wiring | **Partial** |
 | G32 | Portkey / Requesty / provider-prefix routing | **Done** (`portkey`+`portkey_response`, `requesty`; default **`litellm`** via liter-llm 3.0.4; prefixes `anthropic/`/`openai/`/`gemini/`/`deepseek/` routed by liter-llm; `openrouter/<model>` → native OpenRouter; `LITELLM_MODEL_REGISTRY_PATH` / `litellm_model_name_override`) |
 | G33 | Roulette / Interleaving / Deterministic | **Done** (`model_class` deterministic / roulette / interleaving) |
-| G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential; abort 400/401/403/404/422; retry only 408/429/5xx+transport — aligned with live #10) |
+| G34 | Retry env / exponential backoff | **Done** (`MSWEA_MODEL_RETRY_STOP_AFTER_ATTEMPT` default 10; 4s–60s exponential; 400 retried, 401/404/context-window abort; OpenAI liter-llm uses the SDK's inner `max_retries=2` for 429/5xx, while native OpenRouter and other providers keep outer retries only; retry warning matches tenacity's `before_sleep_log` text) |
 | G35 | StrictUndefined | **Done** |
 | G36 | Extra template vars; mode / whitelist / confirm_exit; macOS uname | **Done** |
 | G37 | Trajectory save deep-merge; exception_str/traceback; save on early error | **Done** |

@@ -86,13 +86,13 @@ def check_shipped_configs():
     assert not changed, f'Shipped assets differ from pinned mini: {changed}'
 
 
-def implicit_class_trajectories(binary, root):
+def implicit_class_trajectories(binary, root, report_cost):
     # Despite its filename, pinned mini_textbased.yaml doesn't select a text parser.
     env = synthetic_env(root) | {'OPENAI_API_KEY': 'synthetic', 'LITELLM_LOCAL_MODEL_COST_MAP': 'True'}
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         server.text_only = True
-        server.report_cost = False  # OpenAI chat usage reports tokens, not a dollar amount.
+        server.report_cost = report_cost  # Some OpenAI-compatible gateways report a dollar amount.
         base = f'http://127.0.0.1:{server.server_port}/v1'
         args = ['-c', 'mini_textbased.yaml', '-c', f'model.model_kwargs.api_base={base}',
                 '-c', 'agent.instance_template={{task}}', '-m', 'openai/gpt-4o',
@@ -120,8 +120,9 @@ def run_probes(binary):
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         check_shipped_configs()
-        mini, rust = implicit_class_trajectories(binary, root)
-        assert mini == rust, 'mini_textbased implicit model class produced different trajectories'
+        for report_cost in (False, True):
+            mini, rust = implicit_class_trajectories(binary, root, report_cost)
+            assert mini == rust, f'Implicit model class trajectories differ (usage.cost={report_cost})'
         for implementation in ('mini', 'bashcrab'):
             directory = root / implementation
             directory.mkdir()

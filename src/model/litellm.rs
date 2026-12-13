@@ -9,7 +9,10 @@
 use crate::error::{AgentFlowError, BashcrabError, Result};
 use crate::model::anthropic_utils::reorder_anthropic_thinking_blocks;
 use crate::model::cache_control::{auto_cache_control_for_model, set_cache_control};
-use crate::model::cost_registry::{price_table_cost, register_model_registry_file};
+use crate::model::cost_registry::{
+    catalog_bare_provider, litellm_provider_infers_bare, price_table_cost,
+    register_model_registry_file, registered_bare_provider,
+};
 use crate::model::format_chat_message;
 use crate::model::global_stats::global_model_stats;
 use crate::model::multimodal::expand_multimodal_content;
@@ -36,12 +39,13 @@ use liter_llm::{
     create_client_from_json, DefaultClient, LiterLlmError, LlmClient, LlmClientRaw, LlmConfig,
     LlmProviderConfig, ResponseClient,
 };
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
@@ -362,7 +366,11 @@ impl LitellmModel {
         for (k, v) in &self.config.model_kwargs {
             // D278: api_base / custom_llm_provider are routing knobs (litellm.completion
             // kwargs), not JSON body fields.
-            if k == "drop_params" || k == "api_base" || k == "api_key" || k == "custom_llm_provider"
+            if k == "drop_params"
+                || k == "api_base"
+                || k == "api_key"
+                || k == "custom_llm_provider"
+                || k == "max_retries"
             {
                 continue;
             }
@@ -431,10 +439,13 @@ impl LitellmModel {
         &self,
         messages: Vec<Value>,
     ) -> Result<(ChatCompletionResponse, Option<Value>)> {
+        validate_provider_routing(&self.config)?;
         let req = self.chat_request(messages)?;
         let client = self.client().await?;
-        if self.config.model_name.starts_with("openrouter/") {
-            // Capture before the dependency's typed reply discards the field;
+        if self.config.model_name.starts_with("openrouter/")
+            || (self.config.model_name.starts_with("openai/") && self.config.base_url.is_some())
+        {
+            // Preserve provider extensions such as reasoning_details and usage.cost;
             // transport, prefix routing, auth and provider transforms stay there.
             client
                 .chat_raw(req)
@@ -451,6 +462,7 @@ impl LitellmModel {
     }
 
     async fn responses_once(&self, input: Value) -> Result<(ResponseObject, Value)> {
+        validate_provider_routing(&self.config)?;
         let req = CreateResponseRequest {
             model: self.config.model_name.clone(),
             input,
@@ -601,7 +613,14 @@ impl LitellmModel {
         let prepared = self.prepare_chat_messages(messages).map_err(to_fatal)?;
         let (response, raw_response) = self.chat_with_retries(prepared).await.map_err(to_fatal)?;
 
-        let cost = self.finalize_cost_result(self.cost_from_usage(response.usage.as_ref()))?;
+        let reported_cost = raw_response
+            .as_ref()
+            .and_then(|r| r.pointer("/usage/cost"))
+            .and_then(Value::as_f64);
+        let cost = self.finalize_cost_result(match reported_cost {
+            Some(amount) => self.enforce_cost(Some(amount)),
+            None => self.cost_from_usage(response.usage.as_ref()),
+        })?;
 
         let choice = response
             .choices
@@ -758,20 +777,30 @@ fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
             api_key = std::env::var(env_var).unwrap_or_default();
         }
     }
+    if api_key.is_empty() && provider_env_var_for_model(config) == Some("OPENAI_API_KEY") {
+        api_key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
+        if api_key.is_empty() {
+            return Err(BashcrabError::api("InternalServerError", "litellm.InternalServerError: InternalServerError: OpenAIException - Missing credentials. Please pass an `api_key`, `workload_identity`, `admin_api_key`, or set the `OPENAI_API_KEY` or `OPENAI_ADMIN_KEY` environment variable."));
+        }
+    }
     if api_key.is_empty() && config.model_name.starts_with("openrouter/") {
         api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
             return Err(BashcrabError::api("AuthenticationError", "The api_key client option must be set either by passing api_key to the client or by setting the OPENROUTER_API_KEY environment variable. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."));
         }
     }
-    // Retries are owned by `retry_model_request` (mini tenacity), not liter-llm,
-    // so the attempt count and backoff match mini exactly. `load_env` lets
-    // liter-llm pick the provider-specific key (`OPENAI_API_KEY`,
-    // `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, …) when none was configured.
+    // Outer retries are owned by `retry_model_request` (mini tenacity). The
+    // OpenAI SDK that litellm uses for `openai/…` also retries transient 429/5xx
+    // twice by default, so keep that inner count for the OpenAI liter-llm route
+    // only. An explicit `model_kwargs.max_retries` wins, and every other provider
+    // keeps inner retries disabled. Native OpenRouter is a separate client and
+    // is intentionally untouched. `load_env` lets liter-llm pick the
+    // provider-specific key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+    // `OPENROUTER_API_KEY`, …) when none was configured.
     let mut llm = LlmConfig {
         api_key: Some(api_key),
         timeout_secs: Some(config.timeout_secs),
-        max_retries: Some(0),
+        max_retries: Some(inner_max_retries(config)),
         model_hint: Some(config.model_name.clone()),
         load_env: Some(true),
         providers: config.providers.clone(),
@@ -810,6 +839,128 @@ fn resolve_api_key(config: &LitellmConfig) -> String {
         }
     }
     String::new()
+}
+
+/// The OpenAI SDK's default `max_retries` under litellm, for `openai/…` paths.
+const OPENAI_SDK_DEFAULT_MAX_RETRIES: u32 = 2;
+
+/// Inner HTTP retries belong to the provider SDK, not the outer tenacity loop.
+///
+/// `model_kwargs.max_retries` is the user's explicit SDK override and wins for
+/// any route. Without one, only the OpenAI liter-llm route gets the OpenAI SDK
+/// default (2); all other providers keep zero inner retries so they do not make
+/// extra POSTs beyond the tested scope.
+fn inner_max_retries(config: &LitellmConfig) -> u32 {
+    if let Some(value) = config.model_kwargs.get("max_retries") {
+        let parsed = match value {
+            Value::Number(n) => n.as_u64().map(|n| n.min(u64::from(u32::MAX)) as u32),
+            Value::String(s) => s.parse::<u32>().ok(),
+            _ => None,
+        };
+        if let Some(retries) = parsed {
+            return retries;
+        }
+    }
+    if is_openai_liter_route(config) {
+        OPENAI_SDK_DEFAULT_MAX_RETRIES
+    } else {
+        0
+    }
+}
+
+fn is_openai_liter_route(config: &LitellmConfig) -> bool {
+    if !config.model_name.starts_with("openai/") {
+        if config.model_name.contains('/') || config.providers.is_some() {
+            return false;
+        }
+        let provider = registered_bare_provider(&config.model_name)
+            .or_else(|| catalog_bare_provider(&config.model_name));
+        if provider.as_deref() != Some("openai") {
+            return false;
+        }
+    }
+    !matches!(
+        config.model_kwargs.get("custom_llm_provider"),
+        Some(Value::String(provider)) if !provider.is_empty() && provider != "openai"
+    )
+}
+
+/// mini/litellm raises this before any provider request when a model name names
+/// no provider. Keep the provider exception class (`BadRequestError`) so the
+/// existing retry loop treats it exactly like litellm's retryable failure.
+fn missing_provider_message(model: &str) -> String {
+    format!(
+        "litellm.BadRequestError: LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model={model}\n Pass model as E.g. For 'Huggingface' inference endpoints pass in `completion(model='huggingface/starcoder',..)` Learn more: https://docs.litellm.ai/docs/providers"
+    )
+}
+
+/// Whether litellm would infer a provider from this bare model name.
+///
+/// Exact catalog rows are the source of truth. The remaining clauses are the
+/// narrow exceptions in litellm's `get_llm_provider`: the OpenAI wildcard and
+/// its explicit fine-tune/image prefixes, plus the documented bare-id routing
+/// generalization for new Anthropic Claude names. Prefixes (`openai/`,
+/// `anthropic/`, `gemini/`, …) never reach this bare-name branch.
+fn litellm_infers_bare_provider(model: &str) -> bool {
+    if model == "*"
+        || model.contains("ft:gpt-3.5-turbo")
+        || model.contains("ft:gpt-4")
+        || model.starts_with("gpt-image")
+    {
+        return true;
+    }
+
+    static CLAUDE_ID: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^claude-[a-z]+-\d+(?:[-.]\d+)?(?:-\d{8})?$")
+            .expect("litellm claude routing regex")
+    });
+    if CLAUDE_ID.is_match(model) {
+        return true;
+    }
+
+    catalog_bare_provider(model).is_some()
+}
+
+/// D286: litellm resolves a provider from the model name (or an explicit
+/// `custom_llm_provider`) before sending. An unknown bare name is a
+/// `BadRequestError` even when `api_base` points at an OpenAI-compatible host.
+fn validate_provider_routing(config: &LitellmConfig) -> Result<()> {
+    // Only bare names (no `/`) are in scope. Prefixed names keep liter-llm's
+    // existing prefix/custom-provider routing.
+    if config.model_name.contains('/') {
+        return Ok(());
+    }
+    if config
+        .model_kwargs
+        .get("custom_llm_provider")
+        .and_then(|v| v.as_str())
+        .is_some_and(|provider| !provider.is_empty())
+    {
+        return Ok(());
+    }
+    if config.providers.as_ref().is_some_and(|providers| {
+        providers.iter().any(|provider| {
+            provider
+                .model_prefixes
+                .iter()
+                .any(|prefix| !prefix.is_empty() && config.model_name.starts_with(prefix.as_str()))
+        })
+    }) {
+        return Ok(());
+    }
+    if registered_bare_provider(&config.model_name)
+        .as_deref()
+        .is_some_and(litellm_provider_infers_bare)
+    {
+        return Ok(());
+    }
+    if litellm_infers_bare_provider(&config.model_name) {
+        return Ok(());
+    }
+    Err(BashcrabError::api(
+        "BadRequestError",
+        missing_provider_message(&config.model_name),
+    ))
 }
 
 /// The built-in provider key for a model whose routing is still the provider
@@ -882,6 +1033,14 @@ fn map_liter_error(err: LiterLlmError, model: &str) -> BashcrabError {
             format!("litellm.{class}: {provider}Exception - {message}"),
         )
     };
+    // Mini LiteLLM repeats the class inside the provider's inner message for
+    // these HTTP classes (`litellm.NotFoundError: NotFoundError: OpenAI…`).
+    let api_duplicated_class = |class: &str, message: &str| {
+        BashcrabError::api(
+            class,
+            format!("litellm.{class}: {class}: {provider}Exception - {message}"),
+        )
+    };
     match &err {
         LiterLlmError::Authentication {
             status: 403,
@@ -911,11 +1070,16 @@ fn map_liter_error(err: LiterLlmError, model: &str) -> BashcrabError {
                 ),
             )
         }
-        LiterLlmError::ContextWindowExceeded { message, .. } => {
-            BashcrabError::api("ContextWindowExceededError", message.clone())
-        }
+        LiterLlmError::ContextWindowExceeded { message, .. } => BashcrabError::api(
+            "ContextWindowExceededError",
+            // ContextWindowExceededError subclasses BadRequestError in mini, so
+            // both class prefixes remain in `str(e)`.
+            format!(
+                "litellm.ContextWindowExceededError: litellm.BadRequestError: ContextWindowExceededError: {provider}Exception - {message}"
+            ),
+        ),
         LiterLlmError::NotFound { message, .. } => {
-            BashcrabError::api("NotFoundError", message.clone())
+            api_duplicated_class("NotFoundError", message)
         }
         LiterLlmError::BadRequest {
             message, status, ..
@@ -928,8 +1092,8 @@ fn map_liter_error(err: LiterLlmError, model: &str) -> BashcrabError {
             ),
             _ => api("BadRequestError", message),
         },
-        LiterLlmError::RateLimited { .. } => {
-            BashcrabError::api("RateLimitError", "Rate limit exceeded")
+        LiterLlmError::RateLimited { message, .. } => {
+            api_duplicated_class("RateLimitError", message)
         }
         LiterLlmError::ServerError {
             status, message, ..
@@ -942,7 +1106,7 @@ fn map_liter_error(err: LiterLlmError, model: &str) -> BashcrabError {
             } else {
                 "InternalServerError"
             };
-            BashcrabError::api(class, message.clone())
+            api_duplicated_class(class, message)
         }
         LiterLlmError::Timeout => BashcrabError::api("Timeout", "Request timed out"),
         LiterLlmError::Network { message } => {
@@ -1002,6 +1166,9 @@ fn chat_response_dump(response: &ChatCompletionResponse, raw_response: Option<&V
         }
     }
     if let Some(usage) = dump.get_mut("usage").and_then(Value::as_object_mut) {
+        if let Some(amount) = raw_response.and_then(|r| r.pointer("/usage/cost")) {
+            usage.insert("cost".into(), amount.clone());
+        }
         for key in ["prompt_tokens_details", "completion_tokens_details"] {
             usage.entry(key).or_insert(Value::Null);
         }
@@ -1396,6 +1563,48 @@ mod tests {
             }
             other => panic!("expected AuthenticationError, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn inner_retries_are_openai_only_unless_explicitly_overridden() {
+        let openai = LitellmConfig {
+            model_name: "openai/gpt-4o".into(),
+            ..Default::default()
+        };
+        assert_eq!(inner_max_retries(&openai), 2);
+        assert_eq!(
+            inner_max_retries(&LitellmConfig {
+                model_name: "gpt-4o".into(),
+                ..Default::default()
+            }),
+            2
+        );
+
+        let mut override_zero = openai.clone();
+        override_zero
+            .model_kwargs
+            .insert("max_retries".into(), json!(0));
+        assert_eq!(inner_max_retries(&override_zero), 0);
+
+        let mut override_five = openai.clone();
+        override_five
+            .model_kwargs
+            .insert("max_retries".into(), json!(5));
+        assert_eq!(inner_max_retries(&override_five), 5);
+
+        for model in ["anthropic/claude-sonnet-4", "openrouter/openai/gpt-4o"] {
+            let cfg = LitellmConfig {
+                model_name: model.into(),
+                ..Default::default()
+            };
+            assert_eq!(inner_max_retries(&cfg), 0, "{model} keeps SDK retries off");
+        }
+
+        let mut custom = openai;
+        custom
+            .model_kwargs
+            .insert("custom_llm_provider".into(), json!("custom"));
+        assert_eq!(inner_max_retries(&custom), 0);
     }
 
     #[test]
