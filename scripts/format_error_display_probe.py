@@ -15,7 +15,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         if len(self.server.requests) > self.server.errors:
             msg['tool_calls'] = [{'id': 'finish', 'type': 'function', 'function': {
                 'name': 'bash', 'arguments': json.dumps({'command': 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'})}}]
-        body = json.dumps({'choices': [{'message': msg, 'finish_reason': 'stop'}], 'usage': {'cost': 0, 'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
+        body = json.dumps({'choices': [{'message': msg, 'finish_reason': 'stop'}], 'usage': {'cost': 0.01, 'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(body)
     def log_message(self, *_): pass
 
