@@ -301,15 +301,17 @@ impl DefaultAgent {
                     }
                     self.n_consecutive_format_errors += 1;
                     let max = self.config.max_consecutive_format_errors;
+                    self.ui
+                        .on_format_error(self.n_consecutive_format_errors, max);
+                    // Preserve model guidance verbatim; it is not user-authored
+                    // transcript content. Only the UI notice is abbreviated.
+                    self.messages.extend(messages);
                     if max > 0 && self.n_consecutive_format_errors >= max {
-                        self.add_messages(messages);
                         self.add_messages(vec![Message::exit(
                             "RepeatedFormatError",
                             "",
                             "RepeatedFormatError",
                         )]);
-                    } else {
-                        self.add_messages(messages);
                     }
                 }
                 Err(AgentFlowError::Fatal { messages }) => {
