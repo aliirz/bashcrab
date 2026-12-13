@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ('echo fallback', 20, 8, False),
     ]
     for command, width, height, card in cases:
-        config = root / 'config.json'; output = root / 'trajectory.json'
+        config = root / 'config.yaml'; output = root / 'trajectory.json'
         finish = 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'
         config.write_text(json.dumps({
             'agent': {'system_template': 'Synthetic fixture', 'instance_template': '{{task}}', 'cost_limit': 0, 'confirm_exit': False},
