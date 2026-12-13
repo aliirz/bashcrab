@@ -171,5 +171,3 @@ jobs:
       - run: python scripts/ledger_startup_probe.py
       - run: python scripts/format_error_display_probe.py
       - run: python scripts/ledger_command_probe.py
-      - run: python scripts/format_error_display_probe.py
-        if: hashFiles('scripts/format_error_display_probe.py') != ''
