@@ -1,14 +1,91 @@
 {% set home = get_section(path="_index.md") %}
 {% if page %}{% set doc = page %}{% else %}{% set doc = home %}{% endif %}
+{% if page %}
+  {% set page_title = page.title ~ " · bashcrab" %}
+{% else %}
+  {% set page_title = "bashcrab — a bash-only coding agent" %}
+{% endif %}
+{% set page_description = doc.description %}
+{% set canonical = config.base_url ~ doc.path %}
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><meta name="description" content="{{ doc.description }}"><title>{{ doc.title }} · bashcrab manual</title><link rel="icon" href="/crab.svg"><link rel="stylesheet" href="/site.css"><script defer src="/manual.js"></script></head>
-<body><a class="skip" href="#article">Skip to content</a>
-<header><div class="bar"><a class="brand" href="/" aria-label="bashcrab overview">{% include "brand.html" %}</a><span class="mast">Field manual</span><button hidden class="hit" id="menu" aria-controls="nav" aria-expanded="false">Menu</button></div></header>
-<div class="layout"><button hidden class="scrim" tabindex="-1" aria-label="Close navigation"></button>
-<nav id="nav" class="sidebar" aria-label="Manual"><p class="label">Contents</p><ul>
-<li><a href="/" {% if not page %}aria-current="page"{% endif %}><small>00</small>Overview</a></li>
-{% for entry in home.pages %}<li><a href="{{ entry.path }}" {% if doc.path == entry.path %}aria-current="page"{% endif %}><small>0{{ loop.index }}</small>{{ entry.title }}</a></li>{% endfor %}</ul>
-<a class="source" href="https://github.com/aliirz/bashcrab">Source on GitHub ↗</a></nav>
-<main id="article" tabindex="-1"><p class="label folio">Manual &nbsp;/&nbsp; {% if page %}{% for entry in home.pages %}{% if entry.path == doc.path %}0{{ loop.index }}{% endif %}{% endfor %}{% else %}00{% endif %}</p><h1>{% if page %}{{ page.title }}{% else %}A bash-only coding agent.{% endif %}</h1>
-{{ doc.content | safe }}
-<footer><span>bashcrab manual</span><a href="#article">Back to top ↑</a></footer></main></div></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f6f8fa" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0f1117" media="(prefers-color-scheme: dark)">
+<meta name="description" content="{{ page_description }}">
+<title>{{ page_title }}</title>
+<link rel="canonical" href="{{ canonical }}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="bashcrab">
+<meta property="og:title" content="{{ page_title }}">
+<meta property="og:description" content="{{ page_description }}">
+<meta property="og:url" content="{{ canonical }}">
+<meta property="og:image" content="{{ config.base_url }}/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{ page_title }}">
+<meta name="twitter:description" content="{{ page_description }}">
+<meta name="twitter:image" content="{{ config.base_url }}/og.png">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" href="/crab.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/site.css">
+<script defer src="/manual.js"></script>
+<script type="module" src="/motion-site.js"></script>
+</head>
+<body>
+<a class="skip" href="#article">Skip to content</a>
+<header>
+  <div class="bar">
+    <a class="brand" href="/" aria-label="bashcrab overview">{% include "brand.html" %}</a>
+    <span class="mast">Field manual</span>
+    <a class="source-top" href="https://github.com/aliirz/bashcrab">GitHub ↗</a>
+    <button hidden class="hit" id="menu" aria-controls="nav" aria-expanded="false">Menu</button>
+  </div>
+</header>
+<div class="layout">
+  <button hidden class="scrim" tabindex="-1" aria-label="Close navigation"></button>
+  <nav id="nav" class="sidebar" aria-label="Manual">
+    <p class="label">Contents</p>
+    <ul>
+      <li><a href="/" {% if not page %}aria-current="page"{% endif %}><small>00</small>Overview</a></li>
+      {% for entry in home.pages %}
+      <li><a href="{{ entry.path }}" {% if doc.path == entry.path %}aria-current="page"{% endif %}><small>{% if loop.index < 10 %}0{% endif %}{{ loop.index }}</small>{{ entry.title }}</a></li>
+      {% endfor %}
+    </ul>
+    <a class="source" href="https://github.com/aliirz/bashcrab">Source on GitHub ↗</a>
+  </nav>
+  <main id="article" tabindex="-1">
+    <h1>{% if page %}{{ page.title }}{% else %}A bash-only coding agent.{% endif %}</h1>
+    {{ doc.content | safe }}
+    {% if page %}
+    <nav class="pager" aria-label="Adjacent pages">
+      {% if page.lower %}
+      <a class="pager-prev" href="{{ page.lower.path }}"><span>Previous</span>{{ page.lower.title }}</a>
+      {% else %}
+      <a class="pager-prev" href="/"><span>Previous</span>Overview</a>
+      {% endif %}
+      {% if page.higher %}
+      <a class="pager-next" href="{{ page.higher.path }}"><span>Next</span>{{ page.higher.title }}</a>
+      {% endif %}
+    </nav>
+    <p class="edit"><a href="https://github.com/aliirz/bashcrab/edit/main/site/content/{{ page.relative_path }}">Edit this page on GitHub ↗</a></p>
+    {% else %}
+    <nav class="pager" aria-label="Adjacent pages">
+      {% set first = home.pages | first %}
+      {% if first %}
+      <a class="pager-next" href="{{ first.path }}"><span>Next</span>{{ first.title }}</a>
+      {% endif %}
+    </nav>
+    {% endif %}
+    <footer>
+      <span>bashcrab manual</span>
+      <a href="#article">Back to top ↑</a>
+    </footer>
+  </main>
+</div>
+</body>
+</html>

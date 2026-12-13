@@ -1,9 +1,18 @@
 +++
 title = "Ledger"
 weight = 2
-description = "Read a pending command and decide what runs."
+description = "Open the Ledger TUI with --tui to read a pending command and decide what runs."
 +++
-Plain output is the default. Pass `--tui` to open the Ledger instead; it needs a terminal on both input and output, and falls back to plain output when either is piped. Read past commands above the pending command. Its risk line flags commands bashcrab recognizes as destructive; it cannot tell whether every command is safe.
+
+<p class="lede">Pass <code>--tui</code> to open the Ledger. Plain output is the default when you omit it.</p>
+
+The Ledger needs a terminal on both input and output, and falls back to plain output when either is piped. Read past commands above the pending command.
+
+<div class="note">
+<p>Its risk line flags commands bashcrab recognizes as destructive; it cannot tell whether every command is safe.</p>
+</div>
+
+{{ figure(src="/img/ledger-approval.png", alt="Ledger approval card showing a pending cat README.md command, risk looks safe, text-entry hints, and a CONFIRM status bar with model, step, cost and elapsed time.", caption="Real Ledger frame from bashcrab’s ratatui renderer (deterministic fixture). Approve with Enter, or type a note to reject.", width="884", height="610") }}
 
 ## At a pending command
 
