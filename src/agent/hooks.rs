@@ -304,6 +304,7 @@ pub struct PlainUi {
     spinner: Option<Spinner>,
     change_snapshots: bool,
     show_submission: bool,
+    last_assistant_thought: Option<String>,
     model_name: String,
     model_picker: Option<Arc<dyn ModelPicker>>,
     selected_model: Option<String>,
@@ -335,6 +336,7 @@ impl PlainUi {
             spinner: None,
             change_snapshots: false,
             show_submission: true,
+            last_assistant_thought: None,
             model_name: String::new(),
             model_picker: None,
             selected_model: None,
@@ -409,11 +411,11 @@ impl PlainUi {
         self.change_snapshots = true;
     }
 
-    /// Show an answer before the user chooses whether to continue. Do not print
-    /// it a second time when the same step later emits RunFinished.
-    pub fn show_pending_submission(&mut self, submission: &str) {
-        self.stop_status();
-        if self.show_submission && !submission.trim().is_empty() {
+    fn pending_submission_lines(&self, submission: &str) -> Option<Vec<String>> {
+        if !self.show_submission {
+            return None;
+        }
+        if !submission.trim().is_empty() {
             let mut lines = vec![String::new(), display::paint(self.caps, "1", "Submission:")];
             lines.extend(
                 submission
@@ -421,6 +423,26 @@ impl PlainUi {
                     .lines()
                     .map(display::sanitize_terminal_text),
             );
+            Some(lines)
+        } else if let Some(thought) = self
+            .last_assistant_thought
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+        {
+            let mut lines = vec![String::new(), display::paint(self.caps, "1;32", "Answer:")];
+            lines.extend(display::markdown_lines(thought.trim_end(), self.caps));
+            lines.push(String::new());
+            Some(lines)
+        } else {
+            None
+        }
+    }
+
+    /// Show an answer before the user chooses whether to continue. Do not print
+    /// it a second time when the same step later emits RunFinished.
+    pub fn show_pending_submission(&mut self, submission: &str) {
+        self.stop_status();
+        if let Some(lines) = self.pending_submission_lines(submission) {
             self.print_lines(&lines);
             self.show_submission = false;
         }
@@ -528,6 +550,7 @@ impl UiSink for PlainUi {
         self.n_calls = next_call;
         self.cost = cost;
         self.show_submission = true;
+        self.last_assistant_thought = None;
         self.shown_commands.clear();
         self.risk_shown = false;
         let elapsed = self.run_started.elapsed().as_secs();
@@ -568,6 +591,7 @@ impl UiSink for PlainUi {
                 self.run_started = Instant::now();
                 self.n_calls = 0;
                 self.cost = 0.0;
+                self.last_assistant_thought = None;
                 self.shown_commands.clear();
                 self.risk_shown = false;
                 self.print_lines(&[format!(
@@ -588,6 +612,7 @@ impl UiSink for PlainUi {
                     // fence would otherwise duplicate them inside the thought.
                     "assistant" => {
                         let thought = content;
+                        self.last_assistant_thought = Some(thought.clone());
                         if !thought.is_empty() {
                             self.print_lines(&display::thought_lines(&thought, self.caps));
                         }
@@ -1301,5 +1326,21 @@ mod tests {
         assert_ne!(location, trajectory.display().to_string());
         assert!(std::path::Path::new(&location).exists());
         std::fs::remove_file(location).unwrap();
+    }
+
+    #[test]
+    fn pending_submission_marks_closing_prose_as_answer_when_submission_is_empty() {
+        let mut ui = PlainUi::with_caps(InteractiveMode::Confirm, DisplayCaps::plain());
+        ui.last_assistant_thought = Some("Implemented **SK-3401**:\n- Cancelled bookings".into());
+        let lines = ui.pending_submission_lines("").unwrap();
+        assert_eq!(lines[0], "");
+        assert_eq!(lines[1], "Answer:");
+        assert_eq!(lines[2], "Implemented SK-3401:");
+        assert_eq!(lines[3], "- Cancelled bookings");
+        assert_eq!(lines.last().unwrap(), "");
+
+        let explicit = ui.pending_submission_lines("done\n").unwrap();
+        assert_eq!(explicit[1], "Submission:");
+        assert_eq!(explicit[2], "done");
     }
 }
