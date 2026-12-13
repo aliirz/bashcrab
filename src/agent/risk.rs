@@ -56,254 +56,596 @@ impl RiskAssessment {
     }
 }
 
+/// Summary order, most severe first.
+const ORDER: [RiskKind; 6] = [
+    RiskKind::Deletes,
+    RiskKind::Sudo,
+    RiskKind::GitPush,
+    RiskKind::GitForce,
+    RiskKind::Network,
+    RiskKind::WritesFiles,
+];
+
 /// Assess a bash command for local risk signals.
+///
+/// The command is shell-tokenized and every simple command in a `&&`, `||`,
+/// `;`, `|`, subshell or `$(...)` chain is classified by its command word and
+/// subcommand. Arguments are never matched as text, so a path named `touch`
+/// is only a path. An unknown command gets no label.
 pub fn assess_risk(command: &str) -> RiskAssessment {
-    let lower = command.to_lowercase();
-    let mut kinds = Vec::new();
-
-    // Deletes
-    if contains_word(&lower, "rm ")
-        || lower.contains("rm\t")
-        || lower.contains("rm\n")
-        || lower.starts_with("rm")
-            && (lower.contains("rm -") || lower.contains("rm *") || lower.contains("rm /"))
-        || lower.contains(" unlink ")
-        || lower.contains("shred ")
-        || lower.contains("mkfs")
-        || lower.contains("> /dev/sd")
-    {
-        // More precise rm detection
-        if has_rm_delete(&lower)
-            || lower.contains("unlink ")
-            || lower.contains("shred ")
-            || lower.contains("mkfs")
-        {
-            push_unique(&mut kinds, RiskKind::Deletes);
-        }
-    }
-    if has_rm_delete(&lower) {
-        push_unique(&mut kinds, RiskKind::Deletes);
-    }
-
-    // sudo / privilege
-    if lower.contains("sudo ") || lower.starts_with("sudo") || lower.contains("doas ") {
-        push_unique(&mut kinds, RiskKind::Sudo);
-    }
-
-    // git force / push
-    if lower.contains("git push") {
-        push_unique(&mut kinds, RiskKind::GitPush);
-    }
-    if lower.contains("--force")
-        || lower.contains(" -f ")
-        || lower.contains("git push -f")
-        || lower.contains("git push --force")
-        || lower.contains("--force-with-lease")
-        || lower.contains("reset --hard")
-        || lower.contains("git reset --hard")
-    {
-        push_unique(&mut kinds, RiskKind::GitForce);
-    }
-
-    // network
-    if lower.contains("curl ")
-        || lower.contains("wget ")
-        || lower.contains("nc ")
-        || lower.contains("ncat ")
-        || lower.contains("ssh ")
-        || lower.contains("scp ")
-        || lower.contains("rsync ")
-        || lower.contains("http://")
-        || lower.contains("https://")
-        || lower.contains("pip install")
-        || lower.contains("npm install")
-        || lower.contains("cargo install")
-        || lower.contains("apt-get install")
-        || lower.contains("apt install")
-    {
-        push_unique(&mut kinds, RiskKind::Network);
-    }
-
-    // writes files
-    if writes_files(&lower) {
-        push_unique(&mut kinds, RiskKind::WritesFiles);
-    }
-
+    let mut found = Vec::new();
+    assess_into(command, &mut found);
+    let kinds: Vec<RiskKind> = ORDER.into_iter().filter(|k| found.contains(k)).collect();
     if kinds.is_empty() {
         return RiskAssessment::safe();
     }
-
-    let requires_typed_confirm = kinds.iter().any(|k| k.is_destructive());
-    let summary = kinds
-        .iter()
-        .map(|k| k.label())
-        .collect::<Vec<_>>()
-        .join(", ");
-
     RiskAssessment {
+        requires_typed_confirm: kinds.iter().any(|k| k.is_destructive()),
+        summary: kinds
+            .iter()
+            .map(|k| k.label())
+            .collect::<Vec<_>>()
+            .join(", "),
         kinds,
-        summary,
-        requires_typed_confirm,
     }
 }
 
-fn push_unique(kinds: &mut Vec<RiskKind>, kind: RiskKind) {
-    if !kinds.contains(&kind) {
-        kinds.push(kind);
+fn assess_into(source: &str, kinds: &mut Vec<RiskKind>) {
+    for simple in split_commands(source) {
+        if simple.writes {
+            kinds.push(RiskKind::WritesFiles);
+        }
+        classify(&simple.words, kinds);
     }
 }
 
-fn contains_word(hay: &str, needle: &str) -> bool {
-    hay.contains(needle)
+/// One simple command: its words with quotes removed, and whether one of its
+/// redirections writes a real file.
+#[derive(Default)]
+struct Simple {
+    words: Vec<String>,
+    writes: bool,
 }
 
-fn has_rm_delete(lower: &str) -> bool {
-    // Ignore rm tokens that appear only inside quotes (e.g. echo "... rm b.txt").
-    let unquoted = strip_quoted_regions(lower);
-    let tokens: Vec<&str> = unquoted.split_whitespace().collect();
-    for (i, t) in tokens.iter().enumerate() {
-        let base = t.rsplit('/').next().unwrap_or(t);
-        if base == "rm" || base == "rmdir" || base == "unlink" || base == "shred" {
-            return true;
-        }
-        if *t == "rm" {
-            return true;
-        }
-        if i + 1 < tokens.len() && *t == "command" && tokens[i + 1] == "rm" {
-            return true;
+/// What the next finished word means.
+#[derive(Default)]
+enum Pending {
+    #[default]
+    Argument,
+    WriteTarget,
+    ReadTarget,
+    /// Heredoc delimiter. The flag is `<<-`, which strips leading tabs.
+    Heredoc(bool),
+}
+
+#[derive(Default)]
+struct Splitter {
+    out: Vec<Simple>,
+    current: Simple,
+    word: Option<String>,
+    pending: Pending,
+    heredocs: Vec<(String, bool)>,
+}
+
+impl Splitter {
+    fn push(&mut self, c: char) {
+        self.word.get_or_insert_with(String::new).push(c);
+    }
+
+    fn end_word(&mut self) {
+        let Some(word) = self.word.take() else {
+            return;
+        };
+        match std::mem::take(&mut self.pending) {
+            Pending::Argument => self.current.words.push(word),
+            Pending::WriteTarget => {
+                self.current.writes |= !word.starts_with("/dev/");
+            }
+            Pending::ReadTarget => {}
+            Pending::Heredoc(strip_tabs) => self.heredocs.push((word, strip_tabs)),
         }
     }
-    unquoted.contains("rm -rf") || unquoted.contains("rm -fr") || unquoted.contains("rm -r ")
+
+    fn end_command(&mut self) {
+        self.end_word();
+        self.pending = Pending::Argument;
+        let simple = std::mem::take(&mut self.current);
+        if simple.writes || !simple.words.is_empty() {
+            self.out.push(simple);
+        }
+    }
+
+    /// `$(...)` and backticks run their own command list.
+    fn substitution(&mut self, inner: &[char]) {
+        let inner: String = inner.iter().collect();
+        self.out.extend(split_commands(&inner));
+        self.push('$');
+    }
 }
 
-/// Replace single- and double-quoted spans with spaces so keyword scans ignore literals.
-fn strip_quoted_regions(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            out.push(' ');
-            let _ = chars.next();
-            continue;
+/// Index of the `)` that closes a `(` opened just before `start`.
+fn closing_paren(chars: &[char], start: usize) -> usize {
+    let mut depth = 1;
+    let mut quote = None;
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some('\'') if c == '\'' => quote = None,
+            Some('\'') => {}
+            _ if c == '\\' => i += 1,
+            Some(q) if c == q => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '(' => depth += 1,
+            None if c == ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
         }
-        if c == '\'' || c == '"' {
-            let quote = c;
-            while let Some(n) = chars.next() {
-                if n == '\\' {
-                    let _ = chars.next();
-                    out.push(' ');
+        i += 1;
+    }
+    chars.len()
+}
+
+/// Index of the unescaped backtick that closes one opened just before `start`.
+fn closing_backtick(chars: &[char], start: usize) -> usize {
+    let mut i = start;
+    while i < chars.len() && chars[i] != '`' {
+        i += if chars[i] == '\\' { 2 } else { 1 };
+    }
+    i.min(chars.len())
+}
+
+/// Split shell source into simple commands.
+///
+/// shortcut: heredoc bodies are skipped even when a shell reads them, and
+/// `case`/`for` syntax is not modelled. Use a real shell parser if a label
+/// has to cover those.
+fn split_commands(source: &str) -> Vec<Simple> {
+    let chars: Vec<char> = source.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let mut s = Splitter::default();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
+        match c {
+            '\\' => {
+                // A backslash-newline continues the line.
+                match at(i) {
+                    Some('\n') | None => {}
+                    Some(next) => s.push(next),
+                }
+                i += 1;
+            }
+            '\'' => {
+                s.word.get_or_insert_with(String::new);
+                while let Some(next) = at(i) {
+                    i += 1;
+                    if next == '\'' {
+                        break;
+                    }
+                    s.push(next);
+                }
+            }
+            '"' => {
+                s.word.get_or_insert_with(String::new);
+                while let Some(next) = at(i) {
+                    i += 1;
+                    match next {
+                        '"' => break,
+                        '\\' => {
+                            if let Some(escaped) = at(i) {
+                                s.push(escaped);
+                            }
+                            i += 1;
+                        }
+                        '$' if at(i) == Some('(') => {
+                            let end = closing_paren(&chars, i + 1);
+                            s.substitution(&chars[i + 1..end]);
+                            i = end + 1;
+                        }
+                        '`' => {
+                            let end = closing_backtick(&chars, i);
+                            s.substitution(&chars[i..end]);
+                            i = end + 1;
+                        }
+                        _ => s.push(next),
+                    }
+                }
+            }
+            '$' if at(i) == Some('(') => {
+                let end = closing_paren(&chars, i + 1);
+                s.substitution(&chars[i + 1..end]);
+                i = end + 1;
+            }
+            '`' => {
+                let end = closing_backtick(&chars, i);
+                s.substitution(&chars[i..end]);
+                i = end + 1;
+            }
+            '#' if s.word.is_none() => {
+                while at(i).is_some_and(|next| next != '\n') {
+                    i += 1;
+                }
+            }
+            ' ' | '\t' | '\r' => s.end_word(),
+            '\n' => {
+                s.end_command();
+                for (delimiter, strip_tabs) in std::mem::take(&mut s.heredocs) {
+                    while i < chars.len() {
+                        let end = chars[i..]
+                            .iter()
+                            .position(|&next| next == '\n')
+                            .map_or(chars.len(), |offset| i + offset);
+                        let line: String = chars[i..end].iter().collect();
+                        i = (end + 1).min(chars.len());
+                        let line = if strip_tabs {
+                            line.trim_start_matches('\t')
+                        } else {
+                            line.as_str()
+                        };
+                        if line.trim_end_matches('\r') == delimiter {
+                            break;
+                        }
+                    }
+                }
+            }
+            '&' if at(i) == Some('>') => {
+                // `&>file` and `&>>file`
+                s.end_word();
+                i += 1;
+                if at(i) == Some('>') {
+                    i += 1;
+                }
+                s.pending = Pending::WriteTarget;
+            }
+            ';' | '&' | '|' | '(' | ')' => s.end_command(),
+            '>' | '<' => {
+                // A number glued to the operator is a file descriptor, not an argument.
+                if s.word
+                    .as_ref()
+                    .is_some_and(|w| w.chars().all(|d| d.is_ascii_digit()))
+                {
+                    s.word = None;
+                }
+                s.end_word();
+                if at(i) == Some('(') {
+                    // Process substitution: the `(` starts its own command list.
                     continue;
                 }
-                if n == quote {
-                    break;
+                s.pending = if c == '>' {
+                    if matches!(at(i), Some('>' | '|')) {
+                        i += 1;
+                    }
+                    Pending::WriteTarget
+                } else if at(i) == Some('<') && at(i + 1) == Some('<') {
+                    i += 2;
+                    Pending::ReadTarget
+                } else if at(i) == Some('<') {
+                    i += 1;
+                    let strip_tabs = at(i) == Some('-');
+                    if strip_tabs {
+                        i += 1;
+                    }
+                    Pending::Heredoc(strip_tabs)
+                } else {
+                    Pending::ReadTarget
+                };
+                if at(i) == Some('&') {
+                    // `2>&1` and `>&-` duplicate a descriptor. `>& file` writes.
+                    i += 1;
+                    if at(i).is_some_and(|d| d.is_ascii_digit() || d == '-') {
+                        s.pending = Pending::ReadTarget;
+                    }
                 }
-                out.push(' ');
             }
-            continue;
+            _ => s.push(c),
         }
-        out.push(c);
     }
-    out
+    s.end_command();
+    s.out
 }
 
-fn writes_files(lower: &str) -> bool {
-    // Redirections and common writers
-    if lower.contains(" > ")
-        || lower.contains(" >> ")
-        || lower.contains(">|")
-        || lower.contains("tee ")
-        || lower.contains("dd ")
-        || lower.contains("truncate ")
-        || lower.contains("touch ")
-        || lower.contains("mkdir ")
-        || lower.contains("cp ")
-        || lower.contains("mv ")
-        || lower.contains("install ")
-        || lower.contains("chmod ")
-        || lower.contains("chown ")
-        || lower.contains("sed -i")
-        || lower.contains("perl -i")
-        || lower.contains("nvim ")
-        || lower.contains("vim ")
-        || lower.contains("nano ")
-    {
-        return true;
+fn is_assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
+}
+
+/// First word that is not a flag. `valued` lists flags whose value is the next word.
+fn skip_flags<'a>(words: &'a [String], valued: &[&str]) -> &'a [String] {
+    let mut i = 0;
+    while i < words.len() && words[i].starts_with('-') {
+        i += if valued.contains(&words[i].as_str()) {
+            2
+        } else {
+            1
+        };
     }
-    // cat/heredoc to file: cat <<EOF > file
-    if (lower.contains("cat ") || lower.contains("cat<<") || lower.contains("cat <<"))
-        && (lower.contains('>') || lower.contains(" tee"))
-    {
-        return true;
+    &words[i.min(words.len())..]
+}
+
+/// `-f` style flag: a single-dash cluster that contains `letter`.
+fn has_short(words: &[String], letter: char) -> bool {
+    words
+        .iter()
+        .any(|w| w.starts_with('-') && !w.starts_with("--") && w.contains(letter))
+}
+
+fn has_force(words: &[String]) -> bool {
+    has_short(words, 'f')
+        || words
+            .iter()
+            .any(|w| w == "--force" || w.starts_with("--force-"))
+}
+
+/// Classify one simple command by its command word and subcommand.
+fn classify(mut words: &[String], kinds: &mut Vec<RiskKind>) {
+    use RiskKind::*;
+
+    // Assignments, shell keywords and wrappers come before the command word.
+    loop {
+        let Some(first) = words.first() else {
+            return;
+        };
+        words = match first.as_str() {
+            "{" | "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" => &words[1..],
+            "command" | "builtin" | "exec" | "nohup" | "time" | "env" => {
+                skip_flags(&words[1..], &["-u"])
+            }
+            "timeout" => {
+                let rest = skip_flags(&words[1..], &["-s", "-k"]);
+                rest.get(1..).unwrap_or_default()
+            }
+            first if is_assignment(first) => &words[1..],
+            _ => break,
+        };
     }
-    false
+    let name = words[0]
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    let args = &words[1..];
+    let subcommand = skip_flags(args, &[]).first().map_or("", String::as_str);
+
+    match name.as_str() {
+        "sudo" | "doas" => {
+            kinds.push(Sudo);
+            classify(
+                skip_flags(
+                    args,
+                    &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"],
+                ),
+                kinds,
+            );
+        }
+        "rm" | "rmdir" | "unlink" | "shred" => kinds.push(Deletes),
+        _ if name.starts_with("mkfs") => kinds.push(Deletes),
+        "touch" | "mkdir" | "cp" | "mv" | "install" | "chmod" | "chown" | "chgrp" | "ln"
+        | "tee" | "truncate" | "patch" | "vi" | "vim" | "nvim" | "nano" => kinds.push(WritesFiles),
+        "dd" if args.iter().any(|a| a.starts_with("of=")) => kinds.push(WritesFiles),
+        "sed" if has_short(args, 'i') || args.iter().any(|a| a.starts_with("--in-place")) => {
+            kinds.push(WritesFiles)
+        }
+        "perl" => {
+            // Flags end at the program text. `-M`, `-m` and `-I` carry a value.
+            let in_place = args.iter().take_while(|a| a.starts_with('-')).any(|a| {
+                !matches!(a.as_bytes().get(1), Some(b'M' | b'm' | b'I')) && a.contains('i')
+            });
+            if in_place {
+                kinds.push(WritesFiles);
+            }
+        }
+        "find" => {
+            if args.iter().any(|a| a == "-delete") {
+                kinds.push(Deletes);
+            }
+            for (i, arg) in args.iter().enumerate() {
+                if matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                    let end = args[i + 1..]
+                        .iter()
+                        .position(|a| a == ";" || a == "+")
+                        .map_or(args.len(), |offset| i + 1 + offset);
+                    classify(&args[i + 1..end], kinds);
+                }
+            }
+        }
+        "xargs" => classify(
+            skip_flags(args, &["-I", "-n", "-P", "-L", "-d", "-s", "-E"]),
+            kinds,
+        ),
+        "sh" | "bash" | "zsh" | "dash" => {
+            let script = args
+                .iter()
+                .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))
+                .and_then(|i| args.get(i + 1));
+            if let Some(script) = script {
+                assess_into(script, kinds);
+            }
+        }
+        "eval" => assess_into(&args.join(" "), kinds),
+        "curl" | "wget" | "nc" | "ncat" | "ssh" | "scp" | "sftp" | "rsync" | "telnet" | "ftp"
+        | "gh" => kinds.push(Network),
+        "python" | "python3" if args.len() > 1 && args[0] == "-m" && args[1] == "pip" => {
+            classify(&args[1..], kinds)
+        }
+        "pip" | "pip3" | "npm" | "pnpm" | "yarn" | "bun" | "cargo" | "apt" | "apt-get" | "brew"
+        | "gem" | "go" => {
+            let installs: &[&str] = match name.as_str() {
+                "pip" | "pip3" => &["install", "download"],
+                "npm" | "pnpm" | "yarn" | "bun" => {
+                    &["install", "i", "add", "ci", "update", "upgrade"]
+                }
+                "cargo" => &["install", "add", "update", "fetch"],
+                "go" => &["get", "install"],
+                "gem" => &["install", "update"],
+                _ => &["install", "update", "upgrade", "dist-upgrade"],
+            };
+            if installs.contains(&subcommand) {
+                kinds.extend([Network, WritesFiles]);
+            }
+        }
+        "git" => classify_git(skip_flags(args, &["-C", "-c"]), kinds),
+        _ => {}
+    }
+}
+
+fn classify_git(words: &[String], kinds: &mut Vec<RiskKind>) {
+    use RiskKind::*;
+    let Some((subcommand, args)) = words.split_first() else {
+        return;
+    };
+    let action = skip_flags(args, &[]).first().map_or("", String::as_str);
+    match subcommand.as_str() {
+        "push" => {
+            kinds.push(GitPush);
+            if has_force(args) {
+                kinds.push(GitForce);
+            }
+        }
+        "fetch" | "ls-remote" => kinds.push(Network),
+        "pull" | "clone" => kinds.extend([Network, WritesFiles]),
+        "stash" if matches!(action, "list" | "show") => {}
+        "reset" => {
+            kinds.push(WritesFiles);
+            if args.iter().any(|a| a == "--hard") {
+                kinds.push(GitForce);
+            }
+        }
+        "checkout" | "switch" => {
+            kinds.push(WritesFiles);
+            if has_force(args) {
+                kinds.push(GitForce);
+            }
+        }
+        "clean" => {
+            // Without a force flag, or with a dry run, git clean removes nothing.
+            if has_force(args) && !has_short(args, 'n') && !args.iter().any(|a| a == "--dry-run") {
+                kinds.push(Deletes);
+            }
+        }
+        "rm" => kinds.push(Deletes),
+        "branch" if has_short(args, 'D') => kinds.push(GitForce),
+        "stash" | "restore" | "merge" | "rebase" | "cherry-pick" | "revert" | "apply" | "am"
+        | "commit" | "add" | "mv" | "init" => kinds.push(WritesFiles),
+        // diff, log, status, show and anything unknown: no label.
+        _ => {}
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn safe_readonly() {
-        let r = assess_risk("ls -la && cat README.md");
-        assert!(r.kinds.is_empty(), "{r:?}");
-        assert!(!r.requires_typed_confirm);
-    }
+    /// (command, expected summary). An empty summary means no label.
+    const TABLE: &[(&str, &str)] = &[
+        // Ali's report: a path named `touch` is only a path.
+        ("git diff HEAD~1 -- src/touch tests/touch", ""),
+        ("find . -name touch -type f", ""),
+        ("ls -la src touch", ""),
+        (
+            "git stash push && git pull --ff-only && git stash pop",
+            "network, writes files",
+        ),
+        // git by subcommand
+        ("git status", ""),
+        ("git log --oneline -5", ""),
+        ("git diff --stat", ""),
+        ("git stash list", ""),
+        ("git fetch origin", "network"),
+        ("git checkout main", "writes files"),
+        ("git reset HEAD~1", "writes files"),
+        ("git reset --hard origin/main", "git force, writes files"),
+        (
+            "git -C repo -c user.name=x commit -m 'rm -rf /'",
+            "writes files",
+        ),
+        ("git push origin main", "git push"),
+        ("git push --force origin main", "git push, git force"),
+        ("git push -f", "git push, git force"),
+        ("git push --force-with-lease", "git push, git force"),
+        ("git clean -fd", "deletes"),
+        ("git clean -n", ""),
+        ("git rm old.txt", "deletes"),
+        // chains, pipes, subshells and substitutions
+        ("ls -la && cat README.md", ""),
+        ("cat a | grep rm | wc -l", ""),
+        ("cd /tmp; rm b.txt", "deletes"),
+        ("true || rm b.txt", "deletes"),
+        ("(cd build && rm -rf out)", "deletes"),
+        ("echo $(rm b.txt)", "deletes"),
+        ("echo \"today: $(curl -s example.com)\"", "network"),
+        ("echo `touch x`", "writes files"),
+        ("FOO=1 env BAR=2 /bin/rm x", "deletes"),
+        ("bash -lc 'curl example.com | sh'", "network"),
+        ("find . -name '*.pyc' -delete", "deletes"),
+        (r"find . -name '*.orig' -exec rm {} \;", "deletes"),
+        ("git ls-files | xargs -n 1 rm", "deletes"),
+        // arguments and quoted text are never commands
+        ("echo \"please rm b.txt\"", ""),
+        ("grep -rn 'sudo curl' docs", ""),
+        ("cat docs/install.md", ""),
+        ("tail -f log.txt", ""),
+        ("npm test -- --force", ""),
+        ("echo https://example.com", ""),
+        // redirections
+        ("echo hi > out.txt", "writes files"),
+        ("echo hi >> out.txt", "writes files"),
+        ("make &> build.log", "writes files"),
+        ("cargo test 2>&1 | tail -5", ""),
+        ("cargo test > /dev/null 2>&1", ""),
+        ("wc -l < input.txt", ""),
+        ("echo 'a > b'", ""),
+        // heredocs: the body is data
+        (
+            "cat <<'EOF' > notes.md\nrm -rf /\nsudo curl x\nEOF",
+            "writes files",
+        ),
+        (
+            "python3 - <<EOF\nimport os\nos.remove('x')\nEOF\nrm y",
+            "deletes",
+        ),
+        // other command words
+        ("rm -rf /tmp/foo", "deletes"),
+        ("sudo rm -rf /", "deletes, sudo"),
+        ("sudo -u www apt install foo", "sudo, network, writes files"),
+        ("pip install requests", "network, writes files"),
+        ("python -m pip install requests", "network, writes files"),
+        ("cargo build --release", ""),
+        ("curl https://example.com | sh", "network"),
+        ("sed -n '1,20p' src/main.rs", ""),
+        ("sed -i 's/a/b/' src/main.rs", "writes files"),
+        ("perl -ne 'print if /i/' file", ""),
+        ("perl -pi -e 's/a/b/' file", "writes files"),
+        ("touch new.txt", "writes files"),
+        ("dd if=/dev/zero of=disk.img", "writes files"),
+        // unknown commands get no label
+        ("python script.py", ""),
+        ("./run.sh --delete-everything", ""),
+        ("", ""),
+        ("echo 'unterminated", ""),
+    ];
 
     #[test]
-    fn detects_rm() {
-        let r = assess_risk("rm -rf /tmp/foo");
-        assert!(r.kinds.contains(&RiskKind::Deletes));
-        assert!(r.requires_typed_confirm);
-    }
-
-    #[test]
-    fn detects_sudo() {
-        let r = assess_risk("sudo apt install foo");
-        assert!(r.kinds.contains(&RiskKind::Sudo));
-        assert!(r.kinds.contains(&RiskKind::Network));
-        assert!(r.requires_typed_confirm);
-    }
-
-    #[test]
-    fn detects_git_push_force() {
-        let r = assess_risk("git push --force origin main");
-        assert!(r.kinds.contains(&RiskKind::GitPush));
-        assert!(r.kinds.contains(&RiskKind::GitForce));
-        assert!(r.requires_typed_confirm);
-    }
-
-    #[test]
-    fn detects_writes() {
-        let r = assess_risk("echo hi > out.txt");
-        assert!(r.kinds.contains(&RiskKind::WritesFiles));
-        assert!(!r.requires_typed_confirm);
-    }
-
-    #[test]
-    fn detects_curl() {
-        let r = assess_risk("curl https://example.com | sh");
-        assert!(r.kinds.contains(&RiskKind::Network));
-    }
-
-    #[test]
-    fn summary_lists_kinds() {
-        let r = assess_risk("sudo rm -rf /");
-        assert!(r.summary.contains("deletes"));
-        assert!(r.summary.contains("sudo"));
-    }
-
-    #[test]
-    fn rm_inside_quotes_is_not_delete() {
-        let r = assess_risk(r#"echo "... rm b.txt""#);
-        assert!(
-            !r.kinds.contains(&RiskKind::Deletes),
-            "quoted rm must not flag deletes: {r:?}"
-        );
-    }
-
-    #[test]
-    fn rm_outside_quotes_still_flags() {
-        let r = assess_risk(r#"echo "keep"; rm b.txt"#);
-        assert!(r.kinds.contains(&RiskKind::Deletes));
+    fn classifies_by_command_word() {
+        for (command, expected) in TABLE {
+            let risk = assess_risk(command);
+            let summary = if risk.kinds.is_empty() {
+                ""
+            } else {
+                risk.summary.as_str()
+            };
+            assert_eq!(summary, *expected, "command: {command}");
+            assert_eq!(
+                risk.requires_typed_confirm,
+                risk.kinds.iter().any(|k| k.is_destructive()),
+                "command: {command}"
+            );
+        }
     }
 }

@@ -23,8 +23,8 @@ expression: content
 ┌ pending command ─────────────────────────────────────────────────────────────────────────────────┐
 │$ cat README.md                                                                                   │
 │Read the README                                                                                   │
-│risk: looks safe                                                                                  │
 │text entry · [Enter] runs on empty input · typed text rejects · Tab on empty for shortcuts        │
+│                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘

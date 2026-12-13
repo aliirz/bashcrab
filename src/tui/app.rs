@@ -541,6 +541,11 @@ impl LedgerState {
 
         // Ctrl-E is an explicit editor command; all other letters are text here.
         if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('e')) {
+            if !self.input_buf.is_empty() {
+                // Edit never discards a typed comment (#22).
+                self.status_flash = Some("Ctrl-E edits only when the text field is empty".into());
+                return None;
+            }
             if let Some(p) = &self.pending {
                 self.input_buf = p.command.clone();
             }
@@ -1235,6 +1240,35 @@ mod approval_text_entry_tests {
             let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
             assert!(matches!(decision, ConfirmDecision::Reject(ref text) if text == word));
         }
+    }
+
+    /// #22: the two PTY sequences from the report, key by key.
+    #[test]
+    fn issue_22_typed_text_rejects_and_never_edits() {
+        let mut state = safe();
+        type_text(&mut state, "no thanks");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::Reject(ref text) if text == "no thanks"));
+
+        let mut state = safe();
+        type_text(&mut state, "/u");
+        assert!(matches!(
+            state.handle_key(key(KeyCode::Enter)),
+            Some(ConfirmDecision::SwitchToHuman)
+        ));
+
+        let mut state = safe();
+        type_text(&mut state, "echo human1");
+        assert_eq!(state.phase, Phase::Confirm);
+        assert_eq!(state.pending.as_ref().unwrap().command, "echo safe");
+        // Ctrl-E with text in the field must not open the editor or drop the text.
+        assert!(state
+            .handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL))
+            .is_none());
+        assert_eq!(state.phase, Phase::Confirm);
+        assert_eq!(state.input_buf, "echo human1");
+        let decision = state.handle_key(key(KeyCode::Enter)).unwrap();
+        assert!(matches!(decision, ConfirmDecision::Reject(ref text) if text == "echo human1"));
     }
 
     #[test]

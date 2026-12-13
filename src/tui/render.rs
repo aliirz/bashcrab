@@ -353,11 +353,9 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 } else {
                     ORANGE
                 };
-                let risk_line = if p.risk.kinds.is_empty() {
-                    "risk: looks safe".to_string()
-                } else {
-                    format!("risk: {}", p.risk.summary)
-                };
+                // No label when the classifier found nothing: it cannot prove a command safe.
+                let risk_line =
+                    (!p.risk.kinds.is_empty()).then(|| format!("risk: {}", p.risk.summary));
                 let actions = if state.shortcut_mode {
                     if p.awaiting_typed_y {
                         "shortcut mode · [y]/[Y] then Enter confirm · [e] edit · [r] reject · [i] instruct · [m] mode · Tab text"
@@ -384,7 +382,7 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 // Interiors is 6 rows at the pinned 8-row card height. Reserve
                 // risk + actions (+ thought), then give the rest to the command.
                 let interior = area.height.saturating_sub(2).max(1) as usize;
-                let reserved = 2 + usize::from(has_thought);
+                let reserved = 1 + usize::from(risk_line.is_some()) + usize::from(has_thought);
                 let max_command = interior.saturating_sub(reserved).max(1);
                 let (shown_command, omitted_command) = if command_lines.len() > max_command {
                     let shown = max_command.saturating_sub(1).max(1);
@@ -418,13 +416,15 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                         Style::default().fg(MUTED).add_modifier(Modifier::ITALIC),
                     )));
                 }
-                body.push(Line::from(Span::styled(
-                    truncate(
-                        &crate::agent::display::sanitize_terminal_text(&risk_line),
-                        width.saturating_sub(2),
-                    ),
-                    Style::default().fg(AMBER),
-                )));
+                if let Some(risk_line) = &risk_line {
+                    body.push(Line::from(Span::styled(
+                        truncate(
+                            &crate::agent::display::sanitize_terminal_text(risk_line),
+                            width.saturating_sub(2),
+                        ),
+                        Style::default().fg(AMBER),
+                    )));
+                }
                 body.push(Line::from(Span::styled(
                     truncate(actions, width.saturating_sub(2)),
                     Style::default().fg(MUTED),
