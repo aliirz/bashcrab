@@ -376,7 +376,6 @@ impl DefaultAgent {
     }
 
     async fn step(&mut self) -> std::result::Result<(), AgentFlowError> {
-        self.ui.on_step(self.n_calls + 1, self.cost);
         let result = if take_ctrl_c_delta(&mut self.ctrl_c_seen) > 0 {
             Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
         } else {
@@ -530,6 +529,7 @@ impl DefaultAgent {
         if let Some(c) = message.extra.cost {
             self.cost += c;
         }
+        self.ui.on_step(self.n_calls, self.cost);
         self.add_messages(vec![message.clone()]);
         Ok(message)
     }
