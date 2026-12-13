@@ -1,16 +1,20 @@
 +++
 title = "Cookbook"
 weight = 5
-description = "Run the hello_world example and a few mix-and-match recipes from the repo."
+description = "Run the hello_world example. Mix text fences, Docker, and template variables."
 +++
 
 <p class="lede">The <code>hello_world</code> example runs the agent loop without the Ledger.</p>
 
-It takes a model, a local execution environment and a plain UI.
+The example uses a model, a local execution environment, and a plain UI.
 
 ## Run the example
 
-From a checkout of this repository, set the key for your model, then run the example in an environment where it is okay to execute commands without confirmation:
+WARNING: The example runs commands without confirmation. Use an environment where that is safe.
+
+1. Open a checkout of this repository.
+2. Set the key for your model.
+3. Run the example.
 
 ```sh
 cargo run --example hello_world -- \
@@ -21,7 +25,7 @@ cargo run --example hello_world -- \
 
 ## Inside the loop
 
-This excerpt from [`hello_world.rs`](https://github.com/aliirz/bashcrab/blob/main/examples/hello_world.rs) shows where the pieces meet. The example configures the model and environment before this call.
+This excerpt from [`hello_world.rs`](https://github.com/aliirz/bashcrab/blob/main/examples/hello_world.rs) shows where the pieces meet. The example configures the model and the environment before this call.
 
 ```rust
 let mut agent = DefaultAgent::new(
@@ -33,11 +37,16 @@ let mut agent = DefaultAgent::new(
 let result = agent.run(&task).await?;
 ```
 
-Read `exit_status` from the result. Open `hello.traj.json` to see the commands and observations in order. For a shell script rather than a Rust application, use an [unattended run](@/run.md).
+1. Read `exit_status` from the result.
+2. Open `hello.traj.json` to see the commands and observations in order.
+
+For a shell script instead of a Rust application, use an [unattended run](@/run.md).
 
 ## More recipes
 
-**Text fences** — keep tool-calling off and parse fenced shell commands:
+### Text fences
+
+Keep tool-calling off. Parse fenced shell commands:
 
 ```sh
 bashcrab -c mini_textbased.yaml --model-class litellm_textbased \
@@ -45,7 +54,9 @@ bashcrab -c mini_textbased.yaml --model-class litellm_textbased \
   -t "List the crates in this workspace"
 ```
 
-**Docker** — run the agent’s shell inside an image (see [Config](@/config.md)):
+### Docker
+
+Run the agent shell inside an image. See [Config](@/config.md).
 
 ```sh
 bashcrab --environment-class docker --image python:3.12-slim \
@@ -53,4 +64,6 @@ bashcrab --environment-class docker --image python:3.12-slim \
   -t "python -V && pip -V"
 ```
 
-**Template variables** — from Rust, pass extra vars into the instance template with `agent.run_with_vars(task, map![("repo", json!("…"))])`. The shell cookbook in [`docs/cookbook.md`](https://github.com/aliirz/bashcrab/blob/main/docs/cookbook.md) covers the same mix-and-match table.
+### Template variables
+
+From Rust, pass extra variables into the instance template with `agent.run_with_vars(task, map![("repo", json!("…"))])`. See [`docs/cookbook.md`](https://github.com/aliirz/bashcrab/blob/main/docs/cookbook.md) for the mix-and-match table.
