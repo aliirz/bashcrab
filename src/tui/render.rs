@@ -28,7 +28,7 @@ pub fn draw_ledger(frame: &mut Frame<'_>, state: &LedgerState) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Min(5),    // transcript
+            Constraint::Min(1),    // transcript (also fits short panes)
             Constraint::Length(8), // confirm card (pinned)
             Constraint::Length(3), // input / note
             Constraint::Length(1), // status bar
@@ -344,6 +344,45 @@ fn push_diff_line(
     lines.push(Line::from(spans));
 }
 
+/// Wrap by terminal cells, retaining all command characters (tabs are expanded
+/// only for display). Unlike truncation, every row remains reachable by paging.
+fn command_page(command: &str, width: u16, has_thought: bool) -> (Vec<String>, usize) {
+    use unicode_width::UnicodeWidthChar;
+    let width = usize::from(width.saturating_sub(4)).max(1);
+    let text = crate::agent::display::sanitize_command_text(command).replace('\t', "    ");
+    let mut rows = Vec::new();
+    for line in text.split('\n') {
+        let mut row = String::new();
+        let mut cells = 0;
+        for ch in line.chars() {
+            let n = ch.width().unwrap_or(0);
+            if cells + n > width && !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+                cells = 0;
+            }
+            row.push(ch);
+            cells += n;
+        }
+        rows.push(row);
+    }
+    // Fixed eight-row card: six interior rows minus risk/actions/thought.
+    let available = 6 - 2 - usize::from(has_thought);
+    let page = if rows.len() > available {
+        available - 1
+    } else {
+        available
+    };
+    (rows, page)
+}
+
+pub(super) fn max_command_scroll(state: &LedgerState, width: u16) -> usize {
+    state.pending.as_ref().map_or(0, |pending| {
+        let (rows, page) =
+            command_page(&pending.command, width, !pending.thought.trim().is_empty());
+        rows.len().saturating_sub(page)
+    })
+}
+
 fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
     let (title, border_color, body) = match &state.phase {
         Phase::Confirm => {
@@ -375,40 +414,30 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 let width = area.width as usize;
                 let thought = one_line(&crate::agent::display::sanitize_terminal_text(&p.thought));
                 let has_thought = !thought.trim().is_empty();
-                let command = crate::agent::display::sanitize_command_text(&p.command);
-                let command_lines: Vec<&str> = if command.is_empty() {
-                    vec![""]
-                } else {
-                    command.lines().collect()
-                };
-                // Interiors is 6 rows at the pinned 8-row card height. Reserve
-                // risk + actions (+ thought), then give the rest to the command.
-                let interior = area.height.saturating_sub(2).max(1) as usize;
-                let reserved = 2 + usize::from(has_thought);
-                let max_command = interior.saturating_sub(reserved).max(1);
-                let (shown_command, omitted_command) = if command_lines.len() > max_command {
-                    let shown = max_command.saturating_sub(1).max(1);
-                    (shown, command_lines.len() - shown)
-                } else {
-                    (command_lines.len(), 0)
-                };
+                let (command_lines, page_rows) = command_page(&p.command, area.width, has_thought);
+                let max_scroll = command_lines.len().saturating_sub(page_rows);
+                let start = state.command_scroll.min(max_scroll);
                 let mut body = Vec::new();
-                for (index, line) in command_lines.iter().take(shown_command).enumerate() {
-                    let mut spans = Vec::new();
-                    if index == 0 {
-                        spans.push(Span::styled("$ ", Style::default().fg(ORANGE)));
+                for (index, line) in command_lines.iter().enumerate().skip(start).take(page_rows) {
+                    let mut spans = vec![if index == 0 {
+                        Span::styled("$ ", Style::default().fg(ORANGE))
                     } else {
-                        spans.push(Span::raw("  "));
-                    }
-                    spans.extend(shell_spans(
-                        &truncate(line, width.saturating_sub(4)),
-                        Style::default().fg(Color::White),
-                    ));
+                        Span::raw("  ")
+                    }];
+                    spans.extend(shell_spans(line, Style::default().fg(Color::White)));
                     body.push(Line::from(spans));
                 }
-                if omitted_command > 0 {
+                if max_scroll > 0 {
                     body.push(Line::from(Span::styled(
-                        format!("  … {omitted_command} more command lines"),
+                        truncate(
+                            &format!(
+                                "PgUp/PgDn · rows {}-{}/{}",
+                                start + 1,
+                                (start + page_rows).min(command_lines.len()),
+                                command_lines.len()
+                            ),
+                            width.saturating_sub(2),
+                        ),
                         Style::default().fg(MUTED),
                     )));
                 }
@@ -772,6 +801,62 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use std::path::PathBuf;
+
+    #[test]
+    fn command_wrap_and_paging_reveal_tail_without_editing_action() {
+        let command = format!("echo {}TAIL", "界x".repeat(40));
+        let (rows, _) = command_page(&command, 40, false);
+        assert_eq!(rows.concat(), command);
+        assert!(rows
+            .iter()
+            .all(|row| Line::from(row.as_str()).width() <= 36));
+        let mut ui = LedgerUi::new(
+            "fixture".into(),
+            PathBuf::from("."),
+            0,
+            0.0,
+            InteractiveMode::Confirm,
+            false,
+        );
+        ui.state.begin_confirm(
+            String::new(),
+            command.clone(),
+            crate::agent::assess_risk(&command),
+        );
+        let first = render_state_sized(&ui.state, 40, 16);
+        assert!(
+            first.contains("pending command") && first.contains("PgUp/PgDn"),
+            "{first}"
+        );
+        ui.state.input_buf = "keep this comment".into();
+        for _ in 0..10 {
+            assert!(ui
+                .state
+                .handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+                .is_none());
+            ui.state.command_scroll = ui
+                .state
+                .command_scroll
+                .min(max_command_scroll(&ui.state, 40));
+        }
+        let last = render_state_sized(&ui.state, 40, 16);
+        assert!(last.contains("TAIL"), "{last}");
+        assert_eq!(ui.state.input_buf, "keep this comment");
+        assert_eq!(ui.state.pending.as_ref().unwrap().command, command);
+        assert_eq!(ui.state.steps_log[0].command, command);
+        ui.state
+            .handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        assert!(ui.state.command_scroll < max_command_scroll(&ui.state, 40));
+    }
+
+    #[test]
+    fn multiline_and_tabs_remain_reachable() {
+        let command = "echo\tfirst\necho second\necho third\necho fourth\necho final";
+        let (rows, page) = command_page(command, 32, true);
+        assert_eq!(rows[0], "echo    first");
+        assert_eq!(rows.last().unwrap(), "echo final");
+        assert!(rows.len() > page);
+    }
 
     fn render_ledger_text() -> String {
         let mut ui = LedgerUi::new(

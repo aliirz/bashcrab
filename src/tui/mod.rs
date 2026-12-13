@@ -29,6 +29,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+fn ledger_fallback_notice(reason: &str) {
+    let caps = crate::agent::display::DisplayCaps::detect();
+    eprintln!("{}", crate::agent::display::paint(caps, "2", reason));
+}
+
 /// RAII terminal restore.
 struct TerminalGuard {
     terminal: Terminal<CrosstermBackend<Stdout>>,
@@ -52,7 +57,11 @@ impl TerminalGuard {
         })
     }
 
-    fn draw(&mut self, state: &app::LedgerState) -> io::Result<()> {
+    fn draw(&mut self, state: &mut app::LedgerState) -> io::Result<()> {
+        let width = self.terminal.size()?.width;
+        state.command_scroll = state
+            .command_scroll
+            .min(render::max_command_scroll(state, width));
         self.terminal
             .draw(|frame| render::draw_ledger(frame, state))?;
         Ok(())
@@ -149,22 +158,17 @@ impl UiSink for LedgerUi {
                 Ok(size) => size,
                 Err(error) => return self.approval_failed(error),
             };
-            let text = crate::agent::display::sanitize_command_text(command);
-            let fits = height >= 17
-                && text.lines().count() <= 3
-                && text.lines().all(|line| {
-                    !line.contains('\t')
-                        && ratatui::text::Line::from(line)
-                            .width()
-                            .max(line.chars().count())
-                            <= usize::from(width.saturating_sub(4))
-                });
-            if fits {
+            if width >= 32 && height >= 13 {
                 return self.confirm_command(thought, command, risk).await;
             }
+            ledger_fallback_notice(
+                "terminal too small for Ledger (need 32 columns x 13 rows); using the line prompt",
+            );
+        } else {
+            ledger_fallback_notice(
+                "multiple commands need a full approval preview; using the line prompt",
+            );
         }
-        // A fixed-height card cannot guarantee a whole batch is visible. Plain
-        // scrollback renders the actual strings separately before accepting input.
         let mut prompt = self.line_prompt();
         if risk.requires_typed_confirm && prompt.mode() == InteractiveMode::Yolo {
             prompt.set_mode(InteractiveMode::Confirm);
@@ -310,7 +314,7 @@ impl LedgerUi {
 
         loop {
             self.state.tick_elapsed();
-            if let Err(error) = guard.draw(&self.state) {
+            if let Err(error) = guard.draw(&mut self.state) {
                 return self.approval_failed(error);
             }
 
@@ -333,7 +337,7 @@ impl LedgerUi {
                         if let Some(decision) = self.state.handle_key(key) {
                             // Make slash/mode messages visible before leaving the card.
                             if self.state.status_flash.is_some() {
-                                let _ = guard.draw(&self.state);
+                                let _ = guard.draw(&mut self.state);
                             }
                             return decision;
                         }
@@ -383,7 +387,7 @@ impl LedgerUi {
             Err(_) => return,
         };
         loop {
-            let _ = guard.draw(&self.state);
+            let _ = guard.draw(&mut self.state);
             if event::poll(Duration::from_millis(100)).unwrap_or(false) {
                 if let Ok(Event::Key(key)) = event::read() {
                     if key.kind != KeyEventKind::Press {

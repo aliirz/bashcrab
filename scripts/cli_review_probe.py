@@ -19,9 +19,9 @@ import http.server
 
 
 class Terminal:
-    def __init__(self, args, env):
+    def __init__(self, args, env, rows=40, columns=160):
         self.master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
         self.initial_termios = termios.tcgetattr(slave)
         def controlling_terminal():
             os.setsid()
