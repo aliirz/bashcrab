@@ -433,8 +433,10 @@ impl LitellmModel {
     ) -> Result<(ChatCompletionResponse, Option<Value>)> {
         let req = self.chat_request(messages)?;
         let client = self.client().await?;
-        if self.config.model_name.starts_with("openrouter/") {
-            // Capture before the dependency's typed reply discards the field;
+        if self.config.model_name.starts_with("openrouter/")
+            || (self.config.model_name.starts_with("openai/") && self.config.base_url.is_some())
+        {
+            // Preserve provider extensions such as reasoning_details and usage.cost;
             // transport, prefix routing, auth and provider transforms stay there.
             client
                 .chat_raw(req)
@@ -601,7 +603,14 @@ impl LitellmModel {
         let prepared = self.prepare_chat_messages(messages).map_err(to_fatal)?;
         let (response, raw_response) = self.chat_with_retries(prepared).await.map_err(to_fatal)?;
 
-        let cost = self.finalize_cost_result(self.cost_from_usage(response.usage.as_ref()))?;
+        let reported_cost = raw_response
+            .as_ref()
+            .and_then(|r| r.pointer("/usage/cost"))
+            .and_then(Value::as_f64);
+        let cost = self.finalize_cost_result(match reported_cost {
+            Some(amount) => self.enforce_cost(Some(amount)),
+            None => self.cost_from_usage(response.usage.as_ref()),
+        })?;
 
         let choice = response
             .choices
@@ -1002,6 +1011,9 @@ fn chat_response_dump(response: &ChatCompletionResponse, raw_response: Option<&V
         }
     }
     if let Some(usage) = dump.get_mut("usage").and_then(Value::as_object_mut) {
+        if let Some(amount) = raw_response.and_then(|r| r.pointer("/usage/cost")) {
+            usage.insert("cost".into(), amount.clone());
+        }
         for key in ["prompt_tokens_details", "completion_tokens_details"] {
             usage.entry(key).or_insert(Value::Null);
         }
