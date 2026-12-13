@@ -111,6 +111,8 @@ pub struct LedgerState {
 }
 
 pub struct LedgerUi {
+    /// Initial templates precede RunStarted and are trajectory-only.
+    pub(super) run_started: bool,
     pub(super) prompt_error: Option<String>,
     /// Permanent scrollback progress shown while no Ledger card is open.
     pub(super) live_progress: crate::agent::PlainUi,
@@ -129,6 +131,7 @@ impl LedgerUi {
     ) -> Self {
         let git_branch = detect_git_branch(&cwd);
         Self {
+            run_started: false,
             prompt_error: None,
             live_progress: crate::agent::PlainUi::yolo(),
             state: LedgerState {
