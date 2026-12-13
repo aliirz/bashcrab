@@ -27,12 +27,15 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.server.requests.append(request)
         command = self.server.commands.pop(0)
         message = {'role': 'assistant', 'content': f'```mswea_bash_command\n{command}\n```'}
-        if request.get('tools'):
+        if request.get('tools') and not getattr(self.server, 'text_only', False):
             message = {'role': 'assistant', 'content': None, 'tool_calls': [{'id': 'call_' + str(len(self.server.requests)), 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': command})}}]}
+        usage = {'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20}
+        if getattr(self.server, 'report_cost', True):
+            usage['cost'] = getattr(self.server, 'cost', 0.1)
         body = json.dumps({
             'id': 'fixture', 'object': 'chat.completion', 'model': request['model'], 'created': 1,
             'choices': [{'index': 0, 'message': message, 'finish_reason': 'stop'}],
-            'usage': {'cost': getattr(self.server, 'cost', 0.1), 'prompt_tokens': 10, 'completion_tokens': 10, 'total_tokens': 20},
+            'usage': usage,
         }).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'application/json')
@@ -70,10 +73,55 @@ def mini_entry():
     app()
 
 
+def check_shipped_configs():
+    from importlib.util import find_spec
+    builtin_config_dir = Path(find_spec('minisweagent').origin).parent / 'config'
+    shipped = Path(__file__).resolve().parents[1] / 'config'
+    local = {p.relative_to(shipped) for p in shipped.rglob('*') if p.is_file()}
+    oracle = {p.relative_to(builtin_config_dir) for p in builtin_config_dir.rglob('*')
+              if p.is_file() and p.suffix in {'.yaml', '.tcss'}}
+    assert local == oracle, (local - oracle, oracle - local)
+    changed = [str(name) for name in sorted(local)
+               if (shipped / name).read_bytes() != (builtin_config_dir / name).read_bytes()]
+    assert not changed, f'Shipped assets differ from pinned mini: {changed}'
+
+
+def implicit_class_trajectories(binary, root):
+    # Despite its filename, pinned mini_textbased.yaml doesn't select a text parser.
+    env = synthetic_env(root) | {'OPENAI_API_KEY': 'synthetic', 'LITELLM_LOCAL_MODEL_COST_MAP': 'True'}
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        server.text_only = True
+        server.report_cost = False  # OpenAI chat usage reports tokens, not a dollar amount.
+        base = f'http://127.0.0.1:{server.server_port}/v1'
+        args = ['-c', 'mini_textbased.yaml', '-c', f'model.model_kwargs.api_base={base}',
+                '-c', 'agent.instance_template={{task}}', '-m', 'openai/gpt-4o',
+                '--agent-class', 'default', '-t', 'test', '-o', 'run.json']
+        try:
+            histories = []
+            for cli in ([sys.executable, '-m', 'minisweagent.run.mini'], [str(binary)]):
+                server.commands = ['echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT'] * 3
+                server.requests = []
+                output = root / 'run.json'
+                output.unlink(missing_ok=True)
+                run = subprocess.run(cli + args, cwd=root, env=env, text=True, capture_output=True, timeout=45)
+                assert run.returncode == 0, run.stderr
+                doc = json.loads(output.read_text())
+                assert doc['info']['exit_status'] == 'RepeatedFormatError', doc['info']['exit_status']
+                assert len(server.requests) == 3 and all(r.get('tools') for r in server.requests)
+                histories.append(doc)
+            return histories
+        finally:
+            server.shutdown()
+
+
 def run_probes(binary):
     results = {}
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
+        check_shipped_configs()
+        mini, rust = implicit_class_trajectories(binary, root)
+        assert mini == rust, 'mini_textbased implicit model class produced different trajectories'
         for implementation in ('mini', 'bashcrab'):
             directory = root / implementation
             directory.mkdir()

@@ -127,7 +127,7 @@ impl Environment for LocalEnvironment {
 
     fn serialize_info(&self) -> Value {
         json!({
-            "environment": self.config,
+            "environment": {"cwd": self.config.cwd, "env": self.config.env, "timeout": self.config.timeout},
             "environment_type": "minisweagent.environments.local.LocalEnvironment",
         })
     }

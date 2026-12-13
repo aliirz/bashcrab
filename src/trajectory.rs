@@ -23,7 +23,8 @@ pub struct TrajectoryInfo {
     pub config: Value,
     #[serde(default)]
     pub mini_version: String,
-    #[serde(default)]
+    /// Read older Bashcrab trajectories without adding a key to mini's wire format.
+    #[serde(default, skip_serializing)]
     pub bashcrab_version: String,
     #[serde(default)]
     pub exit_status: String,

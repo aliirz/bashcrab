@@ -1,33 +1,56 @@
-/* Default mini-swe-agent inspector stylesheet (D125/D193).
-   Textual CSS; loaded via MSWEA_INSPECTOR_STYLE_PATH or this default. */
-
-Screen {
-    background: $surface;
-}
+/* Trajectory Inspector Styles */
 
 #main {
     height: 1fr;
+    overflow: hidden;
+}
+
+VerticalScroll {
+    height: 1fr;
+}
+
+#content {
+    height: auto;
+    padding: 1;
 }
 
 .message-container {
-    margin: 1 0;
+    height: auto;
+    margin-bottom: 1;
     padding: 0 1;
 }
 
 .message-header {
+    background: $accent;
+    color: $text;
+    padding: 0 1;
     text-style: bold;
-    color: $accent;
 }
 
 .message-content {
-    color: $text;
+    height: auto;
+    padding: 1;
+    background: $surface;
+}
+
+Header {
+    dock: top;
+}
+
+Footer {
+    dock: bottom;
 }
 
 .reasoning-header {
-    text-style: bold;
-    color: $warning;
+    background: $warning;
+    color: $text;
+    padding: 0 1;
+    text-style: italic;
 }
 
 .reasoning-content {
+    height: auto;
+    padding: 1;
+    background: $surface-darken-1;
     color: $text-muted;
 }
