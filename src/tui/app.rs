@@ -169,6 +169,7 @@ impl LedgerState {
                 // If we already have a pending matching this, skip duplicate log entry until finish.
                 let _ = (command, risk);
             }
+            AgentEvent::CommandOutputLine { .. } => {}
             AgentEvent::CommandFinished {
                 command,
                 returncode,

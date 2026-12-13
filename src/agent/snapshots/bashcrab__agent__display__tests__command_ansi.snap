@@ -2,5 +2,5 @@
 source: src/agent/display.rs
 expression: text
 ---
-[1;38;5;208m$[0m [1mprintf 'a\nb\n' > calc.py && python3 -c 'print(42)'[0m
+[1;38;5;208m$[0m [1mprintf[0m [32m'a\nb\n'[0m [1;33m>[0m calc.py [1;33m&&[0m [1mpython3[0m [36m-c[0m [32m'print(42)'[0m
   [2;33mrisk: writes files[0m

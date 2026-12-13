@@ -79,6 +79,10 @@ and the finish prompt, and remain visible after pressing Enter to finish. An emp
 final submission does not hide earlier replies. `--tui` falls back to plain output
 for piped input or output; `run` always uses plain output.
 
+Local interactive runs show command progress and a unified diff of small text-file edits in the current Git worktree. The diff compares files immediately before and after the approved command, not against `HEAD`, so prior local edits do not appear as new changes. Bashcrab skips incomplete snapshots, symlinks, binary files and sensitive paths; it does not inspect the host repo for container or remote commands.
+
+Long command output shows the first and last five lines. Follow the `full output:` path for the rest. If the output wasn't already in the saved trajectory, Bashcrab writes a private `bashcrab-output-*` file in the system temp directory; you can remove it after inspection. Set `NO_COLOR=1` to disable colour in plain output.
+
 ## Config
 
 YAML configs follow mini-swe-agent’s layout (`agent` / `model` / `environment`). The CLI loads `mini.yaml` by default. To parse fenced commands, pass both `-c mini_textbased.yaml` and `--model-class litellm_textbased`. The file alone changes the prompts, not the model class.

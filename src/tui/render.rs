@@ -69,7 +69,7 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
         let thought = if step.thought.is_empty() {
             "…".to_string()
         } else {
-            step.thought.clone()
+            crate::agent::display::sanitize_terminal_text(&step.thought)
         };
 
         let badge = match (step.timed_out, step.returncode) {
@@ -102,16 +102,17 @@ fn draw_transcript(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             Span::styled(thought, style),
         ]));
 
+        let command = truncate(
+            &crate::agent::display::sanitize_command_text(&step.command),
+            (area.width as usize).saturating_sub(20),
+        );
         let mut cmd_spans = vec![
             Span::raw("  "),
             Span::styled("$ ", Style::default().fg(ORANGE)),
-            Span::styled(
-                truncate(&step.command, (area.width as usize).saturating_sub(20)),
-                style,
-            ),
-            badge,
-            dur,
         ];
+        cmd_spans.extend(shell_spans(&command, style));
+        cmd_spans.push(badge);
+        cmd_spans.push(dur);
         if step.edited {
             cmd_spans.push(Span::styled(
                 " edited by you",
@@ -188,18 +189,35 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
                 } else {
                     "[Enter] run · type feedback to reject · Tab shortcuts"
                 };
-                let body = vec![
-                    Line::from(Span::styled(
-                        p.thought.clone(),
-                        Style::default().fg(Color::White),
-                    )),
-                    Line::from(vec![
+                let mut body = vec![Line::from(Span::styled(
+                    crate::agent::display::sanitize_terminal_text(&p.thought),
+                    Style::default().fg(Color::White),
+                ))];
+                let command = crate::agent::display::sanitize_command_text(&p.command);
+                for (index, line) in command.lines().enumerate() {
+                    let mut spans = Vec::new();
+                    if index == 0 {
+                        spans.push(Span::styled("$ ", Style::default().fg(ORANGE)));
+                    } else {
+                        spans.push(Span::raw("  "));
+                    }
+                    spans.extend(shell_spans(line, Style::default().fg(Color::White)));
+                    body.push(Line::from(spans));
+                }
+                if command.is_empty() {
+                    body.push(Line::from(vec![
                         Span::styled("$ ", Style::default().fg(ORANGE)),
-                        Span::raw(p.command.clone()),
-                    ]),
-                    Line::from(Span::styled(risk_line, Style::default().fg(AMBER))),
-                    Line::from(Span::styled(actions, Style::default().fg(MUTED))),
-                ];
+                        Span::raw(""),
+                    ]));
+                }
+                body.push(Line::from(Span::styled(
+                    crate::agent::display::sanitize_terminal_text(&risk_line),
+                    Style::default().fg(AMBER),
+                )));
+                body.push(Line::from(Span::styled(
+                    actions,
+                    Style::default().fg(MUTED),
+                )));
                 (" pending command ", border, body)
             } else {
                 (
@@ -230,7 +248,10 @@ fn draw_confirm_card(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
             " agent wants to finish ",
             GREEN,
             vec![
-                Line::from(truncate(&state.last_submission, 200)),
+                Line::from(truncate(
+                    &crate::agent::display::sanitize_terminal_text(&state.last_submission),
+                    200,
+                )),
                 Line::from(Span::styled(
                     "[Enter] quit   [i] new instruction",
                     Style::default().fg(MUTED),
@@ -339,6 +360,25 @@ fn draw_input_line(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
     }
     let para = Paragraph::new(lines).block(Block::default().borders(Borders::TOP));
     frame.render_widget(para, area);
+}
+
+fn shell_spans(line: &str, base: Style) -> Vec<Span<'static>> {
+    use crate::agent::display::ShellStyle;
+    crate::agent::display::shell_spans(line)
+        .into_iter()
+        .map(|span| {
+            let style = match span.style {
+                ShellStyle::Plain => base,
+                ShellStyle::Command => base.fg(ORANGE).add_modifier(Modifier::BOLD),
+                ShellStyle::Flag => base.fg(BLUE),
+                ShellStyle::String => base.fg(GREEN),
+                ShellStyle::Variable => base.fg(AMBER),
+                ShellStyle::Operator => base.fg(AMBER).add_modifier(Modifier::BOLD),
+                ShellStyle::Comment => base.fg(MUTED).add_modifier(Modifier::ITALIC),
+            };
+            Span::styled(span.text.to_string(), style)
+        })
+        .collect()
 }
 
 fn draw_status_bar(frame: &mut Frame<'_>, area: Rect, state: &LedgerState) {
@@ -607,6 +647,32 @@ mod tests {
             !expanded.contains("more lines  (o to expand)"),
             "{expanded}"
         );
+    }
+
+    #[test]
+    fn ledger_expand_hint_only_appears_when_output_can_expand() {
+        let mut ui = LedgerUi::new(
+            "anthropic/claude-sonnet-4.5".into(),
+            PathBuf::from("/tmp/proj"),
+            50,
+            3.0,
+            InteractiveMode::Yolo,
+            true,
+        );
+        ui.state.steps_log.push(crate::tui::app::TranscriptStep {
+            thought: "Short output".into(),
+            command: "printf 'one\\ntwo\\nthree\\n'".into(),
+            returncode: Some(0),
+            output: "one\ntwo\nthree\n".into(),
+            duration_ms: 1,
+            timed_out: false,
+            output_expanded: false,
+            edited: false,
+            diff: None,
+        });
+        let rendered = render_state(&ui.state);
+        assert!(rendered.contains("three"), "{rendered}");
+        assert!(!rendered.contains("to expand"), "{rendered}");
     }
 
     #[test]

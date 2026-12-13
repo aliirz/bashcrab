@@ -91,6 +91,10 @@ impl UiSink for LedgerUi {
         true
     }
 
+    fn wants_live_output(&self) -> bool {
+        self.live_progress.wants_live_output()
+    }
+
     async fn confirm_command(
         &mut self,
         thought: &str,

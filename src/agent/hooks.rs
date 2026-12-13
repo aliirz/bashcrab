@@ -70,6 +70,13 @@ pub enum AgentEvent {
         command: String,
         risk: RiskAssessment,
     },
+    /// Transient only: latest sanitized line from a still-running command.
+    /// Frontends may show it in a spinner; it must never become a second
+    /// permanent transcript entry.
+    CommandOutputLine {
+        command: String,
+        line: String,
+    },
     CommandFinished {
         command: String,
         returncode: i32,
@@ -96,6 +103,12 @@ pub enum AgentEvent {
 #[async_trait]
 pub trait UiSink: Send {
     fn on_event(&mut self, event: AgentEvent);
+
+    /// True only for a visible TTY frontend that can render transient command
+    /// progress. Library and non-TTY UIs keep the default and avoid the stream.
+    fn wants_live_output(&self) -> bool {
+        false
+    }
 
     fn on_step(&mut self, _next_call: u64, _cost: f64) {}
 
@@ -170,6 +183,7 @@ pub type UiHandle = Box<dyn UiSink>;
 struct Spinner {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+    preview: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Spinner {
@@ -179,6 +193,8 @@ impl Spinner {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let preview = Arc::new(std::sync::Mutex::new(None::<String>));
+        let preview_thread = Arc::clone(&preview);
         let unicode = caps.unicode;
         let handle = std::thread::spawn(move || {
             let frames: &[&str] = if unicode {
@@ -189,15 +205,29 @@ impl Spinner {
             let started = Instant::now();
             let mut frame = 0usize;
             while !flag.load(Ordering::Relaxed) {
+                let preview = preview_thread
+                    .lock()
+                    .ok()
+                    .and_then(|line| line.clone())
+                    .filter(|line| !line.is_empty());
                 let mut err = io::stderr().lock();
                 // Erase the previous frame, then draw the current one.
-                let _ = write!(
-                    err,
+                let mut line = format!(
                     "\r\x1b[2K{} {} · {:.1} s",
                     frames[frame % frames.len()],
                     label,
                     started.elapsed().as_secs_f64()
                 );
+                if let Some(preview) = preview {
+                    let width = display::terminal_width();
+                    let room = width.saturating_sub(label.chars().count() + 18).max(16);
+                    let preview: String = preview.chars().take(room).collect();
+                    line.push_str(" · ");
+                    line.push_str(
+                        &display::sanitize_terminal_text(&preview).replace(['\n', '\r'], " "),
+                    );
+                }
+                let _ = write!(err, "{line}");
                 let _ = err.flush();
                 drop(err);
                 frame += 1;
@@ -207,7 +237,14 @@ impl Spinner {
         Some(Self {
             stop,
             handle: Some(handle),
+            preview,
         })
+    }
+
+    fn set_preview(&self, line: &str) {
+        if let Ok(mut preview) = self.preview.lock() {
+            *preview = Some(line.to_string());
+        }
     }
 
     fn stop(&mut self) {
@@ -238,7 +275,6 @@ pub struct PlainUi {
     caps: DisplayCaps,
     run_started: Instant,
     shown_commands: HashSet<String>,
-    shown_outputs: HashSet<(String, String, i32, bool)>,
     risk_shown: bool,
     trajectory_path: Option<PathBuf>,
     spinner: Option<Spinner>,
@@ -267,13 +303,40 @@ impl PlainUi {
             caps,
             run_started: Instant::now(),
             shown_commands: HashSet::new(),
-            shown_outputs: HashSet::new(),
             risk_shown: false,
             trajectory_path: None,
             spinner: None,
             change_snapshots: false,
             show_submission: true,
         }
+    }
+
+    /// Resolve a real full-output location when the screen preview omits lines.
+    /// Prefer an existing trajectory that already contains the bytes; otherwise
+    /// write a private 0600 full-output file.
+    fn full_output_location(&mut self, output: &str) -> Option<String> {
+        if let Some(path) = &self.trajectory_path {
+            if trajectory_contains_output(path, output) {
+                return Some(path.display().to_string());
+            }
+        }
+        let mut file = tempfile::Builder::new()
+            .prefix("bashcrab-output-")
+            .tempfile()
+            .ok()?;
+        use std::io::Write as _;
+        file.write_all(output.as_bytes()).ok()?;
+        file.flush().ok()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600)).ok()?;
+        }
+        // This file is the advertised full-output location, so it must remain
+        // readable after the run. It is only created when the screen truncated
+        // output and no trajectory already held the bytes.
+        let path = file.into_temp_path().keep().ok()?;
+        Some(path.display().to_string())
     }
 
     /// Enable around-command worktree snapshots (only for interactive visible UIs).
@@ -287,7 +350,12 @@ impl PlainUi {
         self.stop_status();
         if self.show_submission && !submission.trim().is_empty() {
             let mut lines = vec![String::new(), display::paint(self.caps, "1", "Submission:")];
-            lines.extend(submission.trim_end().lines().map(str::to_string));
+            lines.extend(
+                submission
+                    .trim_end()
+                    .lines()
+                    .map(display::sanitize_terminal_text),
+            );
             self.print_lines(&lines);
             self.show_submission = false;
         }
@@ -319,7 +387,7 @@ impl PlainUi {
 
     fn show_command(&mut self, command: &str, risk: Option<&RiskAssessment>) {
         self.stop_status();
-        if self.shown_commands.insert(command.to_string()) {
+        if !self.shown_commands.contains(command) {
             self.print_lines(&display::command_lines(command, self.caps));
         }
         if let Some(risk) = risk {
@@ -338,7 +406,8 @@ impl PlainUi {
     /// delimiter-joined display. Each distinct command is rendered once.
     fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
         for command in commands {
-            self.show_command(command, None);
+            self.print_lines(&display::command_lines(command, self.caps));
+            self.shown_commands.insert(command.clone());
         }
         self.show_risk(risk);
     }
@@ -381,13 +450,16 @@ fn atty_stdin() -> bool {
 
 #[async_trait]
 impl UiSink for PlainUi {
+    fn wants_live_output(&self) -> bool {
+        self.caps.interactive && self.spinner.is_some()
+    }
+
     fn on_step(&mut self, next_call: u64, cost: f64) {
         self.stop_status();
         self.n_calls = next_call;
         self.cost = cost;
         self.show_submission = true;
         self.shown_commands.clear();
-        self.shown_outputs.clear();
         self.risk_shown = false;
         let elapsed = self.run_started.elapsed().as_secs();
         let width = display::terminal_width();
@@ -409,7 +481,6 @@ impl UiSink for PlainUi {
                 self.n_calls = 0;
                 self.cost = 0.0;
                 self.shown_commands.clear();
-                self.shown_outputs.clear();
                 self.risk_shown = false;
                 self.print_lines(&[format!(
                     "{} {task}",
@@ -428,7 +499,7 @@ impl UiSink for PlainUi {
                     // The structured action list renders commands once; the
                     // fence would otherwise duplicate them inside the thought.
                     "assistant" => {
-                        let thought = display::assistant_text(&content);
+                        let thought = content;
                         if !thought.is_empty() {
                             self.print_lines(&display::thought_lines(&thought, self.caps));
                         }
@@ -460,22 +531,22 @@ impl UiSink for PlainUi {
                 // model wait; CommandFinished erases it.
                 self.spinner = Spinner::start(self.caps, "running");
             }
+            AgentEvent::CommandOutputLine { line, .. } => {
+                if let Some(spinner) = &self.spinner {
+                    let line = display::sanitize_terminal_text(&line).replace(['\n', '\r'], " ");
+                    if !line.trim().is_empty() {
+                        spinner.set_preview(line.trim_end());
+                    }
+                }
+            }
             AgentEvent::CommandFinished {
-                command,
                 returncode,
                 output,
                 duration_ms,
                 timed_out,
+                ..
             } => {
                 self.stop_status();
-                // Duplicate identical actions in one batch execute twice but
-                // read as one transcript entry; the trajectory still has both.
-                if !self
-                    .shown_outputs
-                    .insert((command, output.clone(), returncode, timed_out))
-                {
-                    return;
-                }
                 let lines = output.lines().count();
                 let meta = display::OutputMeta {
                     returncode,
@@ -483,7 +554,17 @@ impl UiSink for PlainUi {
                     timed_out,
                     lines,
                 };
-                self.print_lines(&display::output_lines(meta, &output, self.caps));
+                let location = if lines > display::PREVIEW_HEAD + display::PREVIEW_TAIL {
+                    self.full_output_location(&output)
+                } else {
+                    None
+                };
+                self.print_lines(&display::output_lines_with_location(
+                    meta,
+                    &output,
+                    self.caps,
+                    location.as_deref(),
+                ));
             }
             AgentEvent::DiffAvailable { report, .. } => {
                 self.stop_status();
@@ -529,7 +610,7 @@ impl UiSink for PlainUi {
     }
 
     fn supports_change_snapshots(&self) -> bool {
-        self.change_snapshots
+        self.change_snapshots && self.caps.interactive
     }
 
     async fn confirm_command(
@@ -912,6 +993,28 @@ impl UiSink for PlainUi {
     }
 }
 
+fn trajectory_contains_output(path: &std::path::Path, output: &str) -> bool {
+    // Never read a device, FIFO, or large previous run to locate a preview.
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024) {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return text.contains(output);
+    };
+    fn walk(value: &serde_json::Value, needle: &str) -> bool {
+        match value {
+            serde_json::Value::String(text) => text.contains(needle),
+            serde_json::Value::Array(items) => items.iter().any(|item| walk(item, needle)),
+            serde_json::Value::Object(object) => object.values().any(|item| walk(item, needle)),
+            _ => false,
+        }
+    }
+    walk(&value, output)
+}
+
 fn read_user_line_raw() -> Option<String> {
     let seen = crate::agent::ctrl_c_count();
     let mut bytes = Vec::new();
@@ -968,6 +1071,54 @@ mod tests {
             "library/benchmark PlainUi must not snapshot by default"
         );
         ui.enable_change_snapshots();
+        assert!(
+            !ui.supports_change_snapshots(),
+            "piped output is not a visible TTY"
+        );
+        ui.caps.interactive = true;
         assert!(ui.supports_change_snapshots());
+    }
+
+    #[test]
+    fn truncated_output_without_trajectory_gets_a_private_full_copy() {
+        let mut ui = PlainUi::with_caps(InteractiveMode::Yolo, DisplayCaps::plain());
+        let output: String = (1..=500).map(|n| format!("line {n}\n")).collect();
+        let location = ui.full_output_location(&output).expect("full copy");
+        let location = std::path::Path::new(&location);
+        assert_eq!(std::fs::read_to_string(location).unwrap(), output);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(location).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "full-output copy must be private");
+        }
+        std::fs::remove_file(location).unwrap();
+    }
+
+    #[test]
+    fn full_output_points_at_trajectory_only_when_the_bytes_are_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let trajectory = dir.path().join("run.traj.json");
+        let output = "line 1\nline 2\n";
+        std::fs::write(
+            &trajectory,
+            serde_json::to_vec(&serde_json::json!({
+                "messages": [{"role": "user", "content": output}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut ui = PlainUi::with_caps(InteractiveMode::Yolo, DisplayCaps::plain());
+        ui.set_trajectory_path(&trajectory);
+        assert_eq!(
+            ui.full_output_location(output.trim_end()),
+            Some(trajectory.display().to_string())
+        );
+
+        let other = "not saved anywhere\n";
+        let location = ui.full_output_location(other).unwrap();
+        assert_ne!(location, trajectory.display().to_string());
+        assert!(std::path::Path::new(&location).exists());
+        std::fs::remove_file(location).unwrap();
     }
 }

@@ -195,7 +195,14 @@ impl DefaultAgent {
             }
             self.ui.on_event(AgentEvent::MessageAdded {
                 role: m.role.clone(),
-                content: m.get_content_string(),
+                content: if m.role == "assistant" {
+                    display::assistant_text(
+                        &m.get_content_string(),
+                        m.extra.actions.as_deref().unwrap_or_default(),
+                    )
+                } else {
+                    m.get_content_string()
+                },
             });
         }
         self.messages.extend(msgs);
@@ -658,17 +665,37 @@ impl DefaultAgent {
             });
 
             let started = Instant::now();
-            let result = self
-                .env
-                .execute(
-                    &crate::model::Action {
-                        command: command.clone(),
-                        tool_call_id: action.tool_call_id.clone(),
-                    },
-                    None,
-                    None,
-                )
-                .await;
+            let exec_action = crate::model::Action {
+                command: command.clone(),
+                tool_call_id: action.tool_call_id.clone(),
+            };
+            // The status line only needs the newest preview, even if a command
+            // writes faster than the UI can draw. Never queue the full stream.
+            let (output_tx, mut output_rx) = tokio::sync::watch::channel(String::new());
+            let mut preview_open = self.ui.wants_live_output();
+            let on_output: Option<crate::env::OutputLineCallback> = if preview_open {
+                Some(Box::new(move |line| {
+                    let _ = output_tx.send(line.to_string());
+                }))
+            } else {
+                None
+            };
+            let environment = Arc::clone(&self.env);
+            let execution = environment.execute_with_output(&exec_action, None, None, on_output);
+            tokio::pin!(execution);
+            let result = loop {
+                tokio::select! {
+                    result = &mut execution => break result,
+                    updated = output_rx.changed(), if preview_open => {
+                        if updated.is_err() { preview_open = false; continue; }
+                        let line = output_rx.borrow_and_update().clone();
+                        self.ui.on_event(AgentEvent::CommandOutputLine {
+                            command: command.clone(),
+                            line,
+                        });
+                    }
+                }
+            };
             let duration_ms = started.elapsed().as_millis() as u64;
             let snapshot_after = if snapshot_before.is_some() {
                 capture_change_snapshot(snapshot_root).await

@@ -157,6 +157,167 @@ impl PtyRun {
     }
 }
 
+fn fixture_with_messages(
+    home: &std::path::Path,
+    no_color: bool,
+    contents: &[String],
+    trajectory: &std::path::Path,
+) -> PtyRun {
+    let config = home.join("config.yaml");
+    let outputs = contents
+        .iter()
+        .map(|content| json!({"role": "assistant", "content": content}))
+        .collect::<Vec<_>>();
+    std::fs::write(
+        &config,
+        serde_json::to_vec(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic stream fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let pty = openpty(None, None).unwrap();
+    let slave = File::from(pty.slave);
+    let master = File::from(pty.master);
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bashcrab"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home)
+        .arg("-c")
+        .arg(&config)
+        .arg("-o")
+        .arg(trajectory)
+        .args(["-t", "stream readability", "-y"])
+        .stdin(slave.try_clone().unwrap())
+        .stdout(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap());
+    if no_color {
+        cmd.env("NO_COLOR", "1");
+    }
+    unsafe {
+        cmd.pre_exec(|| {
+            if nix::libc::setsid() < 0 || nix::libc::ioctl(0, nix::libc::TIOCSCTTY as _, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+        let flags = nix::libc::fcntl(master.as_raw_fd(), nix::libc::F_GETFL);
+        assert!(flags >= 0);
+        assert!(
+            nix::libc::fcntl(
+                master.as_raw_fd(),
+                nix::libc::F_SETFL,
+                flags | nix::libc::O_NONBLOCK,
+            ) >= 0
+        );
+    }
+    let child = cmd.spawn().unwrap();
+    drop(slave);
+    PtyRun {
+        child,
+        master,
+        output: Vec::new(),
+    }
+}
+
+#[test]
+fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
+    let home = tempfile::tempdir().unwrap();
+    let trajectory = home.path().join("trajectory.json");
+    let command = "i=1; while [ $i -le 500 ]; do echo \"line $i\"; i=$((i+1)); done";
+    let contents = vec![
+        format!("THOUGHT: long\n```mswea_bash_command\n{command}\n```"),
+        "THOUGHT: finish\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```"
+            .to_string(),
+    ];
+    let raw = fixture_with_messages(home.path(), true, &contents, &trajectory).finish();
+    let clean = strip_ansi(&raw);
+    assert!(clean.contains("line 1"), "{clean}");
+    assert!(clean.contains("line 500"), "{clean}");
+    assert!(clean.contains("… 490 more lines"), "{clean}");
+    assert!(clean.contains("full output:"), "{clean}");
+    assert!(!clean.matches("  line 1\n").count().gt(&1), "{clean}");
+
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&trajectory).unwrap()).unwrap();
+    let text = serde_json::to_string(&saved).unwrap();
+    assert!(
+        text.contains("line 1\\nline 2"),
+        "full head missing from trajectory"
+    );
+    assert!(
+        text.contains("line 500\\n"),
+        "full tail missing from trajectory"
+    );
+    let location = clean
+        .lines()
+        .find_map(|line| line.split("full output: ").nth(1))
+        .expect("full output location");
+    let contents = std::fs::read_to_string(location.trim()).unwrap();
+    assert!(contents.contains("line 1\nline 2"));
+    assert!(contents.contains("line 500\n"));
+    std::fs::remove_file(location.trim()).unwrap();
+}
+
+#[test]
+fn pty_live_last_line_previews_before_exit_without_a_second_transcript() {
+    let home = tempfile::tempdir().unwrap();
+    let trajectory = home.path().join("trajectory.json");
+    let command = "echo LIVE_PREVIEW_ONE; sleep 4; echo LIVE_FINAL";
+    let contents = vec![
+        format!("THOUGHT: stream\n```mswea_bash_command\n{command}\n```"),
+        "THOUGHT: finish\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```"
+            .to_string(),
+    ];
+    let mut run = fixture_with_messages(home.path(), true, &contents, &trajectory);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut saw_live = false;
+    while Instant::now() < deadline {
+        run.drain();
+        if run.text().contains("LIVE_PREVIEW_ONE") {
+            saw_live = true;
+            break;
+        }
+        assert!(
+            run.child.try_wait().unwrap().is_none(),
+            "process exited before the live preview: {}",
+            run.text()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        saw_live,
+        "no live preview while command was running: {:?}",
+        run.text()
+    );
+    let clean = strip_ansi(&run.finish()).replace("\r\n", "\n");
+    assert_eq!(
+        clean.matches("  LIVE_PREVIEW_ONE\n").count(),
+        1,
+        "observation must have one permanent transcript entry:\n{clean}"
+    );
+    assert!(clean.contains("LIVE_FINAL"), "{clean}");
+}
+
 #[test]
 fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
     let home = tempfile::tempdir().unwrap();
@@ -419,7 +580,7 @@ fn run_git(dir: &std::path::Path, args: &[&str]) {
 }
 
 #[test]
-fn duplicate_batch_action_output_is_shown_once() {
+fn repeated_actions_each_show_their_own_execution_and_result() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.yaml");
     let trajectory = home.path().join("trajectory.json");
@@ -489,12 +650,12 @@ fn duplicate_batch_action_output_is_shown_once() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(
         stdout.matches(&format!("$ {duplicate}")).count(),
-        1,
+        2,
         "{stdout}"
     );
     assert_eq!(
         stdout.matches("  duplicate-batch-output").count(),
-        1,
+        2,
         "{stdout}"
     );
 }
