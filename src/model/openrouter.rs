@@ -67,6 +67,32 @@ fn python_repr(value: &Value) -> String {
     }
 }
 
+/// `portkey_ai`'s vendored OpenAI client maps HTTP status to this class.
+fn portkey_status_class(code: u16) -> &'static str {
+    match code {
+        400 => "BadRequestError",
+        401 => "AuthenticationError",
+        403 => "PermissionDeniedError",
+        404 => "NotFoundError",
+        409 => "ConflictError",
+        422 => "UnprocessableEntityError",
+        429 => "RateLimitError",
+        500..=599 => "InternalServerError",
+        _ => "APIStatusError",
+    }
+}
+
+/// Exact `portkey_ai` status message: `Error code: N - <Python repr of JSON>`,
+/// falling back to the stripped response text (or just the code).
+fn portkey_status_message(code: u16, text: &str) -> String {
+    let err_text = text.trim();
+    match serde_json::from_str::<Value>(err_text) {
+        Ok(body) => format!("Error code: {code} - {}", python_repr(&body)),
+        Err(_) if !err_text.is_empty() => err_text.to_string(),
+        Err(_) => format!("Error code: {code}"),
+    }
+}
+
 /// How to handle missing / zero cost from the provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -460,24 +486,47 @@ impl OpenRouterModel {
             }
         }
 
-        let req = self
-            .client
-            .post(self.endpoint_url())
-            .header("Content-Type", "application/json");
-        let req = self.apply_auth_headers(req, key);
-        let resp = req.json(&body).send().await?;
-
-        let status = resp.status();
-        let text = resp.text().await?;
+        // `portkey_ai` retries a 5xx once inside the SDK (unless the gateway
+        // supplies a trace/request/exception header), before tenacity sees it.
+        let mut sdk_retries = 0u8;
+        let (status, text) = loop {
+            let req = self
+                .client
+                .post(self.endpoint_url())
+                .header("Content-Type", "application/json");
+            let req = self.apply_auth_headers(req, key);
+            let resp = req.json(&body).send().await?;
+            let code = resp.status().as_u16();
+            let sdk_would_retry = self.config.provider == ProviderKind::Portkey
+                && code >= 500
+                && sdk_retries == 0
+                && !resp.headers().contains_key("x-portkey-trace-id")
+                && !resp.headers().contains_key("x-portkey-request-id")
+                && !resp.headers().contains_key("x-portkey-gateway-exception");
+            let status = resp.status();
+            let text = resp.text().await?;
+            if sdk_would_retry {
+                sdk_retries += 1;
+                continue;
+            }
+            break (status, text);
+        };
         let code = status.as_u16();
+
+        // Mini's Portkey models only abort on KeyboardInterrupt/TypeError/
+        // ValueError. Every `portkey_ai` status failure uses the SDK's class and
+        // message and goes through the outer tenacity loop.
+        if self.config.provider == ProviderKind::Portkey && !status.is_success() {
+            return Err(BashcrabError::portkey_api(
+                portkey_status_class(code),
+                portkey_status_message(code, &text),
+            ));
+        }
 
         // Mini `OpenRouterModel`: only 401 aborts; every other HTTP failure
         // (including 400/403/404/422) raises OpenRouterAPIError and is retried.
         if code == 401 {
             let hint = match self.config.provider {
-                ProviderKind::Portkey => {
-                    "Portkey API key is required. Set it via the PORTKEY_API_KEY environment variable. You can permanently set it with `bashcrab-extra config set PORTKEY_API_KEY YOUR_KEY`."
-                }
                 ProviderKind::Requesty => {
                     return Err(BashcrabError::api("RequestyAuthenticationError", "Authentication failed. You can permanently set your API key with `bashcrab-extra config set REQUESTY_API_KEY YOUR_KEY`."));
                 }
@@ -487,6 +536,7 @@ impl OpenRouterModel {
                 ProviderKind::Generic => {
                     "Authentication failed. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."
                 }
+                ProviderKind::Portkey => unreachable!("portkey 401 handled above"),
             };
             return Err(BashcrabError::api("OpenRouterAuthenticationError", hint));
         }
@@ -591,11 +641,19 @@ impl OpenRouterModel {
         Ok(cost.max(0.0))
     }
 
-    fn to_fatal(err: BashcrabError) -> AgentFlowError {
+    fn to_fatal(&self, err: BashcrabError) -> AgentFlowError {
         let (status, msg) = match &err {
             BashcrabError::Auth(s) => ("AuthenticationError", s.clone()),
             BashcrabError::Api { class, message } => (class.as_str(), message.clone()),
+            BashcrabError::PortkeyApi { class, message } => (class.as_str(), message.clone()),
             BashcrabError::Other(s) if s == "interrupted" => ("KeyboardInterrupt", String::new()),
+            BashcrabError::Http(e) if self.config.provider == ProviderKind::Portkey => {
+                if e.is_timeout() {
+                    ("APITimeoutError", "Request timed out.".into())
+                } else {
+                    ("APIConnectionError", "Connection error.".into())
+                }
+            }
             // Mini wraps `requests.RequestException` in `OpenRouterAPIError`.
             BashcrabError::Http(e) => ("OpenRouterAPIError", format!("Request failed: {e}")),
             other => ("Exception", other.to_string()),
@@ -609,11 +667,11 @@ impl OpenRouterModel {
     ) -> std::result::Result<Message, AgentFlowError> {
         let prepared = self
             .prepare_chat_messages(messages)
-            .map_err(Self::to_fatal)?;
+            .map_err(|e| Self::to_fatal(self, e))?;
         let response = self
             .request_with_retries(&prepared)
             .await
-            .map_err(Self::to_fatal)?;
+            .map_err(|e| Self::to_fatal(self, e))?;
         let cost = self.finalize_cost(&response)?;
         let choice = response
             .pointer("/choices/0")
@@ -704,7 +762,7 @@ impl OpenRouterModel {
         let response = self
             .request_with_retries(&prepared)
             .await
-            .map_err(Self::to_fatal)?;
+            .map_err(|e| Self::to_fatal(self, e))?;
         let cost = self.finalize_cost(&response)?;
         let finish_reason = finish_reason_from_responses_api(&response);
         let output = response
@@ -734,7 +792,8 @@ impl OpenRouterModel {
     }
 
     fn finalize_cost(&self, response: &Value) -> std::result::Result<f64, AgentFlowError> {
-        self.extract_cost(response).map_err(Self::to_fatal)
+        self.extract_cost(response)
+            .map_err(|e| Self::to_fatal(self, e))
     }
 }
 

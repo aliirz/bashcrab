@@ -19,6 +19,9 @@ pub fn is_retryable(err: &BashcrabError) -> bool {
                 | "RequestyAuthenticationError"
                 | "KeyboardInterrupt"
         ),
+        // Mini Portkey abort list is only KeyboardInterrupt/TypeError/ValueError;
+        // all portkey_ai status/connection errors are retried.
+        BashcrabError::PortkeyApi { .. } => true,
         BashcrabError::Other(s) if s == "interrupted" => false,
         BashcrabError::Other(_) => false,
         BashcrabError::Http(_) => true,
@@ -73,6 +76,7 @@ where
 pub fn retry_warning_text(err: &BashcrabError, backoff: Duration) -> String {
     let (class, message) = match err {
         BashcrabError::Api { class, message } => (class.as_str(), message.as_str()),
+        BashcrabError::PortkeyApi { class, message } => (class.as_str(), message.as_str()),
         BashcrabError::Http(e) if e.is_timeout() => ("APITimeoutError", "Request timed out."),
         BashcrabError::Http(_) => ("APIConnectionError", "Connection error."),
         other => {

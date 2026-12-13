@@ -269,9 +269,9 @@ impl LitellmModel {
             config.api_key = Some(explicit_key);
         }
         // D274: liter-llm has no built-in OpenRouter provider. Mini's litellm
-        // routes `openrouter/<model>` to openrouter.ai/api/v1, strips the prefix
-        // and signs with OPENROUTER_API_KEY. Register that route unless the user
-        // pointed at a gateway of their own or supplied their own openrouter entry.
+        // routes `openrouter/<model>` to OpenRouter, strips the prefix and signs
+        // with OPENROUTER_API_KEY. Register that route unless the user pointed at
+        // a gateway of their own or supplied their own openrouter entry.
         if config.model_name.starts_with("openrouter/")
             && config.base_url.is_none()
             && !config
@@ -281,7 +281,7 @@ impl LitellmModel {
         {
             config.push_provider(
                 "openrouter",
-                "https://openrouter.ai/api/v1",
+                openrouter_api_base(),
                 vec!["openrouter/".into()],
             );
         }
@@ -439,6 +439,7 @@ impl LitellmModel {
         &self,
         messages: Vec<Value>,
     ) -> Result<(ChatCompletionResponse, Option<Value>)> {
+        validate_custom_provider_routing(&self.config)?;
         validate_provider_routing(&self.config)?;
         let req = self.chat_request(messages)?;
         let client = self.client().await?;
@@ -462,6 +463,7 @@ impl LitellmModel {
     }
 
     async fn responses_once(&self, input: Value) -> Result<(ResponseObject, Value)> {
+        validate_custom_provider_routing(&self.config)?;
         validate_provider_routing(&self.config)?;
         let req = CreateResponseRequest {
             model: self.config.model_name.clone(),
@@ -768,22 +770,36 @@ impl LitellmModel {
 
 fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
     let mut api_key = resolve_api_key(config);
+    let custom_route = custom_provider_routing(config);
+    let openrouter_override = matches!(custom_route, Some(CustomProviderRouting::OpenRouter));
     // liter-llm's OpenAI `base_url` route is a generic OpenAI-compatible
     // provider with no env key of its own, so load the prefix's provider key
     // here. Anthropic keeps its env key in liter-llm, but loading it by the
     // same explicit route keeps both prefixes on one credential rule.
-    if api_key.is_empty() && config.base_url.is_some() {
+    if !openrouter_override && api_key.is_empty() && config.base_url.is_some() {
         if let Some(env_var) = provider_env_var_for_model(config) {
             api_key = std::env::var(env_var).unwrap_or_default();
         }
     }
-    if api_key.is_empty() && provider_env_var_for_model(config) == Some("OPENAI_API_KEY") {
+    if !openrouter_override
+        && api_key.is_empty()
+        && provider_env_var_for_model(config) == Some("OPENAI_API_KEY")
+    {
         api_key = std::env::var("OPENAI_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
             return Err(BashcrabError::api("InternalServerError", "litellm.InternalServerError: InternalServerError: OpenAIException - Missing credentials. Please pass an `api_key`, `workload_identity`, `admin_api_key`, or set the `OPENAI_API_KEY` or `OPENAI_ADMIN_KEY` environment variable."));
         }
     }
-    if api_key.is_empty() && config.model_name.starts_with("openrouter/") {
+    if openrouter_override {
+        // The explicit custom route owns its credential. Never read the model
+        // prefix's built-in key (for example OPENAI_API_KEY) here.
+        if api_key.is_empty() {
+            api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
+        }
+        if api_key.is_empty() {
+            return Err(BashcrabError::api("AuthenticationError", "The api_key client option must be set either by passing api_key to the client or by setting the OPENROUTER_API_KEY environment variable. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."));
+        }
+    } else if api_key.is_empty() && config.model_name.starts_with("openrouter/") {
         api_key = std::env::var("OPENROUTER_API_KEY").unwrap_or_default();
         if api_key.is_empty() {
             return Err(BashcrabError::api("AuthenticationError", "The api_key client option must be set either by passing api_key to the client or by setting the OPENROUTER_API_KEY environment variable. You can permanently set your API key with `bashcrab-extra config set KEY VALUE`."));
@@ -797,19 +813,31 @@ fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
     // is intentionally untouched. `load_env` lets liter-llm pick the
     // provider-specific key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
     // `OPENROUTER_API_KEY`, …) when none was configured.
+    // A standalone `custom_llm_provider=openrouter` with no `api_base` must
+    // target OpenRouter. Use liter-llm's generic OpenAI-compatible base route
+    // with no model hint, so an unrelated model prefix (`openai/…`) is sent
+    // verbatim instead of selecting the built-in OpenAI endpoint. The resolved
+    // base stays inside the client; `config` keeps the user's original values
+    // for trajectory serialization.
+    let (base_url, model_hint) = if openrouter_override {
+        (Some(openrouter_api_base()), None)
+    } else {
+        (
+            config.base_url.clone().filter(|url| !url.is_empty()),
+            Some(config.model_name.clone()),
+        )
+    };
     let mut llm = LlmConfig {
         api_key: Some(api_key),
         timeout_secs: Some(config.timeout_secs),
         max_retries: Some(inner_max_retries(config)),
-        model_hint: Some(config.model_name.clone()),
+        model_hint,
         load_env: Some(true),
         providers: config.providers.clone(),
         ..Default::default()
     };
-    if let Some(url) = &config.base_url {
-        if !url.is_empty() {
-            llm.base_url = Some(url.clone());
-        }
+    if let Some(url) = base_url {
+        llm.base_url = Some(url);
     }
 
     let json = serde_json::to_string(&llm)
@@ -823,6 +851,108 @@ fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
         ),
         other => BashcrabError::Config(format!("liter-llm client: {other}")),
     })
+}
+
+/// OpenRouter's LiteLLM base: explicit `OPENROUTER_API_BASE`, then the native
+/// default. Empty/whitespace values do not override the default.
+fn openrouter_api_base_from(value: Option<String>) -> String {
+    value
+        .map(|url| url.trim().trim_end_matches('/').to_string())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| "https://openrouter.ai/api/v1".to_string())
+}
+
+fn openrouter_api_base() -> String {
+    openrouter_api_base_from(std::env::var("OPENROUTER_API_BASE").ok())
+}
+
+/// Routing outcome for a standalone `model_kwargs.custom_llm_provider` (no
+/// `api_base`). This is deliberately narrow: only OpenRouter is synthesized;
+/// `custom` matches litellm's missing-base failure and everything else either
+/// keeps a genuinely native same-provider route or fails closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CustomProviderRouting {
+    /// Route the explicitly named provider (no rewrite needed).
+    Native,
+    /// Use the OpenRouter base and OpenRouter-only credential.
+    OpenRouter,
+    /// `custom_llm_provider=custom` requires an explicit `api_base`.
+    MissingCustomBase,
+    /// No safe native route exists for this override.
+    Unsupported,
+}
+
+fn native_provider_for_model(config: &LitellmConfig) -> Option<String> {
+    if let Some((prefix, _)) = config.model_name.split_once('/') {
+        return (!prefix.is_empty()).then(|| prefix.to_string());
+    }
+    registered_bare_provider(&config.model_name)
+        .or_else(|| catalog_bare_provider(&config.model_name))
+}
+
+fn custom_provider_routing(config: &LitellmConfig) -> Option<CustomProviderRouting> {
+    let custom = config
+        .model_kwargs
+        .get("custom_llm_provider")
+        .and_then(|v| v.as_str())
+        .filter(|provider| !provider.is_empty())?;
+    // An explicit configured base always wins; this override is only for the
+    // standalone no-base case in #34.
+    if config
+        .base_url
+        .as_deref()
+        .is_some_and(|url| !url.is_empty())
+    {
+        return None;
+    }
+    if custom == "custom" {
+        return Some(CustomProviderRouting::MissingCustomBase);
+    }
+    if custom == "openrouter" {
+        // The existing D274 route already owns `openrouter/…` and now honors
+        // OPENROUTER_API_BASE. Every other prefix needs the explicit override.
+        let prefix = config.model_name.split_once('/').map(|(prefix, _)| prefix);
+        return Some(if prefix == Some("openrouter") {
+            CustomProviderRouting::Native
+        } else {
+            CustomProviderRouting::OpenRouter
+        });
+    }
+    let native = native_provider_for_model(config);
+    let genuinely_native = native.as_deref() == Some(custom)
+        || (custom == "openai" && !config.model_name.contains('/'));
+    Some(if genuinely_native {
+        CustomProviderRouting::Native
+    } else {
+        CustomProviderRouting::Unsupported
+    })
+}
+
+/// Fail before any client/network work when a standalone custom provider cannot
+/// be routed safely. In particular, never let a model-prefix provider send an
+/// override request to its unrelated built-in endpoint.
+fn validate_custom_provider_routing(config: &LitellmConfig) -> Result<()> {
+    match custom_provider_routing(config) {
+        Some(CustomProviderRouting::MissingCustomBase) => Err(BashcrabError::api(
+            "APIConnectionError",
+            "api_base not set. Set api_base or litellm.api_base for custom endpoints",
+        )),
+        Some(CustomProviderRouting::Unsupported) => {
+            let provider = config
+                .model_kwargs
+                .get("custom_llm_provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            Err(BashcrabError::api(
+                "BadRequestError",
+                format!(
+                    "custom_llm_provider={provider} without api_base is not supported for model {}; set model_kwargs.api_base or a configured provider route",
+                    config.model_name
+                ),
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Explicit config key, then `model_kwargs.api_key`; otherwise empty so
@@ -1509,7 +1639,7 @@ mod tests {
             .iter()
             .find(|p| p.name == "openrouter")
             .expect("openrouter provider entry");
-        assert_eq!(route.base_url, "https://openrouter.ai/api/v1");
+        assert_eq!(route.base_url, openrouter_api_base());
         assert_eq!(route.model_prefixes, vec!["openrouter/".to_string()]);
         // The model id stays prefixed; liter-llm strips it from the request body.
         assert_eq!(cfg.model_name, "openrouter/anthropic/claude-sonnet-4.5");
@@ -1613,6 +1743,93 @@ mod tests {
         assert_eq!(c.action_mode, ActionMode::ToolCalling);
         assert_eq!(c.api_style, ApiStyle::ChatCompletions);
         assert!(c.base_url.is_none());
+    }
+
+    /// #34: the OpenRouter base is the env override when present, otherwise the
+    /// native default; blank values never override it.
+    #[test]
+    fn openrouter_base_prefers_nonblank_env_then_native_default() {
+        assert_eq!(
+            openrouter_api_base_from(None),
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            openrouter_api_base_from(Some("  ".into())),
+            "https://openrouter.ai/api/v1"
+        );
+        assert_eq!(
+            openrouter_api_base_from(Some("http://127.0.0.1:9/v1/".into())),
+            "http://127.0.0.1:9/v1"
+        );
+    }
+
+    /// #34: a standalone custom provider is scoped to safe cases. OpenRouter is
+    /// synthesized only for non-`openrouter/` models, `custom` needs a base,
+    /// same-provider overrides stay native, and everything else fails closed.
+    #[test]
+    fn custom_provider_without_base_routes_only_safe_cases() {
+        let routing = |model: &str, provider: &str, base: Option<&str>| {
+            let mut cfg = LitellmConfig {
+                model_name: model.into(),
+                base_url: base.map(str::to_string),
+                ..Default::default()
+            };
+            cfg.model_kwargs
+                .insert("custom_llm_provider".into(), json!(provider));
+            custom_provider_routing(&cfg)
+        };
+
+        assert_eq!(
+            routing("openai/gpt-4o", "openrouter", None),
+            Some(CustomProviderRouting::OpenRouter)
+        );
+        assert_eq!(
+            routing("anthropic/claude-sonnet-4", "openrouter", None),
+            Some(CustomProviderRouting::OpenRouter)
+        );
+        assert_eq!(
+            routing("openrouter/anthropic/claude-sonnet-4", "openrouter", None),
+            Some(CustomProviderRouting::Native)
+        );
+        assert_eq!(
+            routing("openai/gpt-4o", "custom", None),
+            Some(CustomProviderRouting::MissingCustomBase)
+        );
+        assert_eq!(
+            routing("openai/gpt-4o", "deepseek", None),
+            Some(CustomProviderRouting::Unsupported)
+        );
+        assert_eq!(
+            routing("openai/gpt-4o", "openai", None),
+            Some(CustomProviderRouting::Native)
+        );
+        assert_eq!(
+            routing("openai/gpt-4o", "openrouter", Some("http://127.0.0.1:9/v1")),
+            None,
+            "explicit base wins over the override"
+        );
+    }
+
+    /// The override must not rewrite the config that trajectory serialization
+    /// exposes; it is resolved only when liter-llm's client is built.
+    #[test]
+    fn custom_provider_override_preserves_serialized_config() {
+        let mut cfg = LitellmConfig {
+            model_name: "openai/gpt-4o".into(),
+            api_key: Some("explicit-openrouter".into()),
+            cost_tracking: CostTracking::IgnoreErrors,
+            ..Default::default()
+        };
+        cfg.model_kwargs
+            .insert("custom_llm_provider".into(), json!("openrouter"));
+        let model = LitellmModel::new(cfg).expect("litellm model");
+        let info = model.serialize_info();
+        assert_eq!(info["model"]["model_name"], json!("openai/gpt-4o"));
+        assert_eq!(
+            info["model"]["model_kwargs"]["custom_llm_provider"],
+            json!("openrouter")
+        );
+        assert!(model.config().base_url.is_none());
     }
 
     #[test]

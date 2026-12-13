@@ -380,3 +380,128 @@ async fn portkey_chat_and_responses_runtime_headers_and_cost() {
     );
     assert!((response_message.extra.cost.unwrap() - 0.003).abs() < f64::EPSILON);
 }
+
+/// Mini `PortkeyModel` / `PortkeyResponseAPIModel` use the real `portkey_ai`
+/// SDK. Its status errors are `openai`-vendored exception classes, are not in
+/// mini's Portkey abort list (`KeyboardInterrupt, TypeError, ValueError`), and
+/// it retries 5xx internally once. This test pins the resulting class, message
+/// and HTTP attempt count for both API styles.
+#[tokio::test]
+async fn portkey_http_errors_match_sdk_classes_messages_and_retries() {
+    use bashcrab::model::{ActionMode, ApiStyle};
+
+    let body = json!({"error": {"message": "fixture invalid"}});
+    for style in [ApiStyle::ChatCompletions, ApiStyle::Responses] {
+        for (code, class) in [
+            (400u16, "BadRequestError"),
+            (401, "AuthenticationError"),
+            (403, "PermissionDeniedError"),
+            (404, "NotFoundError"),
+            (409, "ConflictError"),
+            (418, "APIStatusError"),
+            (422, "UnprocessableEntityError"),
+            (429, "RateLimitError"),
+            (500, "InternalServerError"),
+        ] {
+            let server = MockServer::start().await;
+            // The SDK makes one immediate inner retry for 5xx; tenacity then
+            // makes the second outer attempt. Other statuses get only the two
+            // tenacity attempts because the SDK does not retry them.
+            let expected = if code >= 500 { 4 } else { 2 };
+            Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(code).set_body_json(body.clone()))
+                .expect(expected)
+                .mount(&server)
+                .await;
+
+            let model = OpenRouterModel::new(OpenRouterConfig {
+                model_name: "gpt-4o".into(),
+                base_url: server.uri(),
+                api_key: Some("synthetic-portkey".into()),
+                provider: ProviderKind::Portkey,
+                api_style: style,
+                action_mode: ActionMode::ToolCalling,
+                cost_tracking: CostTracking::IgnoreErrors,
+                max_retries: 2,
+                initial_backoff_ms: 0,
+                ..Default::default()
+            })
+            .unwrap();
+            let err = match model.query(&[Message::user("task")]).await {
+                Ok(_) => panic!("{style:?} {code} unexpectedly succeeded"),
+                Err(err) => err,
+            };
+            let msg = &err.messages()[0];
+            assert_eq!(
+                msg.extra.exit_status.as_deref(),
+                Some(class),
+                "{style:?} {code} exit_status"
+            );
+            assert_eq!(
+                msg.content_str(),
+                format!("Error code: {code} - {{'error': {{'message': 'fixture invalid'}}}}"),
+                "{style:?} {code} message"
+            );
+            server.verify().await;
+        }
+    }
+}
+
+/// The saved trajectory must carry the SDK class/message, not Bashcrab's native
+/// OpenRouter error mapping, for a real CLI run against a loopback Portkey mock.
+#[tokio::test]
+async fn portkey_cli_saves_sdk_authentication_failure_in_trajectory() {
+    use wiremock::matchers::path;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_json(json!({"error": {"message": "fixture invalid"}})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let traj = dir.path().join("run.json");
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_bashcrab"))
+        .env_clear()
+        .env("HOME", dir.path())
+        .env("MSWEA_CONFIGURED", "true")
+        .env("MSWEA_SILENT_STARTUP", "true")
+        .env("PORTKEY_API_KEY", "synthetic-portkey")
+        .current_dir(dir.path())
+        .args([
+            "--model-class",
+            "portkey",
+            "-m",
+            "gpt-4o",
+            "--base-url",
+            &server.uri(),
+            "-c",
+            "model.max_retries=2",
+            "-t",
+            "task",
+            "-o",
+        ])
+        .arg(&traj)
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(
+        "Retrying <unknown> in 4 seconds as it raised AuthenticationError: \
+         Error code: 401 - {'error': {'message': 'fixture invalid'}}."
+    ));
+    let d: Value = serde_json::from_slice(&std::fs::read(&traj).unwrap()).unwrap();
+    assert_eq!(d["info"]["exit_status"], "AuthenticationError");
+    let last = d["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        last["content"],
+        "Error code: 401 - {'error': {'message': 'fixture invalid'}}"
+    );
+    assert_eq!(last["extra"]["exit_status"], "AuthenticationError");
+    server.verify().await;
+}
