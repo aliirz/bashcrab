@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as tmp:
     system = "SYSTEM_TEMPLATE_SENTINEL\n  preserve whitespace  \n"
     instance = "INSTANCE_TEMPLATE_SENTINEL\nTask template: {{task}}\n"
     task = "synthetic startup task"
-    config = root / 'config.json'
+    config = root / 'config.yaml'
     trajectory = root / 'trajectory.json'
     config.write_text(json.dumps({
         'agent': {'system_template': system, 'instance_template': instance,
