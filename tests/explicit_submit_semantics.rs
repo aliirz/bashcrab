@@ -74,7 +74,7 @@ async fn empty_message_without_tool_call_triggers_format_error_and_continues() {
         agent
             .messages
             .iter()
-            .any(|m| m.role == "user" && m.get_content_string().contains("EXACTLY ONE")),
+            .any(|m| m.role == "user" && m.extra.interrupt_type.as_deref() == Some("FormatError")),
         "expected format-error observation in history: {:?}",
         agent.messages
     );
