@@ -20,8 +20,8 @@ with tempfile.TemporaryDirectory() as tmp:
         wrapper = helpers / name
         wrapper.write_text(f'#!/bin/sh\nprintf "%s\\n" "{name}" >> "$HELPER_LOG"\nexec {executable} "$@"\n')
         wrapper.chmod(0o755)
-    env['PATH'] = str(helpers) + os.pathsep + env['PATH']
-    env['HELPER_LOG'] = str(root / 'helper-calls')
+    helper_env = dict(env, PATH=str(helpers) + os.pathsep + env['PATH'])
+    helper_env['HELPER_LOG'] = str(root / 'helper-calls')
     print('| calls | baseline ms/step | candidate ms/step | saved ms/step |')
     print('|---:|---:|---:|---:|')
     for count in (20, 100):
@@ -36,7 +36,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 subprocess.run([binary, '--no-tui', '-y', '-t', 'benchmark', '-c', str(config), '-o', str(root / 'traj.json')], env=env, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
                 samples.append((time.perf_counter() - start) * 1000 / count)
             values.append(statistics.median(samples))
+            subprocess.run([binary, '--no-tui', '-y', '-t', 'benchmark', '-c', str(config), '-o', str(root / 'traj.json')], env=helper_env, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
             counts = (root / 'helper-calls').read_text().splitlines() if (root / 'helper-calls').exists() else []
-            print(f'helpers calls={count} binary={binary}: uname={counts.count("uname")} tput={counts.count("tput")} (five runs)', file=sys.stderr)
+            print(f'helpers calls={count} binary={binary}: uname={counts.count("uname")} tput={counts.count("tput")} (one untimed run)', file=sys.stderr)
             (root / 'helper-calls').unlink(missing_ok=True)
         print(f'| {count} | {values[0]:.3f} | {values[1]:.3f} | {values[0]-values[1]:.3f} |', flush=True)
