@@ -103,3 +103,17 @@ is **optional** (manual or `workflow_dispatch`); see `PARITY.md` and
 - Mock prefix routing: `anthropic/`, `openai/`, `gemini/`, `deepseek/` via liter-llm custom providers → wiremock (`tests/litellm_prefix_mock.rs`).
 - `litellm_response` → liter-llm `create_response` against wiremock `/responses`.
 - Default `model_class` empty → `LitellmModel`; `openrouter/<model>` → native OpenRouter.
+
+## Issue #45: helper process overhead
+
+Release binaries, Ubuntu GitHub runner, baseline `84f3aed` versus issue branch.
+Synthetic zero-latency deterministic model; median of five runs, 20/100 calls.
+Timing uses normal PATH; helper-count instrumentation runs separately, untimed.
+These isolate harness overhead, not provider latency or scored task quality.
+
+| calls | baseline ms/step | candidate ms/step | saved ms/step |
+|---:|---:|---:|---:|
+| 20 | 17.243 | 15.078 | 2.164 |
+| 100 | 16.116 | 15.015 | 1.101 |
+
+Source: https://github.com/aliirz/bashcrab/actions/runs/49195175248
