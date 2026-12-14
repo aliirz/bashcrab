@@ -71,9 +71,10 @@ async fn empty_message_without_tool_call_triggers_format_error_and_continues() {
         Some("Submitted")
     );
     assert!(
-        agent.messages.iter().any(|m| {
-            m.role == "user" && m.get_content_string().contains("format")
-        }),
+        agent
+            .messages
+            .iter()
+            .any(|m| m.role == "user" && m.get_content_string().contains("EXACTLY ONE")),
         "expected format-error observation in history: {:?}",
         agent.messages
     );
@@ -159,7 +160,7 @@ async fn http_5xx_retries_and_never_ends_as_submitted() {
         base_url: fail_server.uri(),
         api_key: Some("test-key".into()),
         cost_tracking: CostTracking::IgnoreErrors,
-        max_retries: 1,
+        max_retries: 2,
         timeout_secs: 5,
         initial_backoff_ms: 1,
         action_mode: ActionMode::ToolCalling,
@@ -192,7 +193,7 @@ async fn http_5xx_retries_and_never_ends_as_submitted() {
         base_url: empty_body_server.uri(),
         api_key: Some("test-key".into()),
         cost_tracking: CostTracking::IgnoreErrors,
-        max_retries: 1,
+        max_retries: 2,
         timeout_secs: 5,
         initial_backoff_ms: 1,
         action_mode: ActionMode::ToolCalling,
@@ -265,7 +266,7 @@ fn default_config_retains_recommended_workflow() {
     let tmpl = &cfg.agent.instance_template;
     assert!(tmpl.contains("Recommended Workflow"), "{tmpl}");
     assert!(tmpl.contains("reproduce"), "{tmpl}");
-    assert!(tmpl.contains("verify"), "{tmpl}");
+    assert!(tmpl.contains("Verify"), "{tmpl}");
     assert!(tmpl.contains("edge cases"), "{tmpl}");
     assert!(
         tmpl.contains("COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"),
