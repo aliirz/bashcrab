@@ -1,28 +1,0 @@
-Building agent config from specs: ['/tmp/tmpio2d6xwq/plain/plain.yaml']
-
-System:
-You are a careful coding agent in a disposable checkout.
-
-User:
-Which file introduces the project?
-task: Which file introduces the project?
-
-── step 1 · $0.00 · 00:00 ──────────────────────────────────────────────────────────────────────────
-⠋ thinking · 0.0 sI will read the README without changing files.
-$ cat README.md
-Execute 1 action(s)? Enter to confirm, type comment to reject, or /h to show available commands
-> 
-
-⠋ running · 0.0 s✓ 0 · 1 ms · 2 lines
-  bashcrab — a bash-only coding agent.
-  Inspired by mini-swe-agent. Written in Rust.
-
-── step 2 · $1.00 · 00:00 ──────────────────────────────────────────────────────────────────────────
-⠋ thinking · 0.0 sThe README describes bashcrab.
-$ echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo A bash-only coding agent.
-Execute 1 action(s)? Enter to confirm, type comment to reject, or /h to show available commands
-> ⠋ running · 0.0 s
-Submission:
-A bash-only coding agent.
-
-✓ Submitted · 2 steps · $2.0000 · 00:00 · trajectory: /tmp/tmpio2d6xwq/plain/plain.traj.json

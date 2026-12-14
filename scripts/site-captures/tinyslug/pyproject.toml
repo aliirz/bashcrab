@@ -1,0 +1,9 @@
+[project]
+name = "tinyslug"
+version = "0.3.1"
+description = "Small, predictable URL slugs."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

@@ -1,12 +1,0 @@
-Building agent config from specs: ['/tmp/tmpio2d6xwq/ledger/ledger.yaml']
-
-System:
-You are a careful coding agent in a disposable checkout.
-
-User:
-List the crate root
-task: List the crate root
-
-── step 1 · $0.00 · 00:00 ──────────────────────────────────────────────────────────────────────────
-⠋ thinking · 0.0 sList the crate root before editing anything.
- bashcrab › List the crate root before editing anything.$ ls -la …┌ pending command ─────────────────────────────────────────────────────────────────────────────────┐│$ ls -la││List the crate root before editing anything.││risk: looks safe││text entry · [Enter] runs on empty input · typed text rejects · Tab on empty for shortcuts│││││└──────────────────────────────────────────────────────────────────────────────────────────────────┘────────────────────────────────────────────────────────────────────────────────────────────────────confirm> typetexttoreject·Enteronemptyruns·Tabonemptyforshortcuts CONFIRM   deterministic                                        step 1/8 █░░░░░░░ │ $0.000 │ 00:00  

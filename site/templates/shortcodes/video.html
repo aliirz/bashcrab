@@ -1,0 +1,12 @@
+{#- A muted, looping terminal clip. Files: /img/NAME.webm, /img/NAME.mp4, /img/NAME-poster.png.
+    There is no autoplay attribute: motion-site.js plays the clip in view, but only
+    when the reader allows motion. With reduced motion the reader sees the poster. -#}
+{%- set base = "/img/" ~ name -%}
+<figure class="figure term"{% if id %} id="{{ id }}"{% endif %}>
+  <video class="clip" data-inview{% if autoplay %} data-autoplay{% endif %} muted loop playsinline controls preload="metadata" poster="{{ base }}-poster.png" width="{{ width }}" height="{{ height }}" aria-label="{{ alt }}">
+    <source src="{{ base }}.webm" type="video/webm">
+    <source src="{{ base }}.mp4" type="video/mp4">
+    <img src="{{ base }}-poster.png" alt="{{ alt }}" width="{{ width }}" height="{{ height }}" loading="lazy" decoding="async">
+  </video>
+  {% if caption %}<figcaption>{{ caption | markdown(inline=true) | safe }}</figcaption>{% endif %}
+</figure>

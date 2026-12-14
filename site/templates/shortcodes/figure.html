@@ -1,4 +1,4 @@
-<figure class="figure rise" {% if id %}id="{{ id }}"{% endif %}>
+<figure class="figure{% if term %} term{% endif %} rise" {% if id %}id="{{ id }}"{% endif %}>
   <img src="{{ src }}" alt="{{ alt }}" {% if width %}width="{{ width }}"{% endif %} {% if height %}height="{{ height }}"{% endif %} loading="lazy" decoding="async">
   {% if caption %}<figcaption>{{ caption | markdown(inline=true) | safe }}</figcaption>{% endif %}
 </figure>

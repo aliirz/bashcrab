@@ -11,7 +11,7 @@ errors = []
 ROUTES = (
     '',
     'install',
-    'ledger',
+    'terminal',
     'run',
     'config',
     'cookbook',
@@ -48,9 +48,49 @@ for section in ROUTES:
         ):
             if phrase not in text:
                 errors.append(f'Overview missing: {phrase}')
-        for asset in ('/img/plain-scrollback.png', '/img/ledger-approval.png'):
+        for asset in (
+            '/img/hero.webm',
+            '/img/hero.mp4',
+            '/img/hero-poster.png',
+            '/img/approvals.png',
+            '/img/destructive-gate.png',
+        ):
             if asset not in html_plain:
                 errors.append(f'Overview missing product visual: {asset}')
+    if section == 'config' and '/img/agents-md.mp4' not in html_plain:
+        errors.append('config: missing clip agents-md')
+    if section == 'terminal':
+        for clip in ('approvals', 'destructive', 'steering', 'long-output'):
+            if f'/img/{clip}.mp4' not in html_plain:
+                errors.append(f'terminal: missing clip {clip}')
+    # Media: every referenced /img/ file exists, every clip is muted, loops inline,
+    # has a poster and a size, and never autoplays (motion-site.js starts it only
+    # when the reader allows motion).
+    for ref in set(re.findall(r'(?:src|poster)="(/img/[^"]+)"', html_plain)):
+        if not (SITE / 'public' / ref.lstrip('/')).is_file():
+            errors.append(f'{section}: missing media file {ref}')
+    for video in re.findall(r'<video[^>]*>', html):
+        for attr in ('muted', 'loop', 'playsinline', 'poster=', 'width=', 'height='):
+            if attr not in video:
+                errors.append(f'{section}: <video> without {attr}')
+        if re.search(r'autoplay', video):
+            errors.append(f'{section}: <video> must not autoplay')
+
+# The old /ledger/ URL redirects to /terminal/.
+legacy = SITE / 'public' / 'ledger' / 'index.html'
+if not legacy.is_file() or '/terminal/' not in legacy.read_text():
+    errors.append('Missing /ledger/ redirect to /terminal/')
+
+# Size budget from the shot list: stills < 250 KB, hero clip <= 1.5 MB, other clips <= 1 MB.
+img = SITE / 'static' / 'img'
+for path in sorted(img.glob('*')):
+    size = path.stat().st_size
+    if path.suffix == '.png' and size >= 250_000:
+        errors.append(f'{path.name}: {size} bytes (PNG budget is 250 KB)')
+    if path.suffix in ('.mp4', '.webm'):
+        budget = 1_500_000 if path.stem == 'hero' else 1_000_000
+        if size > budget:
+            errors.append(f'{path.name}: {size} bytes (budget is {budget})')
 
 not_found = SITE / 'public' / '404.html'
 if not not_found.is_file():
