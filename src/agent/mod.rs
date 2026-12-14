@@ -985,7 +985,13 @@ impl DefaultAgent {
         }
         for (message, output) in obs.iter_mut().zip(outputs) {
             if let Some(note) = long_output::notice(output) {
-                message.content.push_str(&format!("\n{note}"));
+                let content = format!("{}\n{note}", message.content_str());
+                if message.rest.get("type").and_then(Value::as_str) == Some("function_call_output")
+                {
+                    message.rest.insert("output".into(), json!(content));
+                } else {
+                    message.content = Some(content.into());
+                }
                 message.extra.raw_output = Some(output.output.clone());
             }
         }

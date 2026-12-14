@@ -80,15 +80,9 @@ pub trait Environment: Send + Sync {
         let directory = format!("/tmp/bashcrab-output-{}", uuid::Uuid::new_v4());
         let path = format!("{directory}/output.txt");
         let mut commands = vec![format!("umask 077; mkdir '{directory}' && : > '{path}'")];
-        let mut start = 0;
-        while start < output.len() {
-            let mut end = (start + 16000).min(output.len());
-            while !output.is_char_boundary(end) {
-                end -= 1;
-            }
-            let quoted = output[start..end].replace('\'', "'\"'\"'");
-            commands.push(format!("printf '%s' '{quoted}' >> '{path}'"));
-            start = end;
+        for chunk in output.as_bytes().chunks(8000) {
+            let encoded: String = chunk.iter().map(|byte| format!("\\{byte:03o}")).collect();
+            commands.push(format!("printf '{encoded}' >> '{path}'"));
         }
         for command in commands {
             let result = self.execute_command(&command).await.map_err(|error| {
