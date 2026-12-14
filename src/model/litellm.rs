@@ -36,8 +36,7 @@ use liter_llm::types::{
     FinishReason, ResponseObject, ResponseTool, Usage,
 };
 use liter_llm::{
-    DefaultClient, LiterLlmError, LlmClient, LlmClientRaw, LlmConfig, LlmProviderConfig,
-    ResponseClient,
+    DefaultClient, LiterLlmError, LlmClientRaw, LlmConfig, LlmProviderConfig, ResponseClient,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -399,26 +398,60 @@ impl LitellmModel {
             .and_then(|v| v.as_str())
     }
 
+    fn uses_openai_shaped_history(&self) -> bool {
+        // A base URL changes the host, not a native provider's wire format.
+        // Explicit custom providers are registered as OpenAI-compatible routes.
+        if matches!(
+            custom_provider_routing(&self.config),
+            Some(CustomProviderRouting::OpenRouter)
+        ) {
+            return true;
+        }
+        if self.config.providers.as_ref().is_some_and(|providers| {
+            providers.iter().any(|provider| {
+                provider
+                    .model_prefixes
+                    .iter()
+                    .any(|prefix| self.config.model_name.starts_with(prefix))
+            })
+        }) {
+            return true;
+        }
+        matches!(
+            native_provider_for_model(&self.config).as_deref(),
+            Some("openai" | "openrouter" | "deepseek" | "azure")
+        ) || (self.config.base_url.is_some()
+            && matches!(
+                native_provider_for_model(&self.config).as_deref(),
+                None | Some("custom" | "hosted_vllm")
+            ))
+    }
+
     fn chat_request(&self, messages: Vec<Value>) -> Result<ChatCompletionRequest> {
         let typed_messages = Self::to_liter_messages(&messages)?;
         let mut extra_body = self.merge_kwargs_into_extra_body();
-        // liter-llm 3.0.4's AssistantMessage drops OpenRouter reasoning_details.
-        // Its supported extra_body override restores the field at its native
-        // messages[].reasoning_details location, after typed serialization.
-        // Keep every other provider on its normal typed/transform path.
-        if self.config.model_name.starts_with("openrouter/")
-            && messages
-                .iter()
-                .any(|m| m.get("reasoning_details").is_some())
+        // The typed DTO drops OpenAI-compatible reasoning extensions. Restore
+        // only assistant reasoning on OpenAI-shaped routes. Native provider
+        // transforms must retain ownership of their message layout.
+        if self.uses_openai_shaped_history()
+            && messages.iter().any(|m| {
+                m["role"] == "assistant"
+                    && ["reasoning_content", "reasoning", "reasoning_details"]
+                        .iter()
+                        .any(|key| m.get(key).is_some())
+            })
         {
             let mut replay = serde_json::to_value(&typed_messages)
                 .map_err(|e| BashcrabError::Model(format!("serialize chat history: {e}")))?;
             for (typed, original) in replay.as_array_mut().unwrap().iter_mut().zip(&messages) {
-                if let Some(details) = original.get("reasoning_details") {
-                    typed["reasoning_details"] = details.clone();
+                if original["role"] == "assistant" {
+                    for key in ["reasoning_content", "reasoning", "reasoning_details"] {
+                        if let Some(value) = original.get(key) {
+                            typed[key] = value.clone();
+                        }
+                    }
                 }
             }
-            // Preserve an explicit model_kwargs.messages override, like mini.
             extra_body
                 .get_or_insert_with(|| json!({}))
                 .as_object_mut()
@@ -443,23 +476,13 @@ impl LitellmModel {
         validate_provider_routing(&self.config)?;
         let req = self.chat_request(messages)?;
         let client = self.client().await?;
-        if self.config.model_name.starts_with("openrouter/")
-            || (self.config.model_name.starts_with("openai/") && self.config.base_url.is_some())
-        {
-            // Preserve provider extensions such as reasoning_details and usage.cost;
-            // transport, prefix routing, auth and provider transforms stay there.
-            client
-                .chat_raw(req)
-                .await
-                .map(|exchange| (exchange.data, exchange.raw_response))
-                .map_err(|e| map_liter_error(e, &self.config.model_name))
-        } else {
-            client
-                .chat(req)
-                .await
-                .map(|response| (response, None))
-                .map_err(|e| map_liter_error(e, &self.config.model_name))
-        }
+        // Keep extension fields before provider DTO decoding loses them. The
+        // raw transport still applies normal routing and provider transforms.
+        client
+            .chat_raw(req)
+            .await
+            .map(|exchange| (exchange.data, exchange.raw_response))
+            .map_err(|e| map_liter_error(e, &self.config.model_name))
     }
 
     async fn responses_once(&self, input: Value) -> Result<(ResponseObject, Value)> {
@@ -716,7 +739,7 @@ impl LitellmModel {
                 actions: Some(actions),
                 cost: Some(cost),
                 timestamp: Some(now_secs()),
-                response: Some(response_value),
+                response: Some(super::chat_response_metadata(response_value)),
                 ..MessageExtra::default()
             },
             rest,
@@ -1283,13 +1306,25 @@ fn chat_response_dump(response: &ChatCompletionResponse, raw_response: Option<&V
                 .entry("provider_specific_fields")
                 .or_insert_with(|| json!({}));
             if let Some(message) = fields.get_mut("message").and_then(Value::as_object_mut) {
-                if let Some(details) = raw_response
+                if let Some(raw_message) = raw_response
                     .and_then(|raw| raw.get("choices"))
                     .and_then(|choices| choices.get(index))
                     .and_then(|choice| choice.get("message"))
-                    .and_then(|message| message.get("reasoning_details"))
                 {
-                    message.insert("reasoning_details".into(), details.clone());
+                    for key in ["reasoning_content", "reasoning", "reasoning_details"] {
+                        if let Some(value) = raw_message.get(key) {
+                            message.insert(key.into(), value.clone());
+                        }
+                    }
+                    // DeepSeek-compatible endpoints expect this spelling even
+                    // when a gateway returns OpenRouter's `reasoning` alias.
+                    if !message.contains_key("reasoning_content") {
+                        if let Some(reasoning) =
+                            raw_message.get("reasoning").filter(|v| v.is_string())
+                        {
+                            message.insert("reasoning_content".into(), reasoning.clone());
+                        }
+                    }
                 }
                 if message.get("refusal") == Some(&Value::Null) {
                     message.remove("refusal");
@@ -1476,7 +1511,7 @@ mod tests {
     use crate::model::retry::is_retryable;
 
     #[test]
-    fn reasoning_bridge_is_scoped_to_openrouter_history_and_keeps_explicit_overrides() {
+    fn reasoning_bridge_keeps_compatible_history_and_explicit_overrides() {
         for name in ["openrouter/openai/gpt-4o", "openai/gpt-4o"] {
             let mut config = LitellmConfig {
                 model_name: name.into(),
@@ -1494,17 +1529,10 @@ mod tests {
             );
             let history = vec![json!({"role":"assistant", "content":null, "reasoning_details":[]})];
             let request = model.chat_request(history.clone()).unwrap();
-            if name.starts_with("openrouter/") {
-                assert_eq!(
-                    request.extra_body.unwrap()["messages"][0]["reasoning_details"],
-                    json!([])
-                );
-            } else {
-                assert!(
-                    request.extra_body.is_none(),
-                    "other providers keep their typed path"
-                );
-            }
+            assert_eq!(
+                request.extra_body.unwrap()["messages"][0]["reasoning_details"],
+                json!([])
+            );
             config.model_kwargs.insert(
                 "messages".into(),
                 json!([{"role":"user", "content":"explicit"}]),
@@ -1515,6 +1543,49 @@ mod tests {
                 json!([{"role":"user", "content":"explicit"}])
             );
         }
+    }
+
+    #[test]
+    fn reasoning_override_does_not_replace_native_provider_transforms() {
+        let history = vec![json!({"role":"assistant", "content":null,
+            "reasoning_content":"prior reasoning", "reasoning_details":[]})];
+        for name in [
+            "anthropic/claude-sonnet-4",
+            "gemini/gemini-2.5-pro",
+            "bedrock/anthropic.claude",
+            "ollama/llama3",
+        ] {
+            for base_url in [None, Some("http://localhost:1234".to_string())] {
+                let model = LitellmModel::new(LitellmConfig {
+                    model_name: name.into(),
+                    base_url,
+                    api_key: Some("synthetic".into()),
+                    litellm_model_registry: None,
+                    ..Default::default()
+                })
+                .unwrap();
+                assert!(
+                    model
+                        .chat_request(history.clone())
+                        .unwrap()
+                        .extra_body
+                        .is_none(),
+                    "{name}"
+                );
+            }
+        }
+        let mut config = LitellmConfig {
+            model_name: "gateway/model".into(),
+            litellm_model_registry: None,
+            ..Default::default()
+        };
+        config.push_provider("gateway", "http://localhost:1234", vec!["gateway/".into()]);
+        assert!(LitellmModel::new(config)
+            .unwrap()
+            .chat_request(history)
+            .unwrap()
+            .extra_body
+            .is_some());
     }
 
     #[test]

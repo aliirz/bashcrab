@@ -440,3 +440,16 @@ pub(crate) fn format_chat_message(role: &str, content: &str, multimodal_regex: &
     };
     message_from_expanded_value(msg)
 }
+
+/// Keep accounting/finish metadata without duplicating the assistant payload
+/// already stored on the trajectory message. Format errors keep their raw reply.
+pub(crate) fn chat_response_metadata(mut response: Value) -> Value {
+    if let Some(choices) = response.get_mut("choices").and_then(Value::as_array_mut) {
+        for choice in choices {
+            if let Some(choice) = choice.as_object_mut() {
+                choice.remove("message");
+            }
+        }
+    }
+    response
+}
