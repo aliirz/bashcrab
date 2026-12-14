@@ -1439,6 +1439,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             max_command_timeout: 1800,
             output_path: None,
@@ -1493,6 +1494,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             max_command_timeout: 1800,
             output_path: None,
@@ -1516,6 +1518,23 @@ mod tests {
     }
 
     #[test]
+    fn command_timeout_defaults_caps_and_remaining_wall_budget() {
+        let cfg = AgentConfig::from(crate::config::AgentSection::default());
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("fixture".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::new(std::sync::Mutex::new(UiState::default())))),
+        );
+        assert_eq!(agent.command_timeout(None), Some(120));
+        assert_eq!(agent.command_timeout(Some(0)), Some(1));
+        assert_eq!(agent.command_timeout(Some(9000)), Some(1800));
+        agent.config.wall_time_limit_seconds = 60;
+        agent.start = Instant::now() - std::time::Duration::from_secs(20);
+        assert_eq!(agent.command_timeout(Some(120)), Some(40));
+    }
+
+    #[test]
     fn time_budget_template_vars_and_one_time_nudge() {
         let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
         let cfg = AgentConfig {
@@ -1525,6 +1544,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 900,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
@@ -1565,6 +1585,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
