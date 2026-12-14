@@ -67,6 +67,7 @@ pub trait Environment: Send + Sync {
             &Action {
                 command: command.to_string(),
                 tool_call_id: None,
+                timeout: None,
             },
             None,
             None,

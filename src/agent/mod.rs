@@ -64,6 +64,7 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub time_budget_seconds: u64,
     pub max_consecutive_format_errors: u32,
+    pub max_command_timeout: u64,
     pub output_path: Option<PathBuf>,
     /// Interaction mode (confirm / step / yolo / human).
     pub mode: InteractiveMode,
@@ -82,6 +83,7 @@ impl From<&AgentSection> for AgentConfig {
             wall_time_limit_seconds: s.wall_time_limit_seconds,
             time_budget_seconds: s.time_budget_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
+            max_command_timeout: s.max_command_timeout,
             output_path: s.output_path.clone(),
             mode: InteractiveMode::parse(&s.mode),
             whitelist_actions: s.whitelist_actions.clone(),
@@ -209,6 +211,27 @@ impl DefaultAgent {
                 self.ui.set_model_name(&previous);
             }
         }
+    }
+
+    fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
+        let cap = self.config.max_command_timeout.max(1);
+        let remaining = if self.config.wall_time_limit_seconds == 0 {
+            cap
+        } else {
+            self.config
+                .wall_time_limit_seconds
+                .saturating_sub(self.elapsed_secs())
+                .max(1)
+                .min(cap)
+        };
+        // Read the environment default without rebuilding template variables.
+        let default = self
+            .env
+            .serialize_info()
+            .pointer("/environment/timeout")
+            .and_then(Value::as_u64)
+            .unwrap_or(120);
+        Some(requested.unwrap_or(default).max(1).min(remaining))
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -502,6 +525,7 @@ impl DefaultAgent {
                             actions: Some(vec![Action {
                                 command,
                                 tool_call_id: None,
+                                timeout: None,
                             }]),
                             ..MessageExtra::default()
                         },
@@ -794,6 +818,7 @@ impl DefaultAgent {
             let exec_action = crate::model::Action {
                 command: command.clone(),
                 tool_call_id: action.tool_call_id.clone(),
+                timeout: action.timeout,
             };
             // The status line only needs the newest preview, even if a command
             // writes faster than the UI can draw. Never queue the full stream.
@@ -807,7 +832,8 @@ impl DefaultAgent {
                 None
             };
             let environment = Arc::clone(&self.env);
-            let execution = environment.execute_with_output(&exec_action, None, None, on_output);
+            let timeout = self.command_timeout(action.timeout);
+            let execution = environment.execute_with_output(&exec_action, None, timeout, on_output);
             tokio::pin!(execution);
             let result = loop {
                 tokio::select! {
@@ -831,6 +857,14 @@ impl DefaultAgent {
 
             match result {
                 Ok(mut output) => {
+                    if output.extra.get("exception_type").and_then(Value::as_str)
+                        == Some("TimeoutExpired")
+                    {
+                        output
+                            .extra
+                            .insert("timeout_seconds".into(), json!(timeout));
+                        output.exception_info.push_str(". Request more time with the bash timeout argument (seconds), within the agent limit.");
+                    }
                     self.ui.on_event(AgentEvent::CommandFinished {
                         command: command.clone(),
                         returncode: output.returncode,
@@ -1405,6 +1439,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Confirm,
@@ -1458,6 +1493,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Confirm,
@@ -1480,6 +1516,23 @@ mod tests {
     }
 
     #[test]
+    fn command_timeout_defaults_caps_and_remaining_wall_budget() {
+        let cfg = AgentConfig::from(&crate::config::AgentSection::default());
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("fixture".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::new(std::sync::Mutex::new(UiState::default())))),
+        );
+        assert_eq!(agent.command_timeout(None), Some(120));
+        assert_eq!(agent.command_timeout(Some(0)), Some(1));
+        assert_eq!(agent.command_timeout(Some(9000)), Some(1800));
+        agent.config.wall_time_limit_seconds = 60;
+        agent.start = Instant::now() - std::time::Duration::from_secs(20);
+        assert_eq!(agent.command_timeout(Some(120)), Some(40));
+    }
+
+    #[test]
     fn time_budget_template_vars_and_one_time_nudge() {
         let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
         let cfg = AgentConfig {
@@ -1489,6 +1542,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 900,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
@@ -1529,6 +1583,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
@@ -1612,6 +1667,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
@@ -1627,6 +1683,7 @@ mod tests {
         let actions = vec![Action {
             command: "echo hi".into(),
             tool_call_id: None,
+            timeout: None,
         }];
         let outputs = vec![crate::model::CommandOutput {
             output: "hi\n".into(),
@@ -1672,6 +1729,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 300,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,

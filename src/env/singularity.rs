@@ -42,7 +42,7 @@ fn default_cwd() -> String {
     "/".into()
 }
 fn default_timeout() -> u64 {
-    30
+    120
 }
 fn default_executable() -> String {
     std::env::var("MSWEA_SINGULARITY_EXECUTABLE")
@@ -284,9 +284,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_defaults_match_mini() {
+    fn config_defaults() {
         let c = SingularityEnvironmentConfig::default();
-        assert_eq!(c.timeout, 30);
+        assert_eq!(c.timeout, 120);
         assert_eq!(c.sandbox_build_retries, 3);
         assert!(c.global_args.contains(&"--quiet".into()));
         assert!(c.exec_args.iter().any(|a| a == "--fakeroot"));

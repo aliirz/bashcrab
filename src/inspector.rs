@@ -571,6 +571,7 @@ mod tests {
             actions: Some(vec![Action {
                 command: "pwd".into(),
                 tool_call_id: None,
+                timeout: None,
             }]),
             ..Default::default()
         };

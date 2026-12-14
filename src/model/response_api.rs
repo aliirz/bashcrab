@@ -20,7 +20,8 @@ pub fn bash_tool_response_api() -> Value {
                 "command": {
                     "type": "string",
                     "description": "The bash command to execute",
-                }
+                },
+                "timeout": {"type": "integer", "description": "Command timeout in seconds (default 120, capped by the agent)", "minimum": 1}
             },
             "required": ["command"],
         },
@@ -133,6 +134,17 @@ pub fn parse_toolcall_actions_response(
         if name != "bash" {
             error_msg.push_str(&format!("Unknown tool '{name}'."));
         }
+        let timeout = match args.as_ref().ok().and_then(|v| v.get("timeout")) {
+            None => None,
+            Some(value) => match value.as_u64() {
+                Some(seconds) => Some(seconds),
+                None => {
+                    error_msg
+                        .push_str("'timeout' must be a non-negative integer number of seconds.");
+                    None
+                }
+            },
+        };
         if !error_msg.is_empty() {
             let rendered =
                 render_format_error(format_error_template, error_msg.trim(), true, finish_reason)
@@ -149,6 +161,7 @@ pub fn parse_toolcall_actions_response(
         actions.push(Action {
             command: command.expect("command present"),
             tool_call_id: call_id,
+            timeout,
         });
     }
     Ok(actions)
@@ -428,6 +441,7 @@ mod tests {
         let actions = vec![Action {
             command: "ls".into(),
             tool_call_id: Some("call_1".into()),
+            timeout: None,
         }];
         let outputs = vec![CommandOutput {
             output: "ok".into(),

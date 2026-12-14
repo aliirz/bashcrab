@@ -122,6 +122,9 @@ def run_probes(binary):
         check_shipped_configs()
         for report_cost in (False, True):
             mini, rust = implicit_class_trajectories(binary, root, report_cost)
+            # Independent harness: timeout defaults/cap intentionally differ.
+            rust['info']['config']['agent'].pop('max_command_timeout', None)
+            rust['info']['config']['environment']['timeout'] = mini['info']['config']['environment']['timeout']
             assert mini == rust, f'Implicit model class trajectories differ (usage.cost={report_cost})'
         for implementation in ('mini', 'bashcrab'):
             directory = root / implementation

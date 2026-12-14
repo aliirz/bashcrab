@@ -43,7 +43,7 @@ fn default_cwd() -> String {
     "/".into()
 }
 fn default_timeout() -> u64 {
-    30
+    120
 }
 fn default_executable() -> String {
     std::env::var("MSWEA_DOCKER_EXECUTABLE").unwrap_or_else(|_| "docker".into())
@@ -173,7 +173,11 @@ impl Environment for DockerEnvironment {
             cmd.arg("-e").arg(format!("{k}={v}"));
         }
 
-        cmd.arg(&id);
+        // Run the watchdog inside the container, so expiration kills the
+        // command group rather than merely disconnecting docker exec.
+        // GNU timeout is required in the image (coreutils).
+        cmd.arg(&id)
+            .args(["timeout", "--signal=KILL", &format!("{timeout_secs}s")]);
         for part in &self.config.interpreter {
             cmd.arg(part);
         }
@@ -184,7 +188,11 @@ impl Environment for DockerEnvironment {
 
         debug!(%command, %id, "docker exec");
 
-        let result = tokio::time::timeout(Duration::from_secs(timeout_secs), cmd.output()).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(timeout_secs.saturating_add(5)),
+            cmd.output(),
+        )
+        .await;
 
         let output = match result {
             Ok(Ok(out)) => {
@@ -196,11 +204,24 @@ impl Environment for DockerEnvironment {
                     }
                     combined.push_str(&err);
                 }
+                let timed_out = out.status.code() == Some(137);
                 CommandOutput {
                     output: combined,
-                    returncode: out.status.code().unwrap_or(-1),
-                    exception_info: String::new(),
-                    extra: HashMap::new(),
+                    returncode: if timed_out {
+                        -1
+                    } else {
+                        out.status.code().unwrap_or(-1)
+                    },
+                    exception_info: if timed_out {
+                        format!("TimeoutExpired after {timeout_secs}s")
+                    } else {
+                        String::new()
+                    },
+                    extra: if timed_out {
+                        HashMap::from([("exception_type".into(), json!("TimeoutExpired"))])
+                    } else {
+                        HashMap::new()
+                    },
                 }
             }
             Ok(Err(e)) => CommandOutput {

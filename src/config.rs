@@ -37,6 +37,8 @@ pub struct AgentSection {
     pub time_budget_seconds: u64,
     #[serde(default = "default_max_format_errors")]
     pub max_consecutive_format_errors: u32,
+    #[serde(default = "default_max_command_timeout")]
+    pub max_command_timeout: u64,
     #[serde(default)]
     pub output_path: Option<PathBuf>,
     #[serde(default = "default_mode")]
@@ -52,6 +54,9 @@ pub struct AgentSection {
 
 fn default_cost_limit() -> f64 {
     3.0
+}
+fn default_max_command_timeout() -> u64 {
+    1800
 }
 fn default_max_format_errors() -> u32 {
     3
@@ -73,6 +78,7 @@ impl Default for AgentSection {
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
             max_consecutive_format_errors: default_max_format_errors(),
+            max_command_timeout: 1800,
             output_path: None,
             mode: default_mode(),
             whitelist_actions: Vec::new(),
@@ -255,6 +261,9 @@ impl AppConfig {
         }
         if other.agent.time_budget_seconds != 0 {
             self.agent.time_budget_seconds = other.agent.time_budget_seconds;
+        }
+        if other.agent.max_command_timeout != default_max_command_timeout() {
+            self.agent.max_command_timeout = other.agent.max_command_timeout;
         }
         if other.agent.mode != default_mode() {
             self.agent.mode = other.agent.mode;

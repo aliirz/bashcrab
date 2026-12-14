@@ -48,6 +48,7 @@ async fn per_call_cwd_override() {
             &bashcrab::model::Action {
                 command: "pwd".into(),
                 tool_call_id: None,
+                timeout: None,
             },
             Some(b.to_str().unwrap()),
             None,

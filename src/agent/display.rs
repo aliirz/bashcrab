@@ -1176,6 +1176,7 @@ mod tests {
         let actions = [crate::model::Action {
             command: "echo hi".into(),
             tool_call_id: None,
+            timeout: None,
         }];
         assert_eq!(assistant_text(content, &actions), "This repo adds numbers.");
         let answer = "Example:\n```rust\nfn main() {}\n```";
