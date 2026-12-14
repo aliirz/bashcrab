@@ -573,6 +573,11 @@ pub fn check_finished(output: &CommandOutput) -> std::result::Result<(), AgentFl
 /// Field names match mini / Python `platform.uname()._asdict()`:
 /// `system`, `node`, `release`, `version`, `machine`.
 pub fn uname_vars() -> Map<String, Value> {
+    static CACHE: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(uname_vars_uncached).clone()
+}
+
+fn uname_vars_uncached() -> Map<String, Value> {
     let mut map = Map::new();
     // Prefer `uname` (works on Linux + Darwin); fall back to /proc on Linux only.
     let system = uname_flag("s").unwrap_or_else(|| {
