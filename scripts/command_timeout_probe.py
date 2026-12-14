@@ -16,7 +16,7 @@ class Provider(http.server.BaseHTTPRequestHandler):
         body = json.dumps({'id': 'fixture', 'object': 'chat.completion', 'created': 1, 'model': 'fixture',
             'choices': [{'index': 0, 'finish_reason': 'tool_calls', 'message': {'role': 'assistant', 'content': '',
                 'tool_calls': [{'id': 'action', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps(action)}}]}}],
-            'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'cost': 0.0}}).encode()
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'cost': 0.001}}).encode()
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(body)
     def log_message(self, *_): pass
 
