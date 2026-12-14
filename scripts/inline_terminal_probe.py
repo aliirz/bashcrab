@@ -48,9 +48,18 @@ def run():
             server.commands = list(commands); server.requests = []
             return Terminal(base + list(extra), env, rows=24, columns=100)
 
+        def ready_after(child, text, since=0):
+            child.wait(text, since)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                screen = clean(child.output[since:])
+                if screen.rfind('Ask bashcrab') > screen.rfind(text):
+                    return len(child.output)
+                time.sleep(.02)
+            raise AssertionError(clean(child.output))
+
         def finish(child, since=0):
-            mark = child.wait('Synthetic answer complete.', since)
-            child.wait('Ask bashcrab', mark - len('Synthetic answer complete.'))
+            ready_after(child, 'Synthetic answer complete.', since)
             child.send(b'\x04'); transcript = child.done(); child.assert_restored()
             assert '\x1b[?1049h' not in transcript
             for forbidden in ['System:', 'User:', 'Got that, thanks!', 'Loading global config', 'Building agent config', 'Execute 1 action(s)', 'Agent wants to finish', 'Answer:']:
@@ -71,10 +80,10 @@ def run():
         # User commands run without any model call. !! is never model input.
         child = launch(extra=['-t', '!printf PUBLIC_OUTPUT', '-y'])
         try:
-            mark = child.wait('PUBLIC_OUTPUT'); child.wait('Ask bashcrab', mark)
+            mark = ready_after(child, 'PUBLIC_OUTPUT')
             assert not server.requests
             child.send(b'!!printf PRIVATE_OUTPUT\r')
-            mark = child.wait('PRIVATE_OUTPUT', mark); child.wait('Ask bashcrab', mark)
+            mark = ready_after(child, 'PRIVATE_OUTPUT', mark)
             assert not server.requests
             child.send(b'now explain the public output\r'); saved = finish(child, mark)
             sent = json.dumps(server.requests[0]['messages'])
@@ -85,7 +94,7 @@ def run():
 
         child = launch(['sleep 1; printf COMMAND_FINISHED'], ['-t', 'start', '-y'])
         try:
-            mark = child.wait('$ sleep 1'); child.wait('Ask bashcrab', mark)
+            mark = ready_after(child, '$ sleep 1')
             child.send(b'queued instruction\r')
             child.wait('queued: queued instruction', mark)
             finish(child, mark)
@@ -96,7 +105,7 @@ def run():
 
         child = launch(['sleep 20'], ['-t', 'start', '-y'])
         try:
-            mark = child.wait('$ sleep 20'); child.wait('Ask bashcrab', mark)
+            mark = ready_after(child, '$ sleep 20')
             child.send(b'restored instruction\r'); child.wait('queued: restored instruction', mark)
             child.send(b'\x03'); mark = child.wait('interrupted', mark)
             child.wait('restored instruction', mark)

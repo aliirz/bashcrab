@@ -172,3 +172,10 @@ jobs:
       - run: python scripts/trajectory_journal_probe.py
       - run: cargo test --locked --test trajectory_journal benchmark_checkpoint_growth -- --ignored --nocapture
       - run: python scripts/command_timeout_probe.py
+      - name: Synthetic before/after terminal timing
+        run: |
+          cp target/debug/bashcrab "$RUNNER_TEMP/bashcrab-after"
+          git fetch --depth=1 origin 74ea9f301d3e823960517acbfe23090bc2ce885d
+          git worktree add --detach "$RUNNER_TEMP/bashcrab-before-source" FETCH_HEAD
+          cargo build --locked --manifest-path "$RUNNER_TEMP/bashcrab-before-source/Cargo.toml" --target-dir "$PWD/target" --bin bashcrab
+          python scripts/inline_timing_probe.py --before target/debug/bashcrab --after "$RUNNER_TEMP/bashcrab-after"

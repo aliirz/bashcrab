@@ -6,7 +6,7 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::terminal::{self, Clear, ClearType};
 use crossterm::{cursor, execute};
 use std::io::{IsTerminal, Write};
 use std::time::Duration;
@@ -370,29 +370,38 @@ fn handle_picker_key(
 
 struct PickerTerminal {
     raw: bool,
-    alternate_screen: bool,
+    rows: u16,
 }
 
 impl PickerTerminal {
     fn enter() -> std::io::Result<Self> {
         let raw = !terminal::is_raw_mode_enabled()?;
         terminal::enable_raw_mode()?;
-        let mut guard = Self {
-            raw,
-            alternate_screen: false,
-        };
-        execute!(std::io::stdout(), EnterAlternateScreen, cursor::Hide)?;
-        guard.alternate_screen = true;
+        let guard = Self { raw, rows: 0 };
+        execute!(std::io::stdout(), cursor::Hide)?;
         Ok(guard)
+    }
+
+    fn clear(&mut self) -> std::io::Result<()> {
+        if self.rows > 0 {
+            execute!(
+                std::io::stdout(),
+                cursor::MoveUp(self.rows),
+                cursor::MoveToColumn(0),
+                Clear(ClearType::FromCursorDown)
+            )?;
+            self.rows = 0;
+        }
+        Ok(())
     }
 
     fn restore(&mut self) -> std::io::Result<()> {
         let mut first_error = None;
-        if self.alternate_screen {
-            if let Err(error) = execute!(std::io::stdout(), cursor::Show, LeaveAlternateScreen) {
-                first_error = Some(error);
-            }
-            self.alternate_screen = false;
+        if let Err(error) = self
+            .clear()
+            .and_then(|_| execute!(std::io::stdout(), cursor::Show))
+        {
+            first_error = Some(error);
         }
         if self.raw {
             if let Err(error) = terminal::disable_raw_mode() {
@@ -419,7 +428,7 @@ fn draw_picker(
     output: &mut impl Write,
     state: &PickerState,
     models: &[CatalogModel],
-) -> std::io::Result<()> {
+) -> std::io::Result<u16> {
     let (cols, rows) = terminal::size().unwrap_or((80, 24));
     draw_picker_sized(
         output,
@@ -436,7 +445,7 @@ fn draw_picker_sized(
     models: &[CatalogModel],
     width: u16,
     height: u16,
-) -> std::io::Result<()> {
+) -> std::io::Result<u16> {
     let matches = filtered_indices(models, &state.query);
     let visible = MAX_VISIBLE_MODELS
         .min(height.saturating_sub(4).max(1) as usize)
@@ -446,7 +455,7 @@ fn draw_picker_sized(
     } else {
         0
     };
-    execute!(output, cursor::MoveTo(0, 0), Clear(ClearType::All))?;
+
     let mut row = 0;
     let mut put = |mut text: String| -> std::io::Result<()> {
         if row >= height {
@@ -455,11 +464,7 @@ fn draw_picker_sized(
         while ratatui::text::Line::from(text.as_str()).width() > width.saturating_sub(1) as usize {
             text.pop();
         }
-        crossterm::queue!(
-            output,
-            cursor::MoveTo(0, row),
-            crossterm::style::Print(text)
-        )?;
+        write!(output, "{text}\r\n")?;
         row += 1;
         Ok(())
     };
@@ -484,7 +489,8 @@ fn draw_picker_sized(
         }
     }
     put("Up/Down select | Enter confirm | Esc/Ctrl+C cancel".into())?;
-    output.flush()
+    output.flush()?;
+    Ok(row)
 }
 
 fn run_picker(models: &[CatalogModel]) -> Result<Option<CatalogModel>> {
@@ -492,7 +498,9 @@ fn run_picker(models: &[CatalogModel]) -> Result<Option<CatalogModel>> {
     let mut output = std::io::stdout();
     let mut state = PickerState::new();
     let selected = loop {
-        draw_picker(&mut output, &state, models).context("failed to draw model picker")?;
+        terminal.clear()?;
+        terminal.rows =
+            draw_picker(&mut output, &state, models).context("failed to draw model picker")?;
         let Event::Key(key) = event::read().context("failed to read terminal input")? else {
             continue;
         };

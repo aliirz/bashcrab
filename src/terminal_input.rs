@@ -447,6 +447,7 @@ mod tests {
         ] {
             assert_eq!(e.handle(key(code, mods), false), None);
         }
+        assert_eq!(e.text, "\n\n\n");
         e.replace("line\\".into());
         e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false);
         assert_eq!(e.text, "line\n");
