@@ -113,6 +113,7 @@ pub fn agent_config(output: Option<std::path::PathBuf>) -> AgentConfig {
         step_limit: 20,
         cost_limit: 5.0,
         wall_time_limit_seconds: 0,
+        time_budget_seconds: 0,
         max_consecutive_format_errors: 3,
         output_path: output,
         mode: "yolo".into(),

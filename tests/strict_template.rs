@@ -46,6 +46,7 @@ async fn nonexistent_template_var_is_fatal() {
             step_limit: 5,
             cost_limit: 1.0,
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: Some(dir.path().join("t.traj.json")),
             mode: "yolo".into(),

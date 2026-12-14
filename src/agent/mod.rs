@@ -36,7 +36,7 @@ pub use slash::{
 use crate::config::AgentSection;
 use crate::env::Environment;
 use crate::error::{AgentFlowError, BashcrabError, Result};
-use crate::model::{Action, Message, MessageExtra, Model};
+use crate::model::{Action, Message, MessageContent, MessageExtra, Model};
 use crate::template::strict_env;
 use crate::trajectory::Trajectory;
 use regex::Regex;
@@ -48,6 +48,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use tracing::debug;
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// Agent runtime configuration (subset mirrored from YAML).
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentConfig {
@@ -56,6 +60,8 @@ pub struct AgentConfig {
     pub step_limit: u32,
     pub cost_limit: f64,
     pub wall_time_limit_seconds: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub time_budget_seconds: u64,
     pub max_consecutive_format_errors: u32,
     pub output_path: Option<PathBuf>,
     /// Interaction mode (confirm / step / yolo / human).
@@ -73,6 +79,7 @@ impl From<&AgentSection> for AgentConfig {
             step_limit: s.step_limit,
             cost_limit: s.cost_limit,
             wall_time_limit_seconds: s.wall_time_limit_seconds,
+            time_budget_seconds: s.time_budget_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
             output_path: s.output_path.clone(),
             mode: InteractiveMode::parse(&s.mode),
@@ -92,6 +99,7 @@ pub struct DefaultAgent {
     pub n_calls: u64,
     pub n_consecutive_format_errors: u32,
     start: Instant,
+    low_time_nudge_sent: bool,
     extra_template_vars: Map<String, Value>,
     ui: Box<dyn UiSink>,
     ctrl_c_seen: u32,
@@ -117,6 +125,7 @@ impl DefaultAgent {
             n_calls: 0,
             n_consecutive_format_errors: 0,
             start: Instant::now(),
+            low_time_nudge_sent: false,
             extra_template_vars: Map::new(),
             ui,
             ctrl_c_seen: 0,
@@ -201,6 +210,38 @@ impl DefaultAgent {
         self.start.elapsed().as_secs()
     }
 
+    fn effective_time_budget_seconds(&self) -> u64 {
+        if self.config.time_budget_seconds > 0 {
+            self.config.time_budget_seconds
+        } else {
+            std::env::var("BASHCRAB_TIME_BUDGET_SECONDS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(0)
+        }
+    }
+
+    fn should_send_low_time_nudge(&self, elapsed: u64, budget: u64) -> bool {
+        if budget == 0 || self.low_time_nudge_sent {
+            return false;
+        }
+        let remaining = budget.saturating_sub(elapsed);
+        remaining.saturating_mul(5) < budget
+    }
+
+    fn take_time_budget_note(&mut self) -> Option<String> {
+        let budget = self.effective_time_budget_seconds();
+        if budget == 0 {
+            return None;
+        }
+        let elapsed = self.elapsed_secs();
+        let nudge = self.should_send_low_time_nudge(elapsed, budget);
+        if nudge {
+            self.low_time_nudge_sent = true;
+        }
+        Some(format_time_budget_note(elapsed, budget, nudge))
+    }
+
     /// Merge extra Jinja template variables (e.g. ProgramBench `instance`).
     pub fn set_extra_template_vars(&mut self, vars: Map<String, Value>) {
         self.extra_template_vars.extend(vars);
@@ -223,9 +264,14 @@ impl DefaultAgent {
         for (k, v) in self.model.get_template_vars() {
             map.insert(k, v);
         }
+        let elapsed = self.elapsed_secs();
+        let budget = self.effective_time_budget_seconds();
+        let remaining = budget.saturating_sub(elapsed);
         map.insert("n_model_calls".into(), json!(self.n_calls));
         map.insert("model_cost".into(), json!(self.cost));
-        map.insert("elapsed_seconds".into(), json!(self.elapsed_secs()));
+        map.insert("elapsed_seconds".into(), json!(elapsed));
+        map.insert("time_budget_seconds".into(), json!(budget));
+        map.insert("remaining_seconds".into(), json!(remaining));
         for (k, v) in &self.extra_template_vars {
             map.insert(k.clone(), v.clone());
         }
@@ -925,10 +971,15 @@ impl DefaultAgent {
         // Let each model formatter decide how to represent unexecuted actions:
         // tool-call models pad them; text models emit only completed outputs.
         let vars = self.get_template_vars();
-        let obs = self
+        let mut obs = self
             .model
             .format_observation_messages(actions, outputs, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
+        if let Some(note) = self.take_time_budget_note() {
+            if let Some(last) = obs.last_mut() {
+                append_observation_note(last, &note);
+            }
+        }
         self.add_messages(obs);
         Ok(())
     }
@@ -1054,6 +1105,59 @@ pub fn extract_thought(content: &str) -> String {
         format!("{truncated}...")
     } else {
         one_line
+    }
+}
+
+fn format_budget_duration(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h{m:02}m{s:02}s")
+    } else if m > 0 && s == 0 {
+        format!("{m}m")
+    } else if m > 0 {
+        format!("{m}m{s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> String {
+    let remaining = budget.saturating_sub(elapsed);
+    let mut note = format!(
+        "[elapsed {} of {} budget, {} remaining]",
+        format_budget_duration(elapsed),
+        format_budget_duration(budget),
+        format_budget_duration(remaining)
+    );
+    if include_nudge {
+        note.push_str("\nfinish, make sure the deliverable exists, then submit");
+    }
+    note
+}
+
+fn append_observation_note(msg: &mut Message, note: &str) {
+    match &mut msg.content {
+        Some(MessageContent::Text(text)) => {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(note);
+        }
+        Some(MessageContent::Blocks(blocks)) => {
+            blocks.push(json!({"type": "text", "text": note}));
+        }
+        None => {
+            if let Some(Value::String(output)) = msg.rest.get_mut("output") {
+                if !output.is_empty() && !output.ends_with('\n') {
+                    output.push('\n');
+                }
+                output.push_str(note);
+            } else {
+                msg.content = Some(MessageContent::Text(note.to_string()));
+            }
+        }
     }
 }
 
@@ -1186,6 +1290,7 @@ mod tests {
             step_limit: 0,
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Confirm,
@@ -1238,6 +1343,7 @@ mod tests {
             step_limit: 0,
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Confirm,
@@ -1257,5 +1363,78 @@ mod tests {
         assert!(ask("prefix ls -la")); // not at start → still ask
         assert!(whitelist_matches(r"echo.*", "echo hi"));
         assert!(!whitelist_matches(r"echo.*", "xecho hi"));
+    }
+
+    #[test]
+    fn time_budget_template_vars_and_one_time_nudge() {
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            time_budget_seconds: 900,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        let vars = agent.get_template_vars();
+        assert_eq!(vars.get("time_budget_seconds"), Some(&json!(900)));
+        assert!(vars.contains_key("remaining_seconds"));
+
+        // Over 20% remaining: no nudge.
+        assert!(!agent.should_send_low_time_nudge(700, 900));
+        let normal = format_time_budget_note(700, 900, false);
+        assert_eq!(normal, "[elapsed 11m40s of 15m budget, 3m20s remaining]");
+
+        // Under 20% remaining (<180s): one-time nudge triggers once.
+        assert!(agent.should_send_low_time_nudge(750, 900));
+        let nudged = format_time_budget_note(750, 900, true);
+        assert!(nudged.contains("[elapsed 12m30s of 15m budget, 2m30s remaining]"));
+        assert!(nudged.contains("finish, make sure the deliverable exists, then submit"));
+        agent.low_time_nudge_sent = true;
+        assert!(!agent.should_send_low_time_nudge(760, 900));
+    }
+
+    #[test]
+    fn time_budget_observation_note_is_no_op_when_unset() {
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        assert!(agent.take_time_budget_note().is_none());
+
+        agent.config.time_budget_seconds = 60;
+        let mut msg = Message::user("obs output");
+        let note = agent.take_time_budget_note().unwrap();
+        append_observation_note(&mut msg, &note);
+        assert!(msg
+            .get_content_string()
+            .starts_with("obs output\n[elapsed "));
     }
 }
