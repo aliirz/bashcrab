@@ -77,8 +77,8 @@ OPENAI_API_KEY=local-only bashcrab --base-url http://127.0.0.1:8000/v1 \
 |---|---|
 | Default | Inline editor and scrollback; confirm each command |
 | `-y` / `--yolo` | Skip ordinary approval; destructive commands still require typed `y` |
-| `a` + Enter | Run and switch to yolo |
-| `e` + Enter | Edit a single command before running |
+| `a` (empty editor) | Run and switch to yolo |
+| `e` (empty editor) | Edit a single command before running |
 
 Assistant replies appear in ordinary scrollback. The final answer returns to the same editor; follow-ups keep the conversation. `run`, pipes and explicit benchmark configurations keep plain line output.
 
@@ -166,7 +166,7 @@ One step: `query` → parse fence → `confirm_command` → `env.execute` → ob
 
 Enter sends a message. Shift+Enter, Alt+Enter, Ctrl+J or a trailing backslash followed by Enter inserts a newline; pasted multiline text stays in the draft. Arrow keys navigate history and Ctrl+R searches it. Ctrl+C clears a draft, or exits when empty; Ctrl+D exits an empty editor.
 
-Commands appear in scrollback before approval. Enter runs, a reply rejects, `a` runs and enables yolo, and `e` edits one command (confirm each choice with Enter). Destructive commands require typed `y`, including in yolo; an edited destructive command is checked again. `--tui` and `--no-tui` are hidden compatibility no-ops.
+Commands appear in scrollback before approval. Enter runs, a reply rejects, `a` runs and enables yolo, and `e` edits one command (single keypress from an empty editor). Once a draft contains text, `a` and `e` are ordinary characters; Enter submits the rejection. Destructive commands require typed `y` then Enter, including in yolo; an edited destructive command is checked again. `--tui` and `--no-tui` are hidden compatibility no-ops.
 
 While a request or command runs, Enter queues steering for the next model call. Alt+Up recalls the last queued message. Esc/Ctrl+C interrupts and restores pending input. `!command` runs bash and includes its output in the conversation; `!!command` keeps both the command and its output out of model context. These commands do not make model calls. `/model`, `/yolo`, `/confirm` and `/quit` remain available.
 

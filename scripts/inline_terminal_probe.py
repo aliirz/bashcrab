@@ -145,6 +145,24 @@ def run():
         finally: child.close()
         print('PASS Escape rejects and pauses without executing pending command')
 
+        child = launch(['printf APPROVED', 'printf YOLO'], ['-t', 'start'])
+        try:
+            mark = child.wait('enter run'); child.send(b'a')
+            finish(child, mark)
+            assert len(server.requests) == 3
+        finally: child.close()
+        print('PASS a immediately approves and enables yolo without Enter')
+
+        child = launch([f'touch {marker}'], ['-t', 'start'])
+        try:
+            mark = child.wait('enter run')
+            child.send(b'\x1b[200~add a test\x1b[201~\r')
+            finish(child, mark)
+            assert not marker.exists()
+            assert 'add a test' in json.dumps(server.requests[1]['messages'])
+        finally: child.close()
+        print('PASS pasted rejection text is not an approval shortcut')
+
         marker = root / 'keep-me'; marker.write_text('keep')
         child = launch([f'rm -rf {marker}'], ['-t', 'start', '-y'])
         try:
@@ -160,7 +178,7 @@ def run():
 
         child = launch(['printf ORIGINAL'], ['-t', 'start'])
         try:
-            mark = child.wait('enter run'); child.send(b'e\r')
+            mark = child.wait('enter run'); child.send(b'e')
             child.wait('printf ORIGINAL', mark); child.send(b'\x15printf EDITED\r')
             saved = finish(child, mark)
             actions = [a['command'] for m in saved['messages'] for a in m.get('extra', {}).get('actions', [])]

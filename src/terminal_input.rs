@@ -41,6 +41,7 @@ pub struct Editor {
     completion_index: usize,
     pub status: String,
     pub approval: bool,
+    pub approval_shortcuts: bool,
     caps: DisplayCaps,
     active: bool,
 }
@@ -86,6 +87,7 @@ impl Editor {
             completion_index: 0,
             status,
             approval: false,
+            approval_shortcuts: false,
             caps: DisplayCaps::detect(),
             active: false,
         }
@@ -287,6 +289,14 @@ impl Editor {
             self.completion_prefix = None;
         }
         match key.code {
+            KeyCode::Char(c @ ('a' | 'e'))
+                if self.approval_shortcuts
+                    && !working
+                    && self.text.is_empty()
+                    && key.modifiers.is_empty() =>
+            {
+                return Some(Input::Submit(c.to_string()));
+            }
             KeyCode::Esc if working => return Some(Input::Interrupt),
             KeyCode::Esc if self.approval => return Some(Input::Cancel),
             KeyCode::Esc => self.replace(String::new()),
@@ -496,6 +506,33 @@ mod tests {
     fn key(code: KeyCode, mods: KeyModifiers) -> Event {
         Event::Key(KeyEvent::new(code, mods))
     }
+    #[test]
+    fn approval_shortcuts_only_apply_to_empty_drafts() {
+        let mut e = Editor::state(String::new(), String::new());
+        e.approval_shortcuts = true;
+        for c in ['a', 'e'] {
+            assert_eq!(
+                e.handle(key(KeyCode::Char(c), KeyModifiers::NONE), false),
+                Some(Input::Submit(c.to_string()))
+            );
+        }
+        e.handle(Event::Paste("add a test".into()), false);
+        e.handle(key(KeyCode::Char('e'), KeyModifiers::NONE), false);
+        assert_eq!(
+            e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false),
+            Some(Input::Submit("add a teste".into()))
+        );
+        e.approval_shortcuts = false;
+        assert_eq!(
+            e.handle(key(KeyCode::Char('y'), KeyModifiers::NONE), false),
+            None
+        );
+        assert_eq!(
+            e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false),
+            Some(Input::Submit("y".into()))
+        );
+    }
+
     #[test]
     fn width_and_editing_preserve_utf8_and_terminal_controls_are_removed() {
         assert_eq!(fit_width("猫ab", 3), "猫a");

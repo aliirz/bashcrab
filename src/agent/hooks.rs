@@ -333,6 +333,7 @@ pub struct PlainUi {
     output_expanded: bool,
     output_file: Option<PathBuf>,
     approval: bool,
+    approval_shortcuts: bool,
     prompt_hint: String,
     cwd_label: String,
     work_label: &'static str,
@@ -384,6 +385,7 @@ impl PlainUi {
             output_expanded: false,
             output_file: None,
             approval: false,
+            approval_shortcuts: false,
             prompt_hint: String::new(),
             work_label: "thinking",
             status_updated: Instant::now(),
@@ -496,6 +498,7 @@ impl PlainUi {
                 .ok()?;
         let mut paused = false;
         editor.approval = self.approval;
+        editor.approval_shortcuts = self.approval_shortcuts;
         if !self.prompt_hint.is_empty() {
             editor.status = self.prompt_hint.clone();
             let _ = editor.draw();
@@ -565,6 +568,7 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                     paused = true;
                     self.approval = false;
                     editor.approval = false;
+                    editor.approval_shortcuts = false;
                     let _ = editor.clear();
                     self.print_lines(&[display::paint(
                         self.caps,
@@ -1082,13 +1086,14 @@ impl UiSink for PlainUi {
                         risk.summary
                     )
                 } else {
-                    "enter run · reply rejects · a+enter run all · e+enter edit · ?+enter keys"
-                        .into()
+                    "enter run · reply rejects · a run all · e edit · ?+enter keys".into()
                 };
                 self.approval = true;
+                self.approval_shortcuts = !risk.requires_typed_confirm;
                 self.prompt_hint = hint;
                 let raw = self.read_conversation().await;
                 self.approval = false;
+                self.approval_shortcuts = false;
                 self.prompt_hint.clear();
                 let Some(raw) = raw else {
                     self.input_error.get_or_insert("EOFError");
@@ -1096,7 +1101,7 @@ impl UiSink for PlainUi {
                 };
                 let text = raw.trim();
                 if text == "?" || text == "/help" || text == "/h" {
-                    self.print_lines(&["Enter runs; a runs and enables yolo; e edits one command; text rejects. Destructive commands require y.".into()]);
+                    self.print_lines(&["Enter runs; a runs and enables yolo; e edits one command; text rejects. a/e act immediately only with an empty draft. Destructive commands require y then Enter.".into()]);
                     continue;
                 }
                 if text == "/model" {
