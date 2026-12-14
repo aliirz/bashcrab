@@ -25,7 +25,7 @@ calls/trial and pass rate. No scored improvement is claimed by these tests.
 
 Interactive plain and Ledger previews may link to a separate full-output copy
 when the trajectory does not yet contain it. These private (0600) files live in
-`screen-output/` under the Bashcrab global config directory. The first screen
-copy in a UI session prunes copies older than seven days; newer links remain
+`screen-output/` under the Bashcrab global config directory. Interactive UI startup
+prunes copies older than seven days; newer links remain
 usable after exit. This fixed retention does not affect model paging directories.
 Old loose `/tmp/bashcrab-output-*` files from earlier versions are not swept.

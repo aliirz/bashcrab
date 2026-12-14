@@ -11,6 +11,15 @@ pub(super) struct ScreenOutputStore {
 }
 
 impl ScreenOutputStore {
+    pub(super) fn new() -> Self {
+        let directory = crate::global_config::global_config_dir().join("screen-output");
+        Self {
+            directory: prepare(&directory, SystemTime::now())
+                .ok()
+                .map(|()| directory),
+        }
+    }
+
     pub(super) fn save(&mut self, output: &str) -> std::io::Result<PathBuf> {
         let directory = match &self.directory {
             Some(directory) => directory,

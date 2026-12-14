@@ -336,7 +336,11 @@ impl PlainUi {
             shown_commands: HashSet::new(),
             risk_shown: false,
             trajectory_path: None,
-            screen_outputs: Default::default(),
+            screen_outputs: if caps.interactive {
+                super::screen_output::ScreenOutputStore::new()
+            } else {
+                Default::default()
+            },
             spinner: None,
             change_snapshots: false,
             show_submission: true,
