@@ -2,6 +2,7 @@
 """Issue #56: real tool-call parsing, compact screen notice, intact retry payload."""
 import http.server
 import json
+import re
 from pathlib import Path
 import tempfile
 import threading
@@ -39,6 +40,17 @@ with tempfile.TemporaryDirectory() as tmp:
                     assert 'model reply format error (1/3); asking the model to retry' in screen, screen
                     assert '\x1b[2m' in screen, screen
                     assert 'Every response MUST' not in screen and 'general guidance' not in screen, screen
+                    clean = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', screen)
+                    headers = list(re.finditer(r'── step (\d+) · \$(\d+\.\d+) ·', clean))
+                    calls = 2 if errors == 1 else 3
+                    assert [(int(h[1]), float(h[2])) for h in headers] == [
+                        (n, n / 100) for n in range(1, calls + 1)
+                    ], clean
+                    for n in range(errors):
+                        notice = clean.index(f'model reply format error ({n + 1}/3)')
+                        assert headers[n].end() < notice, clean
+                        if n + 1 < calls:
+                            assert notice < headers[n + 1].start(), clean
                     data = json.loads(trajectory.read_text())
                     guidance = [m for m in data['messages'] if m.get('extra', {}).get('interrupt_type') == 'FormatError']
                     assert len(guidance) == errors, data['messages']
@@ -49,6 +61,6 @@ with tempfile.TemporaryDirectory() as tmp:
                     if errors == 3:
                         assert 'model reply format error (3/3); stopping' in screen, screen
                     child.assert_restored()
-                    print(f'PASS {frontend} {errors} errors: dim notice, exact retry bytes, unchanged exit')
+                    print(f'PASS {frontend} {errors} errors: per-call headers/costs, dim notice, exact retry bytes, unchanged exit')
                 finally: child.close()
     finally: server.shutdown()
