@@ -130,7 +130,7 @@ impl Environment for LocalEnvironment {
         let path = directory.path().join("output.txt");
         tokio::fs::write(&path, output.as_bytes()).await?;
         // Retain until explicit cleanup so later model steps can page it.
-        directory.keep();
+        let _ = directory.keep();
         Ok(path.display().to_string())
     }
 
