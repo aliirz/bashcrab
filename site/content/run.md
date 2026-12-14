@@ -32,7 +32,7 @@ Common flags:
 | `-c` | Config overlay |
 | `-o` | Trajectory path |
 | `-y` | Yolo (no approval) |
-| `--tui` / `--no-tui` | Ledger or plain output |
+
 | `-l` / `--cost-limit` | Cost limit |
 | `--step-limit` | Step limit |
 | `--environment-class` | `local` or `docker` |

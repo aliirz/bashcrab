@@ -87,12 +87,15 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
         }
         let text = String::from_utf8_lossy(&output);
         let answers = text.matches("Synthetic final answer.").count();
-        if answers > sent && text.ends_with("> ") {
+        if answers > sent
+            && text.rfind("Ask bashcrab").unwrap_or(0)
+                > text.rfind("Synthetic final answer.").unwrap_or(0)
+        {
             master
                 .write_all(if sent == 0 {
                     b"follow-up question\r"
                 } else {
-                    b"\r"
+                    b"\x04"
                 })
                 .unwrap();
             sent += 1;

@@ -368,23 +368,29 @@ impl DefaultAgent {
             Ok(s) => s,
             Err(e) => return self.fail_uncaught(e),
         };
-        self.add_messages(vec![
-            self.model.format_message("system", &system),
-            self.model.format_message("user", &instance),
-        ]);
+        self.add_messages(vec![self.model.format_message("system", &system)]);
+        if !(self.conversation && task.starts_with('!')) {
+            self.add_messages(vec![self.model.format_message("user", &instance)]);
+        }
 
         self.ui.on_event(AgentEvent::RunStarted {
             task: task.to_string(),
         });
 
+        let mut initial_input =
+            (self.conversation && task.starts_with('!')).then(|| task.to_string());
         let termination = wait_for_termination();
         tokio::pin!(termination);
         loop {
             let outcome = tokio::select! {
                 biased;
                 _ = &mut termination => Err(AgentFlowError::fatal("SystemExit", "Terminated", "")),
-                result = self.step() => result,
+                result = async {
+                    if let Some(text)=initial_input.take() { self.accept_input(text,true).await }
+                    else { self.step().await }
+                } => result,
             };
+            let outcome = self.resume_interrupt(outcome).await;
             match outcome {
                 Ok(()) => {
                     self.n_consecutive_format_errors = 0;
@@ -487,6 +493,13 @@ impl DefaultAgent {
                 Err(e) => Err(e),
             }
         };
+        result
+    }
+
+    async fn resume_interrupt(
+        &mut self,
+        result: std::result::Result<(), AgentFlowError>,
+    ) -> std::result::Result<(), AgentFlowError> {
         if self.interactive
             && result.as_ref().err().is_some_and(|e| {
                 e.messages()
@@ -517,7 +530,108 @@ impl DefaultAgent {
         result
     }
 
+    async fn apply_steering(&mut self) -> std::result::Result<bool, AgentFlowError> {
+        let queued = self.ui.take_steering();
+        let had_input = !queued.is_empty();
+        for text in queued {
+            self.accept_input(text, false).await?;
+        }
+        Ok(had_input)
+    }
+
+    async fn accept_input(
+        &mut self,
+        mut text: String,
+        prompt_after_command: bool,
+    ) -> std::result::Result<(), AgentFlowError> {
+        loop {
+            let hidden = text.starts_with("!!");
+            let Some(command) = text.strip_prefix(if hidden { "!!" } else { "!" }) else {
+                self.ui.on_event(AgentEvent::MessageAdded {
+                    role: "input".into(),
+                    content: text.clone(),
+                });
+                self.add_messages(vec![self.model.format_message("user", &text)]);
+                return Ok(());
+            };
+            let command = command.to_string();
+            let risk = assess_risk(&command);
+            if risk.requires_typed_confirm {
+                let decision = self.ui.confirm_command("", &command, &risk).await;
+                if !matches!(decision, ConfirmDecision::Run) {
+                    return Err(AgentFlowError::user_interruption(
+                        "User command rejected",
+                        "UserRejection",
+                    ));
+                }
+            }
+            self.ui.on_event(AgentEvent::CommandExecuting {
+                command: command.clone(),
+                risk,
+            });
+            let start = Instant::now();
+            self.ui.begin_work();
+            let result = {
+                let action = crate::model::Action {
+                    command: command.clone(),
+                    tool_call_id: None,
+                    timeout: None,
+                };
+                let execution = self.env.execute(&action, None, self.command_timeout(None));
+                tokio::pin!(execution);
+                loop {
+                    tokio::select! {
+                        result=&mut execution=>break result,
+                        _=self.ui.working_input()=>{},
+                    }
+                }
+            };
+            self.ui.end_work();
+            let output = result?;
+            if output.extra.get("exception_type").and_then(Value::as_str)
+                == Some("KeyboardInterrupt")
+            {
+                return Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
+            }
+            self.ui.on_event(AgentEvent::CommandFinished {
+                command: command.clone(),
+                returncode: output.returncode,
+                output: output.output.clone(),
+                duration_ms: start.elapsed().as_millis() as u64,
+                timed_out: false,
+            });
+            if !hidden {
+                self.add_messages(vec![self.model.format_message(
+                    "user",
+                    &format!(
+                        "User ran: {command}\nExit code: {}\n{}",
+                        output.returncode, output.output
+                    ),
+                )]);
+            }
+            self.save_checkpoint()
+                .map_err(|e| AgentFlowError::fatal(e.exception_name(), e.to_string(), ""))?;
+            if !prompt_after_command {
+                return Ok(());
+            }
+            match self.ui.on_agent_wants_to_finish("").await {
+                ConfirmDecision::Instruct(next) => text = next,
+                _ => {
+                    return Err(AgentFlowError::submitted(Message::exit(
+                        "",
+                        "",
+                        "Submitted",
+                    )))
+                }
+            }
+        }
+    }
+
     async fn finish_turn(&mut self, answer: &str) -> std::result::Result<(), AgentFlowError> {
+        if self.apply_steering().await? {
+            self.ui.show_answer(answer);
+            return Ok(());
+        }
         self.save_checkpoint()
             .map_err(|e| AgentFlowError::fatal(e.exception_name(), e.to_string(), ""))?;
         if !self.config.confirm_exit {
@@ -534,10 +648,7 @@ impl DefaultAgent {
         match decision {
             ConfirmDecision::Instruct(task)
             | ConfirmDecision::Reject(task)
-            | ConfirmDecision::Edit(task) => {
-                self.add_messages(vec![self.model.format_message("user", &task)]);
-                Ok(())
-            }
+            | ConfirmDecision::Edit(task) => self.accept_input(task, true).await,
             ConfirmDecision::SwitchToHuman => {
                 self.config.mode = InteractiveMode::Human;
                 self.ui.set_mode(InteractiveMode::Human);
@@ -561,6 +672,7 @@ impl DefaultAgent {
     }
 
     async fn query(&mut self) -> std::result::Result<Message, AgentFlowError> {
+        self.apply_steering().await?;
         // Human mode: user types bash; model is skipped until mode switches.
         if self.config.mode == InteractiveMode::Human || self.ui.mode() == InteractiveMode::Human {
             let human = self.ui.prompt_human_command().await;
@@ -643,19 +755,27 @@ impl DefaultAgent {
             cost: self.cost,
         });
 
-        let result = tokio::select! {
-            biased;
-            _ = wait_for_ctrl_c(self.ctrl_c_seen) => {
-                Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
-            }
-            result = async {
-                if self.conversation {
-                    self.model.query_conversation(&self.messages).await
+        self.ui.begin_work();
+        let result = {
+            let model = &self.model;
+            let messages = &self.messages;
+            let conversation = self.conversation;
+            let query = async {
+                if conversation {
+                    model.query_conversation(messages).await
                 } else {
-                    self.model.query(&self.messages).await
+                    model.query(messages).await
                 }
-            } => result,
+            };
+            tokio::pin!(query);
+            tokio::select! {
+                biased;
+                _ = wait_for_ctrl_c(self.ctrl_c_seen) => Err(AgentFlowError::fatal("KeyboardInterrupt", "", "")),
+                _ = self.ui.working_input() => Err(AgentFlowError::fatal("KeyboardInterrupt", "", "")),
+                result = &mut query => result,
+            }
         };
+        self.ui.end_work();
         // A model's Tokio SIGINT subscriber can wake before our counter listener.
         // Consume that same signal before opening the interruption prompt; otherwise
         // it can be mistaken for a second Ctrl+C inside the prompt.
@@ -800,8 +920,7 @@ impl DefaultAgent {
             // An edit to a combined preview is not approval of the original actions.
             let decision = match decision {
                 ConfirmDecision::Edit(_) if actions.len() > 1 => ConfirmDecision::Reject(
-                    "Ledger cannot edit multiple actions at once. Propose one action at a time."
-                        .into(),
+                    "Cannot edit multiple actions at once. Propose one action at a time.".into(),
                 ),
                 other => other,
             };
@@ -820,6 +939,7 @@ impl DefaultAgent {
             }
         }
 
+        let mut next_input = None;
         let mut outputs = Vec::new();
         // D059 — mini `execute_actions` try/finally: always add observations for
         // whatever ran before Submitted / interruption / other error.
@@ -891,9 +1011,11 @@ impl DefaultAgent {
             let timeout = self.command_timeout(action.timeout);
             let execution = environment.execute_with_output(&exec_action, None, timeout, on_output);
             tokio::pin!(execution);
+            self.ui.begin_work();
             let result = loop {
                 tokio::select! {
                     result = &mut execution => break result,
+                    _ = self.ui.working_input() => {},
                     updated = output_rx.changed(), if preview_open => {
                         if updated.is_err() { preview_open = false; continue; }
                         let line = output_rx.borrow_and_update().clone();
@@ -904,6 +1026,7 @@ impl DefaultAgent {
                     }
                 }
             };
+            self.ui.end_work();
             let duration_ms = started.elapsed().as_millis() as u64;
             let snapshot_after = if snapshot_before.is_some() {
                 capture_change_snapshot(snapshot_root).await
@@ -953,6 +1076,15 @@ impl DefaultAgent {
                         pending_err = Some(self.input_failure());
                         break;
                     }
+                    if self.conversation {
+                        if let ConfirmDecision::Instruct(task)
+                        | ConfirmDecision::Reject(task)
+                        | ConfirmDecision::Edit(task) = &decision
+                        {
+                            next_input = Some(task.clone());
+                            break;
+                        }
+                    }
                     pending_err = Some(match decision {
                         ConfirmDecision::Instruct(task)
                         | ConfirmDecision::Reject(task)
@@ -987,6 +1119,9 @@ impl DefaultAgent {
         }
         if let Some(e) = pending_err {
             return Err(e);
+        }
+        if let Some(text) = next_input {
+            return self.accept_input(text, true).await;
         }
         Ok(())
     }

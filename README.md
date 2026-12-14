@@ -13,7 +13,7 @@
 [![CI](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml/badge.svg)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/badge/coverage-lcov%20artifact-informational)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 
-A Rust coding agent inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). Use plain terminal scrollback or opt into the Ledger command approval cards with `--tui`. For the status of compatibility with mini v2.4.6, see [`PORT_MAP.md`](PORT_MAP.md).
+A Rust coding agent inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). Use one inline terminal editor with ordinary scrollback. For the status of compatibility with mini v2.4.6, see [`PORT_MAP.md`](PORT_MAP.md).
 
 The model’s only tool is **bash**. By default the model requests commands through tool calls; text-based model classes use fenced commands instead. Each command runs in an independent subprocess, and its output goes back into the conversation.
 
@@ -77,14 +77,12 @@ OPENAI_API_KEY=local-only bashcrab --base-url http://127.0.0.1:8000/v1 \
 |---|---|
 | (default) | Plain output in terminal scrollback; confirm each command |
 | `-y` / `--yolo` | Run without confirmation |
-| `--tui` | Opt into Ledger command approval cards when stdin and stdout are terminals |
-| `--no-tui` | Explicit plain output (retained for compatibility; also used by `run`) |
 | TUI `Tab`, then `m` or `e` | From an empty approval field, enter shortcut mode to cycle the mode or edit the command |
 | TUI `Shift-Y` in shortcut mode | Run a non-destructive command and switch to YOLO |
 
 Assistant replies appear as they arrive in ordinary scrollback, before command approval
 and the finish prompt, and remain visible after pressing Enter to finish. An empty
-final submission does not hide earlier replies. `--tui` falls back to plain output
+final submission does not hide earlier replies. The compatibility UI flags use plain output
 for piped input or output; `run` always uses plain output.
 
 Local interactive runs show command progress and a unified diff of small text-file edits in the current Git worktree. The diff compares files immediately before and after the approved command, not against `HEAD`, so prior local edits do not appear as new changes. Bashcrab skips incomplete snapshots, symlinks, binary files and sensitive paths; it does not inspect the host repo for container or remote commands.
@@ -160,25 +158,22 @@ flowchart TD
 | `agent` | Compact loop (`DefaultAgent`), UI hooks, risk classifier |
 | `model` | `Model` trait + OpenRouter / OpenAI-compatible client + fence parser |
 | `env` | `Environment` trait: `local` (subprocess + process-group kill) and `docker` |
-| `tui` | Ledger view (ratatui) — UI-agnostic core talks via `UiSink` |
+| `terminal_input` | Inline editor and queued steering; the core talks via `UiSink` |
 | `config` | YAML + minijinja templates |
 | `trajectory` | mini-compatible `.traj.json` |
 | `batch` | Extension-point docs for SWE-bench-style runners |
 
 One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.execute` → observation message → append → repeat.
 
-## Ledger TUI
+## Interactive terminal
 
-Use `bashcrab --tui -t "…"` to open a scrolling **Ledger** for command approval:
+Enter sends a message. Shift+Enter, Alt+Enter, Ctrl+J or a trailing backslash followed by Enter inserts a newline; pasted multiline text stays in the draft. Arrow keys navigate history and Ctrl+R searches it. Ctrl+C clears a draft, or exits when empty; Ctrl+D exits an empty editor.
 
-- Past steps collapse to a one-line thought, `$ command`, exit badge (`✓` / `✗ code` / `⏱`), duration; output folds to the same first and last five lines as Plain (`o` toggles). Expanded output is bounded with an explicit omitted-line marker; `j`/`k` follows the selected step and `PgUp`/`PgDn` scrolls its output. Local worktree diff rows are red/green, with changed words shown in reverse video.
-- A single command that fits appears first in the pinned card, above the thought and risk indicator. Batches and oversized commands use a plain approval prompt so you can inspect every line in scrollback. Approval is text-entry first: `Enter` on empty input runs; any typed text rejects verbatim on `Enter` (so words beginning `e`, `y`, `m`, `r`, or `i` never trigger actions).
-- `Tab` on an empty field explicitly opts into shortcut mode (the card shows a visible hint): bare `Enter` run (non-destructive only), `e` edit, `r` reject, `i` instruct, `m` cycle mode, `Shift-Y` run + YOLO. Press `Tab`/`Esc` to return to text entry.
-- Slash commands match the plain frontend: `/y` switch to yolo and run, `/c` confirm, `/u` switch to human mode, `/h` help, `/m` multiline reject note (`Esc` then `Enter` submits). Destructive commands get a red border and require explicit typed `y` followed by `Enter`; empty `Enter` never confirms them. Bracketed paste is inserted as text and never executed immediately.
-- Edited commands keep their edited action in the saved trajectory (`edited by you` appears in the transcript). Editing a safe command into a destructive one re-enters the typed-`y` gate.
-- Status bar: model · step n/max · $cost/$limit · mode pill · elapsed · cwd (git branch). Limits and finish use the shared line prompts after leaving the alternate screen.
-- Ledger is the only TUI (no visual/`-v` UI — mini v2 removed it).
-- If Ledger cannot initialize or read/draw an approval card, the run stops without executing the pending command. Terminal settings are restored when the card closes, including on initialization errors.
+Commands appear in scrollback before approval. Enter runs, a reply rejects, `a` runs and enables yolo, and `e` edits one command (confirm each choice with Enter). Destructive commands require typed `y`, including in yolo; an edited destructive command is checked again. `--tui` and `--no-tui` are hidden compatibility no-ops.
+
+While a request or command runs, Enter queues steering for the next model call. Alt+Up recalls the last queued message. Esc/Ctrl+C interrupts and restores pending input. `!command` runs bash and includes its output in the conversation; `!!command` keeps both the command and its output out of model context. These commands do not make model calls. `/model`, `/yolo`, `/confirm` and `/quit` remain available.
+
+Long output shows its last 20 lines. Ctrl+O expands or collapses the latest output. The status line is transient; benchmark configs, pipes and `run` retain their existing line interface.
 
 ## Comparison with mini-swe-agent
 
@@ -189,7 +184,7 @@ bashcrab is a line-by-line behavioural **port** of mini (see `PORT_MAP.md`). The
 | Language | Python | Rust |
 | Default action style (v2 `mini`) | Native tool calls | Native tool calls (default `litellm`); text fences via `litellm_textbased` / `openrouter_textbased` |
 | Model routing | litellm / OpenRouter / Portkey | **Default `litellm`** via liter-llm 3.0.4; `openrouter/<model>` uses its OpenRouter route; `--model-class openrouter` selects the native client |
-| Interactive UI | Rich REPL | Plain scrollback by default; ratatui Ledger via `--tui` |
+| Interactive UI | Rich REPL | Inline editor and plain scrollback |
 | Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
 | Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
 | Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |

@@ -61,8 +61,6 @@ jobs:
           key: test-${{ matrix.os }}-${{ matrix.rust }}
       - name: Unit + mock e2e + fixture e2e
         run: cargo test --all-targets -- --skip docker_python_slim_completes_task
-      - name: Insta snapshots
-        run: cargo test --lib tui::render::tests::ledger_renders_snapshot
 
   e2e-docker:
     name: e2e docker
@@ -167,10 +165,9 @@ jobs:
       - run: cargo build --locked --bins --examples
       - run: python scripts/cli_parity_probe.py
       - run: python scripts/cli_review_probe.py
+      - run: python scripts/inline_terminal_probe.py
       - run: cargo test --locked --doc
-      - run: python scripts/ledger_startup_probe.py
       - run: python scripts/format_error_display_probe.py
-      - run: python scripts/ledger_command_probe.py
       - run: python scripts/model_transport_probe.py "$PWD/target/debug/bashcrab"
       - run: python scripts/trajectory_journal_probe.py
       - run: cargo test --locked --test trajectory_journal benchmark_checkpoint_growth -- --ignored --nocapture

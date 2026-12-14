@@ -1,6 +1,6 @@
 +++
 title = "Overview"
-description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. The only tool is bash. Approve each command in plain scrollback or the Ledger TUI."
+description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. The only tool is bash. Approve each command in plain scrollback or the interactive terminal."
 sort_by = "weight"
 +++
 
@@ -12,7 +12,7 @@ bashcrab is a bash-only coding agent. The only tool is bash.
 2. Read the command that bashcrab shows.
 3. Approve the command before it runs.
 
-Plain output is the default. Pass `--tui` to open the Ledger. In the Ledger you can edit the command or send a note before the command runs.
+Plain output is the default. Both old UI flags now select the same terminal interface. In the terminal you can edit the command or send a note before the command runs.
 
 {{ figure(src="/img/plain-scrollback.png", alt="Terminal transcript of bashcrab in plain mode: the agent proposes cat README.md, waits for Enter to confirm, then prints the README and submits a short answer.", caption="Plain scrollback from a deterministic fixture run. No API key. Each command waits for approval.", width="985", height="680") }}
 
@@ -57,9 +57,8 @@ bashcrab --tui -m openrouter/anthropic/claude-sonnet-4.5 \
   -t "Which file defines the CLI?"
 ```
 
-{{ figure(src="/img/ledger-approval.png", alt="bashcrab Ledger TUI with a pending-command card for cat README.md, a risk line that says looks safe, and a CONFIRM status bar showing step and cost.", caption="Ledger approval card (`bashcrab --tui`). The risk line marks known destructive patterns. It does not judge every command.", width="884", height="610") }}
 
-The default configuration asks the model for a bash tool call. Each command starts in its own shell. Approve commands in the [Ledger](@/ledger.md). Save a trajectory with an [unattended run](@/run.md).
+The default configuration asks the model for a bash tool call. Each command starts in its own shell. Approve commands in the [Interactive terminal](@/ledger.md). Save a trajectory with an [unattended run](@/run.md).
 
 ## Compare with mini-swe-agent
 
@@ -67,4 +66,4 @@ See [Compare](@/compare.md) for language, UI, environments, and cold-start numbe
 
 ## Manual
 
-[Install](@/install.md) · [Ledger](@/ledger.md) · [Unattended runs](@/run.md) · [Config](@/config.md) · [Cookbook](@/cookbook.md)
+[Install](@/install.md) · [Interactive terminal](@/ledger.md) · [Unattended runs](@/run.md) · [Config](@/config.md) · [Cookbook](@/cookbook.md)

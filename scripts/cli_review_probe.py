@@ -187,75 +187,6 @@ def frontend_probes():
             finally:
                 child.close()
 
-        # Text on a Ledger card is feedback, not a sequence of shortcuts.
-        marker = root / 'rejected-command-ran'
-        fixture([('Must not execute.', f'touch {marker}'), ('Finished.', finish)])
-        child = Terminal(args + ['--tui'], env)
-        try:
-            child.wait('[Enter] run')
-            start = len(child.output)
-            child.send(b'no thanks\r')
-            child.wait('[Enter] run', since=start)
-            child.send(b'\r')
-            child.wait('Agent wants to finish')
-            child.send(b'\r')
-            child.done()
-            assert not marker.exists(), 'Ledger executed a rejected action'
-            messages = json.loads(output.read_text())['messages']
-            assert any(m.get('extra', {}).get('interrupt_type') == 'UserRejection'
-                       and m['content'].endswith('no thanks') for m in messages)
-            child.assert_restored()
-        finally:
-            child.close()
-
-        original, edited = 'echo original-command', 'echo edited-command'
-        fixture([('Inspect the fixture.', original), ('Finished.', finish)])
-        child = Terminal(args + ['--tui'], env)
-        try:
-            child.wait('[Enter] run')
-            assert b'\x1b[?1049h' in child.output, '--tui must enter alternate screen'
-            # Approval is text entry by default; Tab explicitly opts into shortcuts.
-            child.send(b'\t')
-            child.wait('shortcut mode')
-            child.send(b'e')
-            child.wait('[Enter] save & run')
-            edit_end = len(child.output)
-            child.send(b'\x7f' * len(original) + edited.encode() + b'\r')
-            # Saving the edit authorizes that action only. The submission is a separate action.
-            child.wait('[Enter] run', since=edit_end)
-            child.send(b'\r')
-            child.wait('Agent wants to finish', since=edit_end)  # Shared line prompt.
-            child.send(b'\r')
-            transcript = child.done()
-            child.assert_restored()
-            assert '\x1b[?1049l' in transcript
-            data = json.loads(output.read_text())
-            assert data['info']['exit_status'] == 'Submitted'
-            assert data['messages'][2]['extra']['actions'][0]['command'] == edited
-            assert original not in json.dumps(data['messages'])
-            assert any('edited-command' in m.get('extra', {}).get('raw_output', '') for m in data['messages'])
-            print('PASS explicit Ledger PTY: edit executes and saves edited action; terminal restored')
-        finally:
-            child.close()
-
-        # Nothing after the card's right edge may be approved sight unseen.
-        suffix = 'TAIL_MUST_BE_VISIBLE'
-        oversized = "echo '" + ('x' * 180) + suffix + "'"
-        fixture([('Long command.', oversized), ('Finished.', finish)])
-        child = Terminal(args + ['--tui'], env)
-        try:
-            child.wait('pending command')
-            child.wait(suffix)  # Wrapped second row, no silent plain fallback.
-            assert b'Execute 1 action(s)?' not in child.output
-            assert suffix.encode() in child.output
-            child.send(b'reject long command\r')
-            child.wait('[Enter] run'); child.send(b'\r')
-            child.wait('Agent wants to finish'); child.send(b'\r')
-            child.done(); child.assert_restored()
-            assert 'UserRejection' in output.read_text()
-        finally:
-            child.close()
-
         # A multi-action approval cannot fit a fixed card. The fallback lists
         # the real actions separately, even if one contains a display delimiter.
         marker = root / 'rejected-batch-ran'
@@ -271,7 +202,7 @@ def frontend_probes():
             preview = re.sub(rb'\x1b\[[0-?]*[ -/]*[@-~]', b'', child.output).decode(errors='replace')
             assert all(('$ ' + cmd) in preview for cmd in batch), preview
             child.send(b'no thanks\r')
-            child.wait('[Enter] run')
+            child.wait('Enter to confirm')
             child.send(b'\r')
             child.wait('Agent wants to finish')
             child.send(b'\r')
@@ -286,12 +217,12 @@ def frontend_probes():
             fixture([('Must await approval.', 'echo must-not-run'), ('Finished.', finish)])
             child = Terminal(args + flags, env)
             try:
-                child.wait('[Enter] run' if flags else 'Enter to confirm')
+                child.wait('Enter to confirm' if flags else 'Enter to confirm')
                 child.send(b'\x03')
                 child.wait('Interrupted. Type a comment/command')
                 interrupt_end = len(child.output)
                 child.send(b'continue\r')
-                child.wait('[Enter] run' if flags else 'Enter to confirm', since=interrupt_end)
+                child.wait('Enter to confirm' if flags else 'Enter to confirm', since=interrupt_end)
                 child.send(b'\r')
                 child.wait('Agent wants to finish')
                 child.send(b'\r')
@@ -340,13 +271,13 @@ def model_switch_probe():
         env = synthetic_env(root) | {'BASHCRAB_OPENROUTER_CATALOG_URL': base + '/models',
                                      'OPENROUTER_API_BASE': base, 'HTTPS_PROXY': 'http://127.0.0.1:1',
                                      'NO_PROXY': '127.0.0.1,localhost'}
-        for flags, prompt in [([], 'Enter to confirm'), (['--tui'], '[Enter] run')]:
+        for flags, prompt in [([], 'Enter to confirm')]:
             marker = root / 'executed'
             marker.unlink(missing_ok=True)
             cmd = 'touch executed; echo original-observation'
             server.commands = [cmd, 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT']
             server.requests = []
-            child = Terminal([probe_binary(), *flags, '-m', 'openrouter/demo/first', '-t', 'original-task'], env)
+            child = Terminal([probe_binary(), *flags, '-c', 'mini', '-m', 'openrouter/demo/first', '-t', 'original-task'], env)
             try:
                 end = child.wait(prompt)
                 child.send(b'/model\r')
@@ -359,7 +290,7 @@ def model_switch_probe():
                 child.send(b'\r')
                 child.wait(prompt, since=end)
                 end = len(child.output)
-                finish_prompt = 'Agent wants to finish' if flags else '> '
+                finish_prompt = 'Agent wants to finish'
                 child.send(b'\r'); end = child.wait(finish_prompt, since=end)
                 child.send(b'/model\r'); end = child.wait('openrouter/auto', since=end)
                 child.send(b'\x1b'); child.wait(finish_prompt, since=end)
@@ -471,7 +402,7 @@ def run():
                     print(f'Interrupt case plain={plain} comment={comment!r}', flush=True)
                     child = launch(['echo must-not-run', finish], plain=plain, yolo=False)
                     try:
-                        child.wait('Enter to confirm' if plain else '[Enter] run')
+                        child.wait('Enter to confirm' if plain else 'Enter to confirm')
                         child.send(b'\x03')
                         child.wait('Interrupted. Type a comment/command')
                         prompt_end = len(child.output)
@@ -491,7 +422,7 @@ def run():
                             child.send(b'/y\n')
                         else:
                             # Confirm the following model submission after the comment.
-                            child.wait('Enter to confirm' if plain else '[Enter] run', since=prompt_end)
+                            child.wait('Enter to confirm' if plain else 'Enter to confirm', since=prompt_end)
                             child.send(b'\r')
                         child.done()
                         data = json.loads(output.read_text())
@@ -504,7 +435,7 @@ def run():
                 # Second interrupt escapes without an exit message or crash text.
                 child = launch(['echo untouched'], plain=plain, yolo=False)
                 try:
-                    child.wait('Enter to confirm' if plain else '[Enter] run')
+                    child.wait('Enter to confirm' if plain else 'Enter to confirm')
                     child.send(b'\x03')
                     child.wait('Interrupted. Type a comment/command')
                     child.send(b'\x03')
@@ -533,23 +464,6 @@ def run():
                         child.done()
                         assert json.loads(output.read_text())['info']['exit_status'] == 'Submitted'
                     finally: child.close()
-            # Ledger inline edit must update both execution and saved assistant action.
-            original = 'echo original-command'
-            edited = 'echo edited-command'
-            child = launch([original, finish], yolo=False)
-            try:
-                child.wait('[Enter] run'); child.send(b'\t')
-                child.wait('shortcut mode'); child.send(b'e')
-                child.wait('[Enter] save & run')
-                edit_end = len(child.output)
-                child.send(b'\x7f' * len(original) + edited.encode() + b'\r')
-                child.wait('[Enter] run', since=edit_end); child.send(b'\r')
-                child.done()
-                data = json.loads(output.read_text())
-                assert data['messages'][2]['extra']['actions'][0]['command'] == edited
-                assert original not in json.dumps(data['messages'])
-                assert any('edited-command' in m.get('extra', {}).get('raw_output', '') for m in data['messages'])
-            finally: child.close()
             # Text models omit interrupted/submit observations; tool calls pad both.
             for model_class in ('litellm_textbased', 'openrouter_textbased', 'openrouter'):
                 for plain in (False, True):

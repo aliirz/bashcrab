@@ -1,13 +1,13 @@
-//! Ledger's public approval boundary must fail closed without a terminal.
+//! The terminal approval boundary must fail closed without a terminal.
 #![cfg(unix)]
 
+use bashcrab::agent::PlainUi;
 use bashcrab::agent::{assess_risk, ConfirmDecision, InteractiveMode, UiSink};
-use bashcrab::tui::create_ledger_ui;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
 #[test]
-fn ledger_approval_without_terminal_never_runs() {
+fn approval_without_terminal_never_runs() {
     const CHILD: &str = "BASHCRAB_FRONTEND_APPROVAL_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -16,14 +16,9 @@ fn ledger_approval_without_terminal_never_runs() {
                 (InteractiveMode::Confirm, "echo must-not-run"),
                 (InteractiveMode::Yolo, "rm -rf synthetic-must-not-run"),
             ] {
-                let mut ui = create_ledger_ui(
-                    "fixture".into(),
-                    std::env::current_dir().unwrap(),
-                    0,
-                    0.0,
-                    mode,
-                    false,
-                );
+                let mut ui = PlainUi::confirm();
+                ui.set_mode(mode);
+                ui.set_conversation(true);
                 let decision = ui
                     .confirm_command("synthetic approval", command, &assess_risk(command))
                     .await;
@@ -42,7 +37,7 @@ fn ledger_approval_without_terminal_never_runs() {
     child
         .args([
             "--exact",
-            "ledger_approval_without_terminal_never_runs",
+            "approval_without_terminal_never_runs",
             "--nocapture",
         ])
         .env_clear()
