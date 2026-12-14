@@ -1738,15 +1738,29 @@ fn is_trivial_closing_reply(text: &str) -> bool {
 
 /// Keep emphasis while removing semantic colours in the inline conversation.
 fn monochrome(line: &str) -> String {
-    static SGR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    SGR.get_or_init(|| regex::Regex::new(r"\x1b\[([0-9;]*)m").unwrap())
-        .replace_all(line, |caps: &regex::Captures<'_>| match &caps[1] {
-            "" | "0" => "\x1b[0m",
-            "1" => "\x1b[1m",
-            value if value.starts_with("1;") => "\x1b[1m",
-            _ => "\x1b[2m",
-        })
-        .into_owned()
+    let mut output = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("\x1b[") {
+        output.push_str(&rest[..start]);
+        let tail = &rest[start + 2..];
+        if let Some(end) = tail
+            .find('m')
+            .filter(|end| tail[..*end].chars().all(|c| c.is_ascii_digit() || c == ';'))
+        {
+            output.push_str(match &tail[..end] {
+                "" | "0" => "\x1b[0m",
+                "1" => "\x1b[1m",
+                value if value.starts_with("1;") => "\x1b[1m",
+                _ => "\x1b[2m",
+            });
+            rest = &tail[end + 1..];
+        } else {
+            output.push_str("\x1b[");
+            rest = tail;
+        }
+    }
+    output.push_str(rest);
+    output
 }
 
 #[cfg(test)]
