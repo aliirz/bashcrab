@@ -108,6 +108,7 @@ pub struct DefaultAgent {
     interactive: bool,
     config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
     model_picker_enabled: bool,
+    journal: Option<crate::trajectory::TrajectoryJournal>,
     model_builder: fn(&str) -> Result<Arc<dyn Model>>,
 }
 
@@ -135,6 +136,7 @@ impl DefaultAgent {
             interactive: false,
             config_provider: None,
             model_picker_enabled: false,
+            journal: None,
             model_builder: build_selected_model,
         }
     }
@@ -323,6 +325,7 @@ impl DefaultAgent {
         self.extra_template_vars
             .insert("task".into(), Value::String(task.into()));
         self.messages.clear();
+        self.journal = None;
         self.start = Instant::now();
 
         let system = match self.render_template(&self.config.system_template) {
@@ -342,8 +345,15 @@ impl DefaultAgent {
             task: task.to_string(),
         });
 
+        let termination = wait_for_termination();
+        tokio::pin!(termination);
         loop {
-            match self.step().await {
+            let outcome = tokio::select! {
+                biased;
+                _ = &mut termination => Err(AgentFlowError::fatal("SystemExit", "Terminated", "")),
+                result = self.step() => result,
+            };
+            match outcome {
                 Ok(()) => {
                     self.n_consecutive_format_errors = 0;
                 }
@@ -395,7 +405,7 @@ impl DefaultAgent {
                 }
             }
 
-            self.save_trajectory()?;
+            self.save_checkpoint()?;
 
             if self
                 .messages
@@ -407,6 +417,7 @@ impl DefaultAgent {
             }
         }
 
+        self.save_trajectory()?;
         let extra = self.messages.last().map(|m| &m.extra);
         let mut result = HashMap::new();
         if let Some(e) = extra {
@@ -1021,10 +1032,25 @@ impl DefaultAgent {
         Err(err)
     }
 
+    fn save_checkpoint(&mut self) -> Result<()> {
+        let Some(path) = &self.config.output_path else {
+            return Ok(());
+        };
+        if self.journal.is_none() {
+            self.journal = Some(crate::trajectory::TrajectoryJournal::create(
+                &path.with_extension("jsonl"),
+            )?);
+        }
+        let metadata = self.trajectory_metadata();
+        self.journal
+            .as_mut()
+            .unwrap()
+            .checkpoint(&metadata, &self.messages)
+    }
+
     pub fn save_trajectory(&self) -> Result<()> {
-        let traj = self.trajectory();
         if let Some(path) = &self.config.output_path {
-            traj.save(path)?;
+            self.trajectory().save(path)?;
             debug!(path = %path.display(), "saved trajectory");
         }
         Ok(())
@@ -1046,14 +1072,24 @@ impl DefaultAgent {
     }
 
     pub fn trajectory(&self) -> Trajectory {
+        let mut trajectory = self.trajectory_metadata();
+        trajectory.messages = self.messages.clone();
+        trajectory
+    }
+
+    fn trajectory_metadata(&self) -> Trajectory {
         let mut trajectory = Trajectory::new(
-            self.messages.clone(),
+            Vec::new(),
             self.cost,
             self.n_calls,
             self.serialized_config(),
             self.model.serialize_info(),
             self.env.serialize_info(),
         );
+        if let Some(extra) = self.messages.last().map(|m| &m.extra) {
+            trajectory.info.exit_status = extra.exit_status.clone().unwrap_or_default();
+            trajectory.info.submission = extra.submission.clone().unwrap_or_default();
+        }
         if self.interactive {
             trajectory.info.config["agent_type"] =
                 json!("minisweagent.agents.interactive.InteractiveAgent");
@@ -1226,6 +1262,17 @@ impl RepeatCommandTracker {
 
 fn normalize_command_whitespace(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+async fn wait_for_termination() {
+    #[cfg(unix)]
+    if let Ok(mut signal) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        signal.recv().await;
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 #[cfg(test)]
