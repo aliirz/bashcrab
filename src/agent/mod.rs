@@ -1549,6 +1549,9 @@ mod tests {
             fn get_template_vars(&self) -> HashMap<String, Value> {
                 HashMap::new()
             }
+            fn serialize_info(&self) -> Value {
+                json!({})
+            }
         }
 
         let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
