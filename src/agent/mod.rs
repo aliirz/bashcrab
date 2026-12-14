@@ -1441,7 +1441,6 @@ mod tests {
             time_budget_seconds: 0,
             max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
-            max_command_timeout: 1800,
             output_path: None,
             mode: InteractiveMode::Confirm,
             whitelist_actions: Vec::new(),
@@ -1496,7 +1495,6 @@ mod tests {
             time_budget_seconds: 0,
             max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
-            max_command_timeout: 1800,
             output_path: None,
             mode: InteractiveMode::Confirm,
             // Mini-style patterns without explicit ^ — re.match is start-anchored.
