@@ -37,16 +37,6 @@ fn strip_ansi(text: &str) -> String {
 }
 
 fn fixture(home: &std::path::Path, no_color: bool) -> PtyRun {
-    fixture_with_messages_mode(home, no_color, contents, trajectory, true)
-}
-
-fn fixture_with_messages_mode(
-    home: &std::path::Path,
-    no_color: bool,
-    contents: &[String],
-    trajectory: &std::path::Path,
-    tui: bool,
-) -> PtyRun {
     let config = home.join("config.yaml");
     let trajectory = home.join("trajectory.json");
     let outputs = [
@@ -99,7 +89,6 @@ fn fixture_with_messages_mode(
         .stdin(slave.try_clone().unwrap())
         .stdout(slave.try_clone().unwrap())
         .stderr(slave.try_clone().unwrap());
-    cmd.arg(if tui { "--tui" } else { "--no-tui" });
     if no_color {
         cmd.env("NO_COLOR", "1");
     }
@@ -174,6 +163,16 @@ fn fixture_with_messages(
     contents: &[String],
     trajectory: &std::path::Path,
 ) -> PtyRun {
+    fixture_with_messages_mode(home, no_color, contents, trajectory, true)
+}
+
+fn fixture_with_messages_mode(
+    home: &std::path::Path,
+    no_color: bool,
+    contents: &[String],
+    trajectory: &std::path::Path,
+    tui: bool,
+) -> PtyRun {
     let config = home.join("config.yaml");
     let outputs = contents
         .iter()
@@ -221,6 +220,7 @@ fn fixture_with_messages(
         .stdin(slave.try_clone().unwrap())
         .stdout(slave.try_clone().unwrap())
         .stderr(slave.try_clone().unwrap());
+    cmd.arg(if tui { "--tui" } else { "--no-tui" });
     if no_color {
         cmd.env("NO_COLOR", "1");
     }
