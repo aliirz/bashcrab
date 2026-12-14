@@ -299,6 +299,7 @@ impl DefaultAgent {
                     if let Some(c) = messages.first().and_then(|m| m.extra.cost) {
                         self.cost += c;
                     }
+                    self.ui.on_step(self.n_calls, self.cost);
                     self.n_consecutive_format_errors += 1;
                     let max = self.config.max_consecutive_format_errors;
                     self.ui
