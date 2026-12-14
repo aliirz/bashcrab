@@ -1,7 +1,11 @@
+mod common;
+
 use bashcrab::model::Message;
 use bashcrab::trajectory::{Trajectory, TrajectoryJournal};
 use serde_json::json;
 use std::io::Write;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer};
 
 #[test]
 fn checkpoints_append_only_new_messages_and_recover_a_torn_tail() {
@@ -69,4 +73,91 @@ fn benchmark_checkpoint_growth() {
         (values[4] + values[5]) / 2.0
     }
     println!("100 checkpoints, 50 KB new output each: full rewrite first10={:.3}ms last10={:.3}ms; journal first10={:.3}ms last10={:.3}ms", median(&before[..10]), median(&before[90..]), median(&after[..10]), median(&after[90..]));
+}
+
+#[tokio::test]
+async fn normal_run_removes_jsonl_sidecar_after_saving_trajectory() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(common::toolcall_response("echo step-one", "c1", 0.01))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(common::toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+            "c2",
+            0.01,
+        ))
+        .mount(&server)
+        .await;
+
+    let traj = dir.path().join("traj.json");
+    let journal = dir.path().join("traj.jsonl");
+    let mut agent = common::make_agent(
+        common::test_model_toolcalling(&server.uri()),
+        common::local_env(dir.path()),
+        common::agent_config(Some(traj.clone())),
+    );
+    let result = agent.run("run and clean up journal").await.unwrap();
+    assert_eq!(
+        result.get("exit_status").map(String::as_str),
+        Some("Submitted")
+    );
+    assert!(traj.exists(), "expected final trajectory at {traj:?}");
+    assert!(
+        !journal.exists(),
+        "expected jsonl sidecar {journal:?} to be removed after normal save"
+    );
+}
+
+#[tokio::test]
+async fn failed_final_save_keeps_jsonl_sidecar_for_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(common::toolcall_response("echo step-one", "c1", 0.01))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(common::toolcall_response(
+            "mkdir -p traj.json && echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+            "c2",
+            0.01,
+        ))
+        .mount(&server)
+        .await;
+
+    let traj = dir.path().join("traj.json");
+    let journal = dir.path().join("traj.jsonl");
+    let mut agent = common::make_agent(
+        common::test_model_toolcalling(&server.uri()),
+        common::local_env(dir.path()),
+        common::agent_config(Some(traj.clone())),
+    );
+    assert!(
+        agent.run("fail final save").await.is_err(),
+        "final save into a directory must fail"
+    );
+    assert!(
+        journal.exists(),
+        "expected jsonl sidecar {journal:?} to remain when final save fails"
+    );
+    let recovered = Trajectory::recover_journal(&journal).unwrap();
+    assert!(
+        recovered
+            .messages
+            .iter()
+            .any(|m| m.get_content_string().contains("step-one")),
+        "expected recovered journal to contain step-one: {:?}",
+        recovered.messages
+    );
 }

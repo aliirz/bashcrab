@@ -410,14 +410,14 @@ impl DefaultAgent {
                         .and_then(|m| m.extra.exit_status.clone())
                         .unwrap_or_else(|| "RuntimeError".into());
                     if name == "KeyboardInterrupt" {
-                        self.save_trajectory()?;
+                        self.save_final_trajectory()?;
                         return Err(BashcrabError::Uncaught {
                             name,
                             message: String::new(),
                         });
                     }
                     self.add_messages(messages);
-                    self.save_trajectory()?;
+                    self.save_final_trajectory()?;
                     return Err(BashcrabError::Uncaught {
                         name,
                         message: detail,
@@ -440,7 +440,7 @@ impl DefaultAgent {
             }
         }
 
-        self.save_trajectory()?;
+        self.save_final_trajectory()?;
         let extra = self.messages.last().map(|m| &m.extra);
         let mut result = HashMap::new();
         if let Some(e) = extra {
@@ -1062,7 +1062,7 @@ impl DefaultAgent {
         exit.extra.exception_str = Some(msg.clone());
         exit.extra.traceback = Some(format!("{err:?}"));
         self.add_messages(vec![exit]);
-        let _ = self.save_trajectory();
+        let _ = self.save_final_trajectory();
         Err(err)
     }
 
@@ -1086,6 +1086,18 @@ impl DefaultAgent {
         if let Some(path) = &self.config.output_path {
             self.trajectory().save(path)?;
             debug!(path = %path.display(), "saved trajectory");
+        }
+        Ok(())
+    }
+
+    fn save_final_trajectory(&mut self) -> Result<()> {
+        self.save_trajectory()?;
+        self.journal = None;
+        if let Some(path) = &self.config.output_path {
+            let journal_path = path.with_extension("jsonl");
+            if journal_path != *path {
+                let _ = std::fs::remove_file(&journal_path);
+            }
         }
         Ok(())
     }
