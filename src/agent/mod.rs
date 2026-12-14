@@ -1526,6 +1526,31 @@ mod tests {
 
     #[test]
     fn repeated_command_agent_appends_note_on_third_identical_command() {
+        struct ObsModel;
+        #[async_trait]
+        impl Model for ObsModel {
+            async fn query(
+                &self,
+                _messages: &[Message],
+            ) -> std::result::Result<Message, AgentFlowError> {
+                Err(AgentFlowError::fatal("Unused", "", ""))
+            }
+            fn format_observation_messages(
+                &self,
+                _actions: &[Action],
+                outputs: &[crate::model::CommandOutput],
+                _template_vars: &HashMap<String, Value>,
+            ) -> Result<Vec<Message>> {
+                Ok(outputs
+                    .iter()
+                    .map(|o| Message::user(o.output.as_str()))
+                    .collect())
+            }
+            fn get_template_vars(&self) -> HashMap<String, Value> {
+                HashMap::new()
+            }
+        }
+
         let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
         let cfg = AgentConfig {
             system_template: String::new(),
@@ -1541,7 +1566,7 @@ mod tests {
             confirm_exit: false,
         };
         let mut agent = DefaultAgent::new(
-            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(ObsModel),
             Arc::new(NoEnv),
             cfg,
             Box::new(TestUi(Arc::clone(&ui_state))),
