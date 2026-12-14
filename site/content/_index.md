@@ -1,6 +1,6 @@
 +++
 title = "Overview"
-description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. The only tool is bash. Approve each command in plain scrollback or the interactive terminal."
+description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. The only tool is bash. Approve commands in one scrolling terminal conversation."
 sort_by = "weight"
 +++
 
@@ -14,18 +14,20 @@ bashcrab is a bash-only coding agent. The only tool is bash.
 
 Plain output is the default. Both old UI flags now select the same terminal interface. In the terminal you can edit the command or send a note before the command runs.
 
-{{ figure(src="/img/plain-scrollback.png", alt="Terminal transcript of bashcrab in plain mode: the agent proposes cat README.md, waits for Enter to confirm, then prints the README and submits a short answer.", caption="Plain scrollback from a deterministic fixture run. No API key. Each command waits for approval.", width="985", height="680") }}
+An illustrative conversation:
 
-<div class="transcript" data-reveal-transcript aria-label="Plain scrollback transcript">
-<pre><code><span class="line">── step 1 · $0.00 · 00:00 ──</span>
-<span class="line">I will read the README without changing files.</span>
-<span class="line">$ cat README.md</span>
-<span class="line">Execute 1 action(s)? Enter to confirm…</span>
-<span class="line">✓ 0 · 1 ms · 2 lines</span>
-<span class="line">  bashcrab - a bash-only coding agent.</span>
-<span class="line">  Inspired by mini-swe-agent. Written in Rust.</span>
-<span class="line">✓ Submitted · 2 steps</span></code></pre>
-</div>
+```text
+> Explain how this project is tested.
+
+I will read the README first.
+$ cat README.md
+  enter run · reply rejects · a+enter run all · e+enter edit
+  Tests: cargo test
+
+Run cargo test from the repository root.
+
+> Ask bashcrab to do something…
+```
 
 ## Build from source
 
@@ -53,7 +55,7 @@ and keep the source build as the option for tracking main. -->
 3. Type `/model` at the task prompt to open the model picker.
 
 ```sh
-bashcrab --tui -m openrouter/anthropic/claude-sonnet-4.5 \
+bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
   -t "Which file defines the CLI?"
 ```
 

@@ -73,21 +73,18 @@ OPENAI_API_KEY=local-only bashcrab --base-url http://127.0.0.1:8000/v1 \
 
 ## Modes
 
-| Flag / key | Behavior |
+| Input | Behavior |
 |---|---|
-| (default) | Plain output in terminal scrollback; confirm each command |
-| `-y` / `--yolo` | Run without confirmation |
-| TUI `Tab`, then `m` or `e` | From an empty approval field, enter shortcut mode to cycle the mode or edit the command |
-| TUI `Shift-Y` in shortcut mode | Run a non-destructive command and switch to YOLO |
+| Default | Inline editor and scrollback; confirm each command |
+| `-y` / `--yolo` | Skip ordinary approval; destructive commands still require typed `y` |
+| `a` + Enter | Run and switch to yolo |
+| `e` + Enter | Edit a single command before running |
 
-Assistant replies appear as they arrive in ordinary scrollback, before command approval
-and the finish prompt, and remain visible after pressing Enter to finish. An empty
-final submission does not hide earlier replies. The compatibility UI flags use plain output
-for piped input or output; `run` always uses plain output.
+Assistant replies appear in ordinary scrollback. The final answer returns to the same editor; follow-ups keep the conversation. `run`, pipes and explicit benchmark configurations keep plain line output.
 
 Local interactive runs show command progress and a unified diff of small text-file edits in the current Git worktree. The diff compares files immediately before and after the approved command, not against `HEAD`, so prior local edits do not appear as new changes. Bashcrab skips incomplete snapshots, symlinks, binary files and sensitive paths; it does not inspect the host repo for container or remote commands.
 
-Long command output shows the first and last five lines. In an interactive terminal, follow the `full output:` path for the rest. Piped runs do not write a separate output file. If the output wasn't already in the saved trajectory, Bashcrab writes a private `bashcrab-output-*` file in the system temp directory; you can remove it after inspection. Set `NO_COLOR=1` to disable colour in plain output.
+Interactive command output shows the last 20 lines; Ctrl+O expands it. Piped runs do not write a separate screen-output file. Set `NO_COLOR=1` to disable colour.
 
 ## Config
 
@@ -163,7 +160,7 @@ flowchart TD
 | `trajectory` | mini-compatible `.traj.json` |
 | `batch` | Extension-point docs for SWE-bench-style runners |
 
-One step: `query` → parse fence → `confirm_command` (TUI/plain) → `env.execute` → observation message → append → repeat.
+One step: `query` → parse fence → `confirm_command` → `env.execute` → observation message → append → repeat.
 
 ## Interactive terminal
 

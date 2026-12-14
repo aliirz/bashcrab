@@ -4,7 +4,7 @@ weight = 6
 description = "bashcrab and mini-swe-agent: language, UI, environments, and cold start from this repository."
 +++
 
-<p class="lede">Inspired by <a href="https://mini-swe-agent.com/latest/">mini-swe-agent</a>. Core rules match: bash only, linear history, independent shells. bashcrab is a Rust binary with plain scrollback or an inline editor.</p>
+<p class="lede">Inspired by <a href="https://mini-swe-agent.com/latest/">mini-swe-agent</a>. Core rules match: bash only, linear history, independent shells. bashcrab is a Rust binary with an inline editor and ordinary scrollback.</p>
 
 The table below is the UI and runtime delta from the README. This page does not invent claims about other tools.
 
