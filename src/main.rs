@@ -303,7 +303,7 @@ async fn run_cli() -> Result<()> {
         && std::env::var_os("BASHCRAB_MINI_CONFIG_PATH").is_none()
         && std::env::var_os("MSWEA_MINI_CONFIG_PATH").is_none();
     if conversation {
-        config.agent.system_template = bashcrab::config::INTERACTIVE_SYSTEM_TEMPLATE.into();
+        config.agent.system_template = bashcrab::interactive_prompt::system_template();
         config.agent.instance_template = "{{task}}".into();
     }
     // Interactive first-run uses the live picker when the model is truly

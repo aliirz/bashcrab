@@ -12,6 +12,7 @@ pub mod env;
 pub mod error;
 pub mod global_config;
 pub mod inspector;
+pub mod interactive_prompt;
 pub mod model;
 pub mod model_picker;
 pub mod programbench;

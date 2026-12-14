@@ -36,6 +36,7 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
         .env("BASHCRAB_CONFIGURED", "true")
         .env("MSWEA_CONFIGURED", "true")
         .env("OPENAI_API_KEY", "synthetic-only")
+        .env("LINEAR_API_KEY", "synthetic-secret-must-not-appear")
         .env("MSWEA_COST_TRACKING", "ignore_errors")
         .env("TERM", "xterm")
         .env("NO_COLOR", "1")
@@ -123,7 +124,14 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
     }
     let requests = server.received_requests().await.unwrap();
     let second: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert!(!second
+        .to_string()
+        .contains("synthetic-secret-must-not-appear"));
     let messages = second["messages"].as_array().unwrap();
+    assert!(messages[0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("<network_guidance>"));
     assert_eq!(messages.len(), 4);
     assert!(messages[0]["content"]
         .as_str()
@@ -132,7 +140,11 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
     assert_eq!(messages[1]["content"], "first question");
     assert_eq!(messages[2]["content"], "Synthetic final answer.");
     assert_eq!(messages[3]["content"], "follow-up question");
+    assert!(!text.contains("synthetic-secret-must-not-appear"));
     let saved: Value = serde_json::from_slice(&std::fs::read(trajectory).unwrap()).unwrap();
+    assert!(!saved
+        .to_string()
+        .contains("synthetic-secret-must-not-appear"));
     assert!(saved["messages"][0]["content"]
         .as_str()
         .unwrap()
