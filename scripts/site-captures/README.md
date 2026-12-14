@@ -30,7 +30,7 @@ purple accent) and writes MP4 (H.264) and WebM (VP9) at 1200 px and 30 fps,
 a 1200 px poster, and 2400 px PNG stills. The trimmed casts stay in `takes/`.
 
 The `agents` shot (AGENTS.md loading) needs a binary with project
-instructions (PR #99).
+instructions (PR #99, on main since 2d5f167).
 
 ## Unattended run still (fixture model)
 
