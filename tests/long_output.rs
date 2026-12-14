@@ -164,7 +164,7 @@ async fn cli_cleans_paging_files_on_success_and_provider_error() {
             .mount(&server)
             .await;
         let dir = tempfile::tempdir().unwrap();
-        let config = dir.path().join("config.json");
+        let config = dir.path().join("config.yaml");
         let trajectory = dir.path().join("trajectory.json");
         std::fs::write(&config, json!({
             "agent": {"system_template":"fixture", "instance_template":"{{task}}", "cost_limit":0, "confirm_exit":false},
