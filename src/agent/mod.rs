@@ -1103,6 +1103,59 @@ pub fn extract_thought(content: &str) -> String {
     }
 }
 
+fn format_budget_duration(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}h{m:02}m{s:02}s")
+    } else if m > 0 && s == 0 {
+        format!("{m}m")
+    } else if m > 0 {
+        format!("{m}m{s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> String {
+    let remaining = budget.saturating_sub(elapsed);
+    let mut note = format!(
+        "[elapsed {} of {} budget, {} remaining]",
+        format_budget_duration(elapsed),
+        format_budget_duration(budget),
+        format_budget_duration(remaining)
+    );
+    if include_nudge {
+        note.push_str("\nfinish, make sure the deliverable exists, then submit");
+    }
+    note
+}
+
+fn append_observation_note(msg: &mut Message, note: &str) {
+    match &mut msg.content {
+        Some(MessageContent::Text(text)) => {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(note);
+        }
+        Some(MessageContent::Blocks(blocks)) => {
+            blocks.push(json!({"type": "text", "text": note}));
+        }
+        None => {
+            if let Some(Value::String(output)) = msg.rest.get_mut("output") {
+                if !output.is_empty() && !output.ends_with('\n') {
+                    output.push('\n');
+                }
+                output.push_str(note);
+            } else {
+                msg.content = Some(MessageContent::Text(note.to_string()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1376,58 +1429,5 @@ mod tests {
         let note = agent.take_time_budget_note().unwrap();
         append_observation_note(&mut msg, &note);
         assert!(msg.get_content_string().starts_with("obs output\n[elapsed "));
-    }
-}
-
-fn format_budget_duration(secs: u64) -> String {
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    let s = secs % 60;
-    if h > 0 {
-        format!("{h}h{m:02}m{s:02}s")
-    } else if m > 0 && s == 0 {
-        format!("{m}m")
-    } else if m > 0 {
-        format!("{m}m{s:02}s")
-    } else {
-        format!("{s}s")
-    }
-}
-
-fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> String {
-    let remaining = budget.saturating_sub(elapsed);
-    let mut note = format!(
-        "[elapsed {} of {} budget, {} remaining]",
-        format_budget_duration(elapsed),
-        format_budget_duration(budget),
-        format_budget_duration(remaining)
-    );
-    if include_nudge {
-        note.push_str("\nfinish, make sure the deliverable exists, then submit");
-    }
-    note
-}
-
-fn append_observation_note(msg: &mut Message, note: &str) {
-    match &mut msg.content {
-        Some(MessageContent::Text(text)) => {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(note);
-        }
-        Some(MessageContent::Blocks(blocks)) => {
-            blocks.push(json!({"type": "text", "text": note}));
-        }
-        None => {
-            if let Some(Value::String(output)) = msg.rest.get_mut("output") {
-                if !output.is_empty() && !output.ends_with('\n') {
-                    output.push('\n');
-                }
-                output.push_str(note);
-            } else {
-                msg.content = Some(MessageContent::Text(note.to_string()));
-            }
-        }
     }
 }
