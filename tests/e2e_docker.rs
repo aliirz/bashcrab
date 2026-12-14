@@ -131,3 +131,33 @@ async fn docker_full_output_is_inside_environment_and_pageable() {
         .contains(path));
     env.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn docker_timeout_preserves_output_and_stops_children() {
+    if !docker_available() {
+        return;
+    }
+    let env = DockerEnvironment::new(DockerEnvironmentConfig {
+        image: "python:3.12-slim".into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let output = env
+        .execute_command(
+            "echo partial; (sleep 3; touch /tmp/leaked) & wait",
+            None,
+            Some(1),
+        )
+        .await
+        .unwrap();
+    assert!(output.output.contains("partial"));
+    assert!(output.exception_info.contains("TimeoutExpired"));
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let check = env
+        .execute_command("test ! -e /tmp/leaked", None, Some(10))
+        .await
+        .unwrap();
+    assert_eq!(check.returncode, 0);
+    env.cleanup().await.unwrap();
+}

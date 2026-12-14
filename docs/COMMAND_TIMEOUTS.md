@@ -22,7 +22,8 @@ agent wall-time budget when configured. This cap also applies to environment
 defaults. Local timeouts kill the command process group, retain partial output,
 and report the timeout used with a hint to request more time.
 
-Container and remote backends receive the same timeout override; cancellation
-and partial-output behavior depend on those backends. In particular, the current
-Docker CLI backend discards partial output on a host-side timeout and cannot
-guarantee remote child termination by killing its exec client.
+Docker runs GNU `timeout` inside the container, retaining partial output and
+killing the command group on expiry. Images must include coreutils (`timeout`);
+a missing watchdog fails visibly rather than running an unbounded command.
+Other remote backends receive the same override; their cancellation behavior
+remains backend-specific.

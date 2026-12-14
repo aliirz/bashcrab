@@ -343,13 +343,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_defaults_match_mini() {
+    fn config_defaults() {
         let c = SwerexModalEnvironmentConfig {
             image: "python:3.11-slim".into(),
             ..Default::default()
         };
         assert_eq!(c.cwd, "/");
-        assert_eq!(c.timeout, 30);
+        assert_eq!(c.timeout, 120);
         assert_eq!(c.startup_timeout, 60.0);
         assert_eq!(c.runtime_timeout, 3600.0);
         assert_eq!(c.deployment_timeout, 3600.0);

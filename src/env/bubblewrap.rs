@@ -238,9 +238,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_defaults_match_mini() {
+    fn config_defaults() {
         let c = BubblewrapEnvironmentConfig::default();
-        assert_eq!(c.timeout, 30);
+        assert_eq!(c.timeout, 120);
         assert_eq!(c.executable, "bwrap");
         assert!(c.wrapper_args.iter().any(|a| a == "--unshare-user-try"));
         assert!(c.wrapper_args.iter().any(|a| a == "--new-session"));
