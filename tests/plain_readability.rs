@@ -801,3 +801,92 @@ fn trivial_closing_reply_omits_answer_block_in_yolo_run() {
     assert!(stdout.contains("Done."), "{stdout}");
     assert!(stdout.contains("✓ Submitted"), "{stdout}");
 }
+
+#[test]
+fn repeated_command_nudge_shows_once_on_screen_and_in_observation() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("test-config.yaml");
+    let trajectory = home.path().join("trajectory.json");
+    let outputs = vec![
+        json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"command": "echo same"}]}
+        }),
+        json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"command": "echo same"}]}
+        }),
+        json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"command": "echo same"}]}
+        }),
+        json!({
+            "role": "assistant",
+            "content": "",
+            "extra": {"actions": [{"command": "echo same"}]}
+        }),
+        json!({
+            "role": "assistant",
+            "content": "Done.",
+            "extra": {"actions": [{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}]}
+        }),
+    ];
+    std::fs::write(
+        &config,
+        serde_json::to_string(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic repeat nudge fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home.path()}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_bashcrab"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("NO_COLOR", "1")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home.path())
+        .arg("-c")
+        .arg(&config)
+        .arg("-o")
+        .arg(&trajectory)
+        .args(["-t", "repeat nudge fixture", "-y"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let note =
+        "You've run this exact command 3 times in a row with the same result; change approach";
+    assert_eq!(stdout.matches(note).count(), 1, "{stdout}");
+
+    let traj: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&trajectory).unwrap()).unwrap();
+    let obs_hits = traj["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["content"].as_str().is_some_and(|c| c.contains(note)))
+        .count();
+    assert_eq!(obs_hits, 1, "{traj}");
+}

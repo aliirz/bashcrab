@@ -117,6 +117,9 @@ pub trait UiSink: Send {
     /// Display-only notice; full retry guidance remains in model history.
     fn on_format_error(&mut self, _count: u32, _limit: u32) {}
 
+    /// Display-only notice when a repeated identical command triggers a nudge.
+    fn on_repeated_command(&mut self, _note: &str) {}
+
     /// True only for a visible TTY frontend that can render transient command
     /// progress. Library and non-TTY UIs keep the default and avoid the stream.
     fn wants_live_output(&self) -> bool {
@@ -610,6 +613,11 @@ impl UiSink for PlainUi {
             "2",
             &format!("model reply format error ({counter}); {next}"),
         )]);
+    }
+
+    fn on_repeated_command(&mut self, note: &str) {
+        self.stop_status();
+        self.print_lines(&[display::paint(self.caps, "2", note)]);
     }
 
     fn on_event(&mut self, event: AgentEvent) {

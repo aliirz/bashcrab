@@ -1051,6 +1051,7 @@ impl DefaultAgent {
         }
         if let (Some(note), Some(last)) = (repeat_note, obs.last_mut()) {
             append_observation_note(last, &note);
+            self.ui.on_repeated_command(&note);
         }
         self.add_messages(obs);
         Ok(())
@@ -1388,6 +1389,7 @@ mod tests {
     struct UiState {
         selected: Option<String>,
         model_name: String,
+        repeated_commands: Vec<String>,
     }
 
     struct TestUi(Arc<std::sync::Mutex<UiState>>);
@@ -1395,6 +1397,14 @@ mod tests {
     #[async_trait]
     impl UiSink for TestUi {
         fn on_event(&mut self, _event: AgentEvent) {}
+
+        fn on_repeated_command(&mut self, note: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .repeated_commands
+                .push(note.to_string());
+        }
 
         async fn confirm_command(
             &mut self,
@@ -1708,6 +1718,10 @@ mod tests {
                 .count(),
             1
         );
+        assert_eq!(
+            ui_state.lock().unwrap().repeated_commands,
+            vec!["You've run this exact command 3 times in a row with the same result; change approach"]
+        );
 
         agent.add_observation_messages(&actions, &outputs).unwrap();
         assert_eq!(
@@ -1717,6 +1731,10 @@ mod tests {
                 .filter(|m| m.get_content_string().contains("change approach"))
                 .count(),
             1
+        );
+        assert_eq!(
+            ui_state.lock().unwrap().repeated_commands,
+            vec!["You've run this exact command 3 times in a row with the same result; change approach"]
         );
     }
 
