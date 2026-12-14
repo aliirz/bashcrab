@@ -101,6 +101,7 @@ pub struct DefaultAgent {
     pub n_consecutive_format_errors: u32,
     start: Instant,
     low_time_nudge_sent: bool,
+    repeat_tracker: RepeatCommandTracker,
     extra_template_vars: Map<String, Value>,
     ui: Box<dyn UiSink>,
     ctrl_c_seen: u32,
@@ -127,6 +128,7 @@ impl DefaultAgent {
             n_consecutive_format_errors: 0,
             start: Instant::now(),
             low_time_nudge_sent: false,
+            repeat_tracker: RepeatCommandTracker::default(),
             extra_template_vars: Map::new(),
             ui,
             ctrl_c_seen: 0,
@@ -989,6 +991,18 @@ impl DefaultAgent {
                 message.extra.raw_output = Some(output.output.clone());
             }
         }
+        let mut repeat_note = None;
+        for (action, output) in actions.iter().zip(outputs.iter()) {
+            if let Some(n) =
+                self.repeat_tracker
+                    .record(&action.command, output.returncode, &output.output)
+            {
+                repeat_note = Some(n);
+            }
+        }
+        if let (Some(note), Some(last)) = (repeat_note, obs.last_mut()) {
+            append_observation_note(last, &note);
+        }
         self.add_messages(obs);
         Ok(())
     }
@@ -1168,6 +1182,47 @@ fn append_observation_note(msg: &mut Message, note: &str) {
             }
         }
     }
+}
+
+#[derive(Default)]
+struct RepeatCommandTracker {
+    last_command: Option<String>,
+    last_returncode: i32,
+    last_output: String,
+    streak: usize,
+    nudged_this_streak: bool,
+}
+
+impl RepeatCommandTracker {
+    fn record(&mut self, command: &str, returncode: i32, output: &str) -> Option<String> {
+        let normalized = normalize_command_whitespace(command);
+        if self.last_command.as_deref() == Some(normalized.as_str())
+            && self.last_returncode == returncode
+            && self.last_output == output
+        {
+            self.streak += 1;
+        } else {
+            self.last_command = Some(normalized);
+            self.last_returncode = returncode;
+            self.last_output = output.to_string();
+            self.streak = 1;
+            self.nudged_this_streak = false;
+        }
+
+        if self.streak >= 3 && !self.nudged_this_streak {
+            self.nudged_this_streak = true;
+            Some(format!(
+                "You've run this exact command {} times in a row with the same result; change approach",
+                self.streak
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+fn normalize_command_whitespace(command: &str) -> String {
+    command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -1445,5 +1500,87 @@ mod tests {
         assert!(msg
             .get_content_string()
             .starts_with("obs output\n[elapsed "));
+    }
+
+    #[test]
+    fn repeated_command_tracker_nudges_once_per_streak_from_second_repeat() {
+        let mut tracker = RepeatCommandTracker::default();
+        assert_eq!(tracker.record("ls -la", 0, "a\nb\n"), None);
+        // Whitespace-normalised identical command, 1st repeat: no note yet.
+        assert_eq!(tracker.record("ls   -la", 0, "a\nb\n"), None);
+        // 2nd repeat (3rd identical command with same result): emits note once.
+        let note = tracker.record(" ls\t-la ", 0, "a\nb\n").unwrap();
+        assert_eq!(
+            note,
+            "You've run this exact command 3 times in a row with the same result; change approach"
+        );
+        // 4th identical command in the same streak: does not repeat.
+        assert_eq!(tracker.record("ls -la", 0, "a\nb\n"), None);
+
+        // Different command resets the streak.
+        assert_eq!(tracker.record("pwd", 0, "/tmp\n"), None);
+        assert_eq!(tracker.record("ls -la", 0, "a\nb\n"), None);
+        assert_eq!(tracker.record("ls -la", 0, "a\nb\n"), None);
+        assert!(tracker.record("ls -la", 0, "a\nb\n").is_some());
+    }
+
+    #[test]
+    fn repeated_command_agent_appends_note_on_third_identical_command() {
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        let actions = vec![Action {
+            command: "echo hi".into(),
+            tool_call_id: None,
+        }];
+        let outputs = vec![crate::model::CommandOutput {
+            output: "hi\n".into(),
+            returncode: 0,
+            exception_info: String::new(),
+            extra: HashMap::new(),
+        }];
+        agent.add_observation_messages(&actions, &outputs).unwrap();
+        agent.add_observation_messages(&actions, &outputs).unwrap();
+        assert!(agent
+            .messages
+            .iter()
+            .all(|m| !m.get_content_string().contains("change approach")));
+
+        agent.add_observation_messages(&actions, &outputs).unwrap();
+        assert_eq!(
+            agent
+                .messages
+                .iter()
+                .filter(|m| m.get_content_string().contains("change approach"))
+                .count(),
+            1
+        );
+
+        agent.add_observation_messages(&actions, &outputs).unwrap();
+        assert_eq!(
+            agent
+                .messages
+                .iter()
+                .filter(|m| m.get_content_string().contains("change approach"))
+                .count(),
+            1
+        );
     }
 }
