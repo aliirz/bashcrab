@@ -432,7 +432,7 @@ impl PlainUi {
             if let Some(thought) = self
                 .last_assistant_thought
                 .as_deref()
-                .filter(|t| !t.trim().is_empty())
+                .filter(|t| !t.trim().is_empty() && !is_trivial_closing_reply(t))
             {
                 let mut lines = vec![String::new(), display::paint(self.caps, "1;32", "Answer:")];
                 lines.extend(display::markdown_lines(thought.trim_end(), self.caps));
@@ -1262,6 +1262,19 @@ fn read_user_line_raw() -> Option<String> {
     }
 }
 
+fn is_trivial_closing_reply(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.len() > 32 {
+        return false;
+    }
+    let has_markdown = trimmed.starts_with(['#', '-', '*', '>'])
+        || trimmed.contains(['`', '*', '_', '[', ']'])
+        || trimmed
+            .split_once(". ")
+            .is_some_and(|(head, _)| !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit()));
+    !has_markdown
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1408,5 +1421,25 @@ mod tests {
         });
         ui.show_command("ls -la", None);
         assert!(ui.pending_thought.is_none());
+    }
+
+    #[test]
+    fn trivial_closing_reply_suppresses_answer_block() {
+        let mut ui = PlainUi::with_caps(InteractiveMode::Yolo, DisplayCaps::plain());
+        ui.last_assistant_thought = Some("Done.".into());
+        assert!(ui.pending_submission_lines("").is_none());
+
+        ui.last_assistant_thought = Some("Done".into());
+        assert!(ui.pending_submission_lines("").is_none());
+
+        // Non-empty explicit submission is still shown even if short.
+        let explicit = ui.pending_submission_lines("Done.\n").unwrap();
+        assert_eq!(explicit[1], "Submission:");
+        assert_eq!(explicit[2], "Done.");
+
+        // Real summaries still render as Answer:.
+        ui.last_assistant_thought = Some("- Fixed `src/main.rs`.".into());
+        let summary = ui.pending_submission_lines("").unwrap();
+        assert_eq!(summary[1], "Answer:");
     }
 }
