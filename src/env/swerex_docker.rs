@@ -50,7 +50,7 @@ fn default_cwd() -> String {
     "/".into()
 }
 fn default_timeout() -> u64 {
-    30
+    120
 }
 fn default_runtime() -> String {
     std::env::var("MSWEA_DOCKER_EXECUTABLE")

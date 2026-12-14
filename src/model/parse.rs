@@ -58,9 +58,22 @@ pub fn parse_actions(
         });
     }
 
+    let command = actions.into_iter().next().unwrap();
+    let timeout = command
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# timeout:"))
+        .map(|value| value.trim().parse::<u64>())
+        .transpose()
+        .map_err(|_| {
+            AgentFlowError::format(Message::user(
+                "Timeout annotation must be a non-negative integer number of seconds.",
+            ))
+        })?;
     Ok(vec![Action {
-        command: actions.into_iter().next().unwrap(),
+        command,
         tool_call_id: None,
+        timeout,
     }])
 }
 

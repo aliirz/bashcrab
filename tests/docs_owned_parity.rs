@@ -369,10 +369,12 @@ fn d059_observation_placeholders_for_unexecuted_actions() {
         Action {
             command: "echo a".into(),
             tool_call_id: None,
+            timeout: None,
         },
         Action {
             command: "echo b".into(),
             tool_call_id: None,
+            timeout: None,
         },
     ];
     let outputs = vec![CommandOutput {

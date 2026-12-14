@@ -124,6 +124,7 @@ pub async fn get_sb_environment(
                 &crate::model::Action {
                     command: rendered,
                     tool_call_id: None,
+                    timeout: None,
                 },
                 None,
                 None,

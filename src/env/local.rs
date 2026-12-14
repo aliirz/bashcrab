@@ -23,7 +23,7 @@ pub struct LocalEnvironmentConfig {
     pub cwd: String,
     #[serde(default)]
     pub env: HashMap<String, String>,
-    /// Per-command timeout in seconds (mini default: 30).
+    /// Per-command timeout in seconds (default: 120).
     #[serde(default = "default_timeout")]
     pub timeout: u64,
     /// Shell executable (mini: `/bin/sh`). Override with e.g. `bash`.
@@ -32,7 +32,7 @@ pub struct LocalEnvironmentConfig {
 }
 
 fn default_timeout() -> u64 {
-    30
+    120
 }
 
 fn default_interpreter() -> String {

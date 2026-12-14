@@ -940,6 +940,7 @@ mod tests {
                 &Action {
                     command: "echo hi".into(),
                     tool_call_id: None,
+                    timeout: None,
                 },
                 None,
                 None,
@@ -997,6 +998,7 @@ mod tests {
                 &Action {
                     command: "submit".into(),
                     tool_call_id: None,
+                    timeout: None,
                 },
                 Some("/"),
                 Some(10),

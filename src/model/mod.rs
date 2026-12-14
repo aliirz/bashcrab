@@ -346,6 +346,9 @@ pub struct Action {
     /// Present for native tool-calling (G10); omitted for text fences / human cmds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Requested command timeout in seconds; the agent applies its configured cap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
 }
 
 /// Result of executing a command in an environment.

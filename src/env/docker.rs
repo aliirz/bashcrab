@@ -43,7 +43,7 @@ fn default_cwd() -> String {
     "/".into()
 }
 fn default_timeout() -> u64 {
-    30
+    120
 }
 fn default_executable() -> String {
     std::env::var("MSWEA_DOCKER_EXECUTABLE").unwrap_or_else(|_| "docker".into())

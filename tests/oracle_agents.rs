@@ -82,6 +82,7 @@ fn default_agent_new_exposes_template_vars() {
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
+            max_command_timeout: 1800,
             output_path: None,
             mode: InteractiveMode::Confirm,
             whitelist_actions: vec!["^pwd$".into()],

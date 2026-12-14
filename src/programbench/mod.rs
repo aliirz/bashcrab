@@ -283,6 +283,7 @@ pub async fn copy_submission_docker(env: &DockerEnvironment, dest: &Path) -> Res
             &Action {
                 command: format!("tar -czf {container_tar} -C /workspace ."),
                 tool_call_id: None,
+                timeout: None,
             },
             Some("/"),
             Some(300),
@@ -365,6 +366,7 @@ async fn process_instance(
                                 // Match mini programbench.py exactly (string parity).
                                 GIT_IDENTITY_COMMAND.into(),
                             tool_call_id: None,
+                            timeout: None,
                         },
                         None,
                         None,
@@ -457,6 +459,7 @@ async fn export_submission_via_env(env: &dyn Environment, dest: &Path) -> Result
             &Action {
                 command: format!("tar -czf {container_tar} -C /workspace ."),
                 tool_call_id: None,
+                timeout: None,
             },
             Some("/"),
             Some(300),
@@ -505,6 +508,7 @@ async fn export_submission_via_env(env: &dyn Environment, dest: &Path) -> Result
                     "base64 -w0 {container_tar} 2>/dev/null || base64 {container_tar}"
                 ),
                 tool_call_id: None,
+                timeout: None,
             },
             Some("/"),
             Some(300),

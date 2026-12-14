@@ -68,7 +68,7 @@ fn default_cwd() -> String {
     "/".into()
 }
 fn default_timeout() -> u64 {
-    30
+    120
 }
 fn default_startup_timeout() -> u64 {
     60

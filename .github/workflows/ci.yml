@@ -174,3 +174,4 @@ jobs:
       - run: python scripts/model_transport_probe.py "$PWD/target/debug/bashcrab"
       - run: python scripts/trajectory_journal_probe.py
       - run: cargo test --locked --test trajectory_journal benchmark_checkpoint_growth -- --ignored --nocapture
+      - run: python scripts/command_timeout_probe.py

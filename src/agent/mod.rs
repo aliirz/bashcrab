@@ -64,6 +64,7 @@ pub struct AgentConfig {
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub time_budget_seconds: u64,
     pub max_consecutive_format_errors: u32,
+    pub max_command_timeout: u64,
     pub output_path: Option<PathBuf>,
     /// Interaction mode (confirm / step / yolo / human).
     pub mode: InteractiveMode,
@@ -82,6 +83,7 @@ impl From<&AgentSection> for AgentConfig {
             wall_time_limit_seconds: s.wall_time_limit_seconds,
             time_budget_seconds: s.time_budget_seconds,
             max_consecutive_format_errors: s.max_consecutive_format_errors,
+            max_command_timeout: s.max_command_timeout,
             output_path: s.output_path.clone(),
             mode: InteractiveMode::parse(&s.mode),
             whitelist_actions: s.whitelist_actions.clone(),
@@ -209,6 +211,27 @@ impl DefaultAgent {
                 self.ui.set_model_name(&previous);
             }
         }
+    }
+
+    fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
+        let cap = self.config.max_command_timeout.max(1);
+        let remaining = if self.config.wall_time_limit_seconds == 0 {
+            cap
+        } else {
+            self.config
+                .wall_time_limit_seconds
+                .saturating_sub(self.elapsed_secs())
+                .max(1)
+                .min(cap)
+        };
+        // Read the environment default without rebuilding template variables.
+        let default = self
+            .env
+            .serialize_info()
+            .pointer("/environment/timeout")
+            .and_then(Value::as_u64)
+            .unwrap_or(120);
+        Some(requested.unwrap_or(default).max(1).min(remaining))
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -502,6 +525,7 @@ impl DefaultAgent {
                             actions: Some(vec![Action {
                                 command,
                                 tool_call_id: None,
+                                timeout: None,
                             }]),
                             ..MessageExtra::default()
                         },
@@ -794,6 +818,7 @@ impl DefaultAgent {
             let exec_action = crate::model::Action {
                 command: command.clone(),
                 tool_call_id: action.tool_call_id.clone(),
+                timeout: action.timeout,
             };
             // The status line only needs the newest preview, even if a command
             // writes faster than the UI can draw. Never queue the full stream.
@@ -807,7 +832,8 @@ impl DefaultAgent {
                 None
             };
             let environment = Arc::clone(&self.env);
-            let execution = environment.execute_with_output(&exec_action, None, None, on_output);
+            let timeout = self.command_timeout(action.timeout);
+            let execution = environment.execute_with_output(&exec_action, None, timeout, on_output);
             tokio::pin!(execution);
             let result = loop {
                 tokio::select! {
@@ -831,6 +857,14 @@ impl DefaultAgent {
 
             match result {
                 Ok(mut output) => {
+                    if output.extra.get("exception_type").and_then(Value::as_str)
+                        == Some("TimeoutExpired")
+                    {
+                        output
+                            .extra
+                            .insert("timeout_seconds".into(), json!(timeout));
+                        output.exception_info.push_str(". Request more time with the bash timeout argument (seconds), within the agent limit.");
+                    }
                     self.ui.on_event(AgentEvent::CommandFinished {
                         command: command.clone(),
                         returncode: output.returncode,
@@ -1406,6 +1440,7 @@ mod tests {
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
+            max_command_timeout: 1800,
             output_path: None,
             mode: InteractiveMode::Confirm,
             whitelist_actions: Vec::new(),
@@ -1459,6 +1494,7 @@ mod tests {
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
+            max_command_timeout: 1800,
             output_path: None,
             mode: InteractiveMode::Confirm,
             // Mini-style patterns without explicit ^ — re.match is start-anchored.

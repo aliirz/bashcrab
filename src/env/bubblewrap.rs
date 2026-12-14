@@ -33,7 +33,7 @@ pub struct BubblewrapEnvironmentConfig {
 }
 
 fn default_timeout() -> u64 {
-    30
+    120
 }
 fn default_executable() -> String {
     std::env::var("MSWEA_BUBBLEWRAP_EXECUTABLE")
