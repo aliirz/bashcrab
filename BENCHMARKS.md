@@ -117,3 +117,17 @@ These isolate harness overhead, not provider latency or scored task quality.
 | 100 | 16.116 | 15.015 | 1.101 |
 
 Source: https://github.com/aliirz/bashcrab/actions/runs/49195175248
+
+## Issue #44: helper process overhead
+
+Release binaries, Ubuntu GitHub runner, baseline `84f3aed` versus issue branch.
+Synthetic zero-latency deterministic model; median of five runs, 20/100 calls.
+Timing uses normal PATH; helper-count instrumentation runs separately, untimed.
+These isolate harness overhead, not provider latency or scored task quality.
+
+| calls | baseline ms/step | candidate ms/step | saved ms/step |
+|---:|---:|---:|---:|
+| 20 | 15.235 | 3.670 | 11.564 |
+| 100 | 14.466 | 3.305 | 11.162 |
+
+Source: https://github.com/aliirz/bashcrab/actions/runs/49195173380
