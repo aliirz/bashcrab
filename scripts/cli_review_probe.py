@@ -358,9 +358,11 @@ def model_switch_probe():
                 end = len(child.output)
                 child.send(b'\r')
                 child.wait(prompt, since=end)
-                child.send(b'\r'); end = child.wait('Agent wants to finish')
+                end = len(child.output)
+                finish_prompt = 'Agent wants to finish' if flags else '> '
+                child.send(b'\r'); end = child.wait(finish_prompt, since=end)
                 child.send(b'/model\r'); end = child.wait('openrouter/auto', since=end)
-                child.send(b'\x1b'); child.wait('Agent wants to finish', since=end)
+                child.send(b'\x1b'); child.wait(finish_prompt, since=end)
                 assert 'openrouter/openrouter/auto' in (root / '.env').read_text()
                 child.send(b'\r'); child.done(); child.assert_restored()
                 assert marker.exists()
