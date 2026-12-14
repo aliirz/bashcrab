@@ -25,6 +25,17 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
         }))).expect(2).mount(&server).await;
     let home = tempfile::tempdir().unwrap();
     let trajectory = home.path().join("trajectory.json");
+    std::fs::create_dir(home.path().join("global")).unwrap();
+    std::fs::write(
+        home.path().join("global/CLAUDE.md"),
+        "Global synthetic instructions",
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join("AGENTS.md"),
+        "Local synthetic {{literal}} instructions",
+    )
+    .unwrap();
     let pty = openpty(None, None).unwrap();
     let slave = File::from(pty.slave);
     let mut master = File::from(pty.master);
@@ -122,6 +133,8 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
         "Building agent config",
         "Loading global config",
         "You are bashcrab",
+        "Global synthetic instructions",
+        "Local synthetic {{literal}} instructions",
     ] {
         assert!(!text.contains(hidden), "unexpected {hidden}: {text}");
     }
@@ -140,6 +153,14 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
         .as_str()
         .unwrap()
         .starts_with("You are bashcrab"));
+    let system = messages[0]["content"].as_str().unwrap();
+    assert!(system.contains("<project_context>"));
+    assert!(system.contains("Local synthetic {{literal}} instructions"));
+    assert!(
+        system.find("Global synthetic instructions").unwrap()
+            < system.find("Local synthetic").unwrap()
+    );
+    assert!(text.contains("context: "));
     assert_eq!(messages[1]["content"], "first question");
     assert_eq!(messages[2]["content"], "Synthetic final answer.");
     assert_eq!(messages[3]["content"], "follow-up question");

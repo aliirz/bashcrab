@@ -223,4 +223,36 @@ mod tests {
         assert_eq!(context.files.len(), 1);
         assert_eq!(context.files[0].content, "one copy");
     }
+    #[test]
+    fn nested_worktree_shadows_main_repository_context() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("repo");
+        let worktree = main.join("trees/topic");
+        let gitdir = main.join(".git/worktrees/topic");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&gitdir).unwrap();
+        std::fs::write(gitdir.join("commondir"), "../..").unwrap();
+        std::fs::write(
+            worktree.join(".git"),
+            format!("gitdir: {}", gitdir.display()),
+        )
+        .unwrap();
+        std::fs::write(main.join("AGENTS.md"), "main copy").unwrap();
+        std::fs::write(worktree.join("AGENTS.md"), "worktree copy").unwrap();
+        let context = ProjectContext::load(&tmp.path().join("global"), &worktree);
+        assert_eq!(context.files.len(), 1);
+        assert_eq!(context.files[0].content, "worktree copy");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_candidate_warns_and_uses_next_regular_file() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        symlink("AGENTS.override.md", tmp.path().join("AGENTS.override.md")).unwrap();
+        std::fs::write(tmp.path().join("CLAUDE.md"), "fallback").unwrap();
+        let context = ProjectContext::load(&tmp.path().join("global"), tmp.path());
+        assert_eq!(context.warnings.len(), 1);
+        assert_eq!(context.files[0].content, "fallback");
+    }
 }
