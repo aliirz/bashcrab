@@ -747,7 +747,7 @@ impl OpenRouterModel {
                 actions: Some(actions),
                 cost: Some(cost),
                 timestamp: Some(now_secs()),
-                response: Some(response),
+                response: Some(super::chat_response_metadata(response)),
                 ..MessageExtra::default()
             },
             rest,
