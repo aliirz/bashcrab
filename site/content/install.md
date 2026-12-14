@@ -69,7 +69,7 @@ bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
 
 WARNING: Local commands run with your permissions. Start in a disposable checkout.
 
-The [interactive terminal](@/ledger.md) uses one inline editor and ordinary scrollback.
+The [interactive terminal](@/terminal.md) uses one inline editor and ordinary scrollback.
 
 ## Troubleshooting
 

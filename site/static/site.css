@@ -139,6 +139,14 @@ figcaption {
   font-size: .78rem;
   border-top: 1px solid var(--line);
 }
+/* Terminal media: a neutral dark frame that matches the recordings. */
+.figure.term { background: #0b0b0f; border-color: #2a2a33; border-radius: 12px; }
+.figure video { display: block; width: 100%; height: auto; background: #0b0b0f; }
+.figure.term figcaption { color: #8a8a93; border-top-color: #2a2a33; }
+.features { display: grid; gap: 0 24px; }
+.features h3 { font-size: 1.02rem; font-weight: 500; margin: 1.1rem 0 0; }
+.features .figure { margin: .6rem 0 .5rem; }
+.features p { margin: .4rem 0 .9rem; color: var(--soft); }
 .transcript {
   margin: 1rem 0 1.5rem;
   border: 1px solid var(--border);
@@ -228,6 +236,7 @@ footer a { padding: .75rem 0; }
 
 @media (min-width: 640px) {
   .pager { grid-template-columns: 1fr 1fr; }
+  .features { grid-template-columns: 1fr 1fr; }
   .pager-next { justify-self: end; }
 }
 

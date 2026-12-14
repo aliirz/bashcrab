@@ -33,6 +33,19 @@ if (reduce.matches) {
     { amount: 0.2, margin: "0px 0px -8% 0px" },
   );
 
+  // Terminal clips play only while they are in view, and only when motion is allowed.
+  // With reduced motion they keep the poster and the native controls.
+  for (const clip of document.querySelectorAll("video[data-inview]")) {
+    inView(
+      clip,
+      () => {
+        clip.play().catch(() => {});
+        return () => clip.pause();
+      },
+      { amount: 0.35 },
+    );
+  }
+
   const rows = document.querySelectorAll("main table tbody tr");
   if (rows.length) {
     for (const row of rows) {
