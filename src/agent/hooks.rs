@@ -301,6 +301,7 @@ pub struct PlainUi {
     shown_commands: HashSet<String>,
     risk_shown: bool,
     trajectory_path: Option<PathBuf>,
+    screen_outputs: super::screen_output::ScreenOutputStore,
     spinner: Option<Spinner>,
     change_snapshots: bool,
     show_submission: bool,
@@ -335,6 +336,7 @@ impl PlainUi {
             shown_commands: HashSet::new(),
             risk_shown: false,
             trajectory_path: None,
+            screen_outputs: Default::default(),
             spinner: None,
             change_snapshots: false,
             show_submission: true,
@@ -391,23 +393,10 @@ impl PlainUi {
                 return Some(path.display().to_string());
             }
         }
-        let mut file = tempfile::Builder::new()
-            .prefix("bashcrab-output-")
-            .tempfile()
-            .ok()?;
-        use std::io::Write as _;
-        file.write_all(output.as_bytes()).ok()?;
-        file.flush().ok()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600)).ok()?;
-        }
-        // This file is the advertised full-output location, so it must remain
-        // readable after the run. It is only created when the screen truncated
-        // output and no trajectory already held the bytes.
-        let path = file.into_temp_path().keep().ok()?;
-        Some(path.display().to_string())
+        self.screen_outputs
+            .save(output)
+            .ok()
+            .map(|path| path.display().to_string())
     }
 
     /// Enable around-command worktree snapshots (only for interactive visible UIs).

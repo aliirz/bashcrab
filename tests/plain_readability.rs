@@ -37,6 +37,16 @@ fn strip_ansi(text: &str) -> String {
 }
 
 fn fixture(home: &std::path::Path, no_color: bool) -> PtyRun {
+    fixture_with_messages_mode(home, no_color, contents, trajectory, true)
+}
+
+fn fixture_with_messages_mode(
+    home: &std::path::Path,
+    no_color: bool,
+    contents: &[String],
+    trajectory: &std::path::Path,
+    tui: bool,
+) -> PtyRun {
     let config = home.join("config.yaml");
     let trajectory = home.join("trajectory.json");
     let outputs = [
@@ -89,6 +99,7 @@ fn fixture(home: &std::path::Path, no_color: bool) -> PtyRun {
         .stdin(slave.try_clone().unwrap())
         .stdout(slave.try_clone().unwrap())
         .stderr(slave.try_clone().unwrap());
+    cmd.arg(if tui { "--tui" } else { "--no-tui" });
     if no_color {
         cmd.env("NO_COLOR", "1");
     }
@@ -241,41 +252,54 @@ fn fixture_with_messages(
 
 #[test]
 fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
-    let home = tempfile::tempdir().unwrap();
-    let trajectory = home.path().join("trajectory.json");
-    let command = "i=1; while [ $i -le 500 ]; do echo \"line $i\"; i=$((i+1)); done";
-    let contents = vec![
+    for tui in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let trajectory = home.path().join("trajectory.json");
+        let command = "i=1; while [ $i -le 500 ]; do echo \"line $i\"; i=$((i+1)); done";
+        let contents = vec![
         format!("THOUGHT: long\n```mswea_bash_command\n{command}\n```"),
         "THOUGHT: finish\n```mswea_bash_command\necho COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\n```"
             .to_string(),
     ];
-    let raw = fixture_with_messages(home.path(), true, &contents, &trajectory).finish();
-    let clean = strip_ansi(&raw);
-    assert!(clean.contains("line 1"), "{clean}");
-    assert!(clean.contains("line 500"), "{clean}");
-    assert!(clean.contains("… 490 more lines"), "{clean}");
-    assert!(clean.contains("full output:"), "{clean}");
-    assert!(!clean.matches("  line 1\n").count().gt(&1), "{clean}");
+        let raw =
+            fixture_with_messages_mode(home.path(), true, &contents, &trajectory, tui).finish();
+        let clean = strip_ansi(&raw);
+        assert!(clean.contains("line 1"), "{clean}");
+        assert!(clean.contains("line 500"), "{clean}");
+        assert!(clean.contains("… 490 more lines"), "{clean}");
+        assert!(clean.contains("full output:"), "{clean}");
+        assert!(!clean.matches("  line 1\n").count().gt(&1), "{clean}");
 
-    let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&trajectory).unwrap()).unwrap();
-    let text = serde_json::to_string(&saved).unwrap();
-    assert!(
-        text.contains("line 1\\nline 2"),
-        "full head missing from trajectory"
-    );
-    assert!(
-        text.contains("line 500\\n"),
-        "full tail missing from trajectory"
-    );
-    let location = clean
-        .lines()
-        .find_map(|line| line.split("full output: ").nth(1))
-        .expect("full output location");
-    let contents = std::fs::read_to_string(location.trim()).unwrap();
-    assert!(contents.contains("line 1\nline 2"));
-    assert!(contents.contains("line 500\n"));
-    std::fs::remove_file(location.trim()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&trajectory).unwrap()).unwrap();
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(
+            text.contains("line 1\\nline 2"),
+            "full head missing from trajectory"
+        );
+        assert!(
+            text.contains("line 500\\n"),
+            "full tail missing from trajectory"
+        );
+        let location = clean
+            .lines()
+            .find_map(|line| line.split("full output: ").nth(1))
+            .expect("full output location");
+        let path = std::path::Path::new(location.trim());
+        assert_eq!(
+            path.parent().unwrap(),
+            home.path().join("global/screen-output")
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let contents = std::fs::read_to_string(path).unwrap();
+        assert!(contents.contains("line 1\nline 2"));
+        assert!(contents.contains("line 500\n"));
+        std::fs::remove_file(location.trim()).unwrap();
+    }
 }
 
 #[test]
