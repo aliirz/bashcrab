@@ -129,31 +129,6 @@ fn deep_merge_json(dst: &mut Value, src: Value) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::model::Message;
-
-    #[test]
-    fn roundtrip_format_tag() {
-        let t = Trajectory::new(
-            vec![
-                Message::system("hi"),
-                Message::exit("done", "done", "Submitted"),
-            ],
-            0.05,
-            2,
-            json!({"step_limit": 0}),
-            json!({"model": {}, "model_type": "x"}),
-            json!({"environment": {}, "environment_type": "y"}),
-        );
-        assert_eq!(t.trajectory_format, "mini-swe-agent-1.1");
-        assert_eq!(t.info.exit_status, "Submitted");
-        let v = serde_json::to_value(&t).unwrap();
-        assert_eq!(v["trajectory_format"], "mini-swe-agent-1.1");
-    }
-}
-
 /// Append-only checkpoints. Each line contains only newly completed messages
 /// plus the current metadata. A torn final line can be discarded after a crash.
 pub struct TrajectoryJournal {
@@ -243,5 +218,30 @@ impl Trajectory {
             trajectory_format,
             instance_id: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Message;
+
+    #[test]
+    fn roundtrip_format_tag() {
+        let t = Trajectory::new(
+            vec![
+                Message::system("hi"),
+                Message::exit("done", "done", "Submitted"),
+            ],
+            0.05,
+            2,
+            json!({"step_limit": 0}),
+            json!({"model": {}, "model_type": "x"}),
+            json!({"environment": {}, "environment_type": "y"}),
+        );
+        assert_eq!(t.trajectory_format, "mini-swe-agent-1.1");
+        assert_eq!(t.info.exit_status, "Submitted");
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["trajectory_format"], "mini-swe-agent-1.1");
     }
 }

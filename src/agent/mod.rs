@@ -1264,6 +1264,17 @@ fn normalize_command_whitespace(command: &str) -> String {
     command.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+async fn wait_for_termination() {
+    #[cfg(unix)]
+    if let Ok(mut signal) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
+        signal.recv().await;
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1681,15 +1692,4 @@ mod tests {
         agent.config.time_budget_seconds = 900;
         assert_eq!(agent.effective_time_budget_seconds(), 900);
     }
-}
-
-async fn wait_for_termination() {
-    #[cfg(unix)]
-    if let Ok(mut signal) =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    {
-        signal.recv().await;
-        return;
-    }
-    std::future::pending::<()>().await;
 }

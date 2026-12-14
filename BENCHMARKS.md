@@ -147,3 +147,19 @@ The mock completes a real liter-llm tool call. Debug logging counts store loads;
 HTTPS still uses normal verification and a reused TLS client. This measures
 startup overhead, not network latency or task scores. HTTP through an HTTPS
 proxy also retains normal certificate verification.
+
+## Append-only trajectory checkpoints (#46, 2026-12-14)
+
+GitHub Ubuntu runner, debug build, commit beabc79. The explicit
+`trajectory_journal::benchmark_checkpoint_growth` test appends 50 KB at each of
+100 checkpoints and measures save work only (not model or command latency).
+Same-process medians, milliseconds:
+
+| Save strategy | first 10 | last 10 |
+|---|---:|---:|
+| Clone + full pretty JSON rewrite | 9.379 | 159.602 |
+| Append new messages + metadata | 1.675 | 1.662 |
+
+Source: https://github.com/aliirz/bashcrab/actions/runs/49194152965
+The final full JSON save still happens once. These are checkpoint microbenchmark
+results, not an end-to-end task speedup or a release-build comparison.
