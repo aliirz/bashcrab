@@ -53,11 +53,15 @@ impl Default for LocalEnvironmentConfig {
 /// Execute bash commands on the host via independent subprocesses.
 pub struct LocalEnvironment {
     config: LocalEnvironmentConfig,
+    output_directories: std::sync::Mutex<Vec<tempfile::TempDir>>,
 }
 
 impl LocalEnvironment {
     pub fn new(config: LocalEnvironmentConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            output_directories: std::sync::Mutex::new(Vec::new()),
+        }
     }
 
     pub fn config(&self) -> &LocalEnvironmentConfig {
@@ -129,9 +133,17 @@ impl Environment for LocalEnvironment {
             .tempdir_in("/tmp")?;
         let path = directory.path().join("output.txt");
         tokio::fs::write(&path, output.as_bytes()).await?;
-        // Retain until explicit cleanup so later model steps can page it.
-        let _ = directory.keep();
+        // Own the directory until cleanup or drop, keeping it pageable during the run.
+        self.output_directories.lock().unwrap().push(directory);
         Ok(path.display().to_string())
+    }
+
+    async fn cleanup(&self) -> crate::error::Result<()> {
+        let directories = std::mem::take(&mut *self.output_directories.lock().unwrap());
+        for directory in directories {
+            directory.close()?;
+        }
+        Ok(())
     }
 
     fn cwd(&self) -> Option<PathBuf> {

@@ -110,6 +110,9 @@ impl<T: Environment, C: Serialize + Send + Sync> Environment for Configured<T, C
     ) -> std::result::Result<CommandOutput, AgentFlowError> {
         self.inner.execute(action, cwd, timeout).await
     }
+    async fn save_output(&self, output: &str) -> Result<String> {
+        self.inner.save_output(output).await
+    }
     fn cwd(&self) -> Option<std::path::PathBuf> {
         self.inner.cwd()
     }
