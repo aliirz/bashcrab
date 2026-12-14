@@ -398,17 +398,49 @@ impl LitellmModel {
             .and_then(|v| v.as_str())
     }
 
+    fn uses_openai_shaped_history(&self) -> bool {
+        // A base URL changes the host, not a native provider's wire format.
+        // Explicit custom providers are registered as OpenAI-compatible routes.
+        if matches!(
+            custom_provider_routing(&self.config),
+            Some(CustomProviderRouting::OpenRouter)
+        ) {
+            return true;
+        }
+        if self.config.providers.as_ref().is_some_and(|providers| {
+            providers.iter().any(|provider| {
+                provider
+                    .model_prefixes
+                    .iter()
+                    .any(|prefix| self.config.model_name.starts_with(prefix))
+            })
+        }) {
+            return true;
+        }
+        matches!(
+            native_provider_for_model(&self.config).as_deref(),
+            Some("openai" | "openrouter" | "deepseek" | "azure")
+        ) || (self.config.base_url.is_some()
+            && matches!(
+                native_provider_for_model(&self.config).as_deref(),
+                None | Some("custom" | "hosted_vllm")
+            ))
+    }
+
     fn chat_request(&self, messages: Vec<Value>) -> Result<ChatCompletionRequest> {
         let typed_messages = Self::to_liter_messages(&messages)?;
         let mut extra_body = self.merge_kwargs_into_extra_body();
         // The typed DTO drops OpenAI-compatible reasoning extensions. Restore
-        // only assistant reasoning, after typed serialization, for every route.
-        if messages.iter().any(|m| {
-            m["role"] == "assistant"
-                && ["reasoning_content", "reasoning", "reasoning_details"]
-                    .iter()
-                    .any(|key| m.get(key).is_some())
-        }) {
+        // only assistant reasoning on OpenAI-shaped routes. Native provider
+        // transforms must retain ownership of their message layout.
+        if self.uses_openai_shaped_history()
+            && messages.iter().any(|m| {
+                m["role"] == "assistant"
+                    && ["reasoning_content", "reasoning", "reasoning_details"]
+                        .iter()
+                        .any(|key| m.get(key).is_some())
+            })
+        {
             let mut replay = serde_json::to_value(&typed_messages)
                 .map_err(|e| BashcrabError::Model(format!("serialize chat history: {e}")))?;
             for (typed, original) in replay.as_array_mut().unwrap().iter_mut().zip(&messages) {
@@ -1511,6 +1543,49 @@ mod tests {
                 json!([{"role":"user", "content":"explicit"}])
             );
         }
+    }
+
+    #[test]
+    fn reasoning_override_does_not_replace_native_provider_transforms() {
+        let history = vec![json!({"role":"assistant", "content":null,
+            "reasoning_content":"prior reasoning", "reasoning_details":[]})];
+        for name in [
+            "anthropic/claude-sonnet-4",
+            "gemini/gemini-2.5-pro",
+            "bedrock/anthropic.claude",
+            "ollama/llama3",
+        ] {
+            for base_url in [None, Some("http://localhost:1234".to_string())] {
+                let model = LitellmModel::new(LitellmConfig {
+                    model_name: name.into(),
+                    base_url,
+                    api_key: Some("synthetic".into()),
+                    litellm_model_registry: None,
+                    ..Default::default()
+                })
+                .unwrap();
+                assert!(
+                    model
+                        .chat_request(history.clone())
+                        .unwrap()
+                        .extra_body
+                        .is_none(),
+                    "{name}"
+                );
+            }
+        }
+        let mut config = LitellmConfig {
+            model_name: "gateway/model".into(),
+            litellm_model_registry: None,
+            ..Default::default()
+        };
+        config.push_provider("gateway", "http://localhost:1234", vec!["gateway/".into()]);
+        assert!(LitellmModel::new(config)
+            .unwrap()
+            .chat_request(history)
+            .unwrap()
+            .extra_body
+            .is_some());
     }
 
     #[test]

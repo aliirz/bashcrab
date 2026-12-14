@@ -98,3 +98,80 @@ async fn compatible_routes_preserve_reasoning_without_duplicate_response_payload
         }
     }
 }
+
+#[tokio::test]
+async fn anthropic_thinking_replay_keeps_native_request_shape() {
+    let server = MockServer::start().await;
+    let thinking =
+        json!({"type":"thinking", "thinking":"Synthetic plan", "signature":"synthetic-signature"});
+    let reply = json!({
+        "id":"msg_synthetic", "type":"message", "role":"assistant",
+        "model":"claude-sonnet-4", "stop_reason":"tool_use", "stop_sequence":null,
+        "content":[thinking, {"type":"tool_use", "id":"tool_synthetic", "name":"bash", "input":{"command":"printf synthetic"}}],
+        "usage":{"input_tokens":10,"output_tokens":20}
+    });
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let model = build_model(ModelBuildOpts {
+        model_name: Some("anthropic/claude-sonnet-4".into()),
+        base_url: Some(server.uri()),
+        api_key: Some("synthetic-only".into()),
+        cost_tracking: Some("ignore_errors".into()),
+        max_retries: Some(1),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut history = vec![
+        model.format_message("system", "Synthetic system"),
+        model.format_message("user", "Run a command"),
+    ];
+    let first = model.query(&history).await.unwrap();
+    let observations = model
+        .format_observation_messages(
+            first.extra.actions.as_ref().unwrap(),
+            &[CommandOutput {
+                output: "synthetic".into(),
+                ..Default::default()
+            }],
+            &Default::default(),
+        )
+        .unwrap();
+    history.push(serde_json::from_value(serde_json::to_value(first).unwrap()).unwrap());
+    history.extend(observations);
+    model.query(&history).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let second: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    assert!(second["system"].to_string().contains("Synthetic system"));
+    let messages = second["messages"].as_array().unwrap();
+    for message in messages {
+        assert!(matches!(
+            message["role"].as_str(),
+            Some("user" | "assistant")
+        ));
+        for field in [
+            "tool_call_id",
+            "tool_calls",
+            "reasoning_content",
+            "thinking_blocks",
+        ] {
+            assert!(message.get(field).is_none(), "{field}: {second}");
+        }
+    }
+    let assistant = messages.iter().find(|m| m["role"] == "assistant").unwrap();
+    let blocks = assistant["content"].as_array().unwrap();
+    assert_eq!(blocks[0], thinking);
+    assert!(blocks
+        .iter()
+        .any(|b| b["type"] == "tool_use" && b["id"] == "tool_synthetic"));
+    let result = messages.last().unwrap();
+    assert_eq!(result["role"], "user");
+    assert!(result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["type"] == "tool_result" && b["tool_use_id"] == "tool_synthetic"));
+}
