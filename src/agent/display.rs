@@ -105,8 +105,10 @@ pub fn format_duration(duration_ms: u64) -> String {
 /// Best-effort terminal width. `COLUMNS` is honoured even when stdout is piped,
 /// which keeps snapshots and non-TTY capture deterministic.
 pub fn terminal_width() -> usize {
-    crossterm::terminal::size()
-        .ok()
+    std::io::stdout()
+        .is_terminal()
+        .then(crossterm::terminal::size)
+        .and_then(Result::ok)
         .map(|(w, _)| w as usize)
         .filter(|w| *w >= 20)
         .or_else(|| {

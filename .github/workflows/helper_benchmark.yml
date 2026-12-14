@@ -1,0 +1,27 @@
+name: Helper process benchmark
+on:
+  pull_request:
+    paths:
+      - scripts/helper_benchmark.py
+      - .github/workflows/helper_benchmark.yml
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build baseline and candidate
+        run: |
+          git worktree add /tmp/bashcrab-baseline 84f3aed
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked --manifest-path /tmp/bashcrab-baseline/Cargo.toml --bin bashcrab
+          cp target/release/bashcrab /tmp/bashcrab-before
+          cargo build --release --locked --bin bashcrab
+      - name: Compare mock steps
+        run: python3 scripts/helper_benchmark.py /tmp/bashcrab-before "$PWD/target/release/bashcrab" | tee helper-benchmark.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-benchmark
+          path: helper-benchmark.md
