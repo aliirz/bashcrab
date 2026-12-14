@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::{Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
 use wiremock::{
