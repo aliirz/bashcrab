@@ -61,8 +61,16 @@ impl Editor {
             text,
             rows: 0,
             cursor_row: 0,
-            width: (width as usize).max(8),
-            height: (height as usize).max(3),
+            width: if width == 0 {
+                80
+            } else {
+                (width as usize).max(8)
+            },
+            height: if height == 0 {
+                24
+            } else {
+                (height as usize).max(3)
+            },
             history: crate::prompt_user::load_file_history(
                 &crate::prompt_user::interactive_history_path(),
             ),

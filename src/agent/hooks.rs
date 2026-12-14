@@ -755,7 +755,7 @@ fn atty_stdin() -> bool {
 #[async_trait]
 impl UiSink for PlainUi {
     fn wants_live_output(&self) -> bool {
-        self.caps.interactive && self.spinner.is_some()
+        self.caps.interactive && (self.conversation || self.spinner.is_some())
     }
 
     fn on_step(&mut self, next_call: u64, cost: f64) {
