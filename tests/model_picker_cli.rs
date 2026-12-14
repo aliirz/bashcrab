@@ -265,6 +265,10 @@ impl Terminal {
         let restored = tcgetattr(&self.master).unwrap();
         assert_eq!(restored, self.original, "terminal attributes not restored");
         assert!(!self.text().contains(MODEL_KEY), "credential echoed");
+        assert!(
+            !self.text().contains("\x1b[?1049h"),
+            "picker entered alternate screen"
+        );
     }
 }
 

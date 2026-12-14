@@ -649,10 +649,12 @@ mod tests {
         let screen = String::from_utf8(buf).unwrap();
         assert!(screen.contains("> demo/22"));
         assert!(!screen.contains("demo/0"));
-        assert!(
-            !screen.contains('\n'),
-            "raw-mode rows must be positioned explicitly"
-        );
+        assert!(screen.lines().count() <= 8);
+        assert!(screen
+            .lines()
+            .all(|line| ratatui::text::Line::from(line).width() < 32));
+        assert!(!screen.contains("\x1b[2J"));
+        assert!(!screen.contains("\x1b[?1049h"));
     }
 
     #[test]

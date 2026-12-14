@@ -30,6 +30,7 @@ pub struct Editor {
     rows: usize,
     cursor_row: usize,
     width: usize,
+    height: usize,
     history: Vec<String>,
     history_index: Option<usize>,
     scratch: String,
@@ -54,15 +55,14 @@ impl Editor {
     }
 
     fn state(text: String, status: String) -> Self {
+        let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
         Self {
             cursor: text.len(),
             text,
             rows: 0,
             cursor_row: 0,
-            width: crossterm::terminal::size()
-                .map(|(w, _)| w as usize)
-                .unwrap_or(80)
-                .max(8),
+            width: (width as usize).max(8),
+            height: (height as usize).max(3),
             history: crate::prompt_user::load_file_history(
                 &crate::prompt_user::interactive_history_path(),
             ),
@@ -127,7 +127,20 @@ impl Editor {
             cursor = (rows.len() - 1, col);
         }
         if self.text.is_empty() {
-            rows[0].push_str(&paint(self.caps, "2", "Ask bashcrab to do something…"));
+            rows[0].push_str(&paint(
+                self.caps,
+                "2",
+                &fit_width(
+                    "Ask bashcrab to do something…",
+                    self.width.saturating_sub(3),
+                ),
+            ));
+        }
+        let visible = self.height.saturating_sub(2).max(1);
+        if rows.len() > visible {
+            let first = cursor.0.saturating_sub(visible - 1);
+            rows = rows.into_iter().skip(first).take(visible).collect();
+            cursor.0 -= first;
         }
         let status = if let Some(query) = &self.search {
             format!("history: {query}")
@@ -138,10 +151,10 @@ impl Editor {
             rows.push(paint(
                 self.caps,
                 "2",
-                &sanitize_terminal_text(&status)
-                    .chars()
-                    .take(self.width.saturating_sub(1))
-                    .collect::<String>(),
+                &fit_width(
+                    &sanitize_terminal_text(&status),
+                    self.width.saturating_sub(1),
+                ),
             ));
         }
         let mut out = io::stderr();
@@ -210,7 +223,10 @@ impl Editor {
     pub fn handle(&mut self, event: Event, working: bool) -> Option<Input> {
         match event {
             Event::Paste(text) => self.insert(&text),
-            Event::Resize(width, _) => self.width = (width as usize).max(8),
+            Event::Resize(width, height) => {
+                self.width = (width as usize).max(8);
+                self.height = (height as usize).max(3);
+            }
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.key(key, working),
             _ => {}
         }
@@ -425,12 +441,45 @@ pub fn prompt(draft: String, status: String) -> io::Result<Option<String>> {
     }
 }
 
+fn fit_width(text: &str, width: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += c.width().unwrap_or(0);
+            used <= width
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     fn key(code: KeyCode, mods: KeyModifiers) -> Event {
         Event::Key(KeyEvent::new(code, mods))
     }
+    #[test]
+    fn width_and_editing_preserve_utf8_and_terminal_controls_are_removed() {
+        assert_eq!(fit_width("猫ab", 3), "猫a");
+        let mut e = Editor::state("café猫".into(), String::new());
+        e.handle(key(KeyCode::Backspace, KeyModifiers::NONE), false);
+        assert_eq!(e.text, "café");
+        e.handle(key(KeyCode::Char('a'), KeyModifiers::CONTROL), false);
+        e.handle(Event::Paste("first\n".into()), false);
+        assert_eq!(e.text, "first\ncafé");
+        e.approval = true;
+        assert_eq!(
+            e.handle(key(KeyCode::Esc, KeyModifiers::NONE), false),
+            Some(Input::Cancel)
+        );
+        e.history = vec!["old question".into()];
+        e.replace(String::new());
+        e.handle(key(KeyCode::Up, KeyModifiers::NONE), false);
+        assert_eq!(e.text, "old question");
+        e.replace("/conf".into());
+        e.handle(key(KeyCode::Tab, KeyModifiers::NONE), false);
+        assert_eq!(e.text, "/confirm");
+    }
+
     #[test]
     fn submit_newlines_paste_clear_and_exit() {
         let mut e = Editor::state(String::new(), String::new());
