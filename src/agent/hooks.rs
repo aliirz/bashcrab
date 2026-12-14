@@ -169,6 +169,8 @@ pub trait UiSink: Send {
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision;
 
+    fn set_conversation(&mut self, _enabled: bool) {}
+
     /// Input failures must escape after the agent saves its trajectory.
     fn input_error(&self) -> Option<&str> {
         None
@@ -314,6 +316,7 @@ pub struct PlainUi {
     model_name: String,
     model_picker: Option<Arc<dyn ModelPicker>>,
     selected_model: Option<String>,
+    conversation: bool,
 }
 
 impl PlainUi {
@@ -353,6 +356,7 @@ impl PlainUi {
             model_name: String::new(),
             model_picker: None,
             selected_model: None,
+            conversation: false,
         }
     }
 
@@ -452,6 +456,14 @@ impl PlainUi {
     /// it a second time when the same step later emits RunFinished.
     pub fn show_pending_submission(&mut self, submission: &str) {
         self.stop_status();
+        if self.conversation {
+            self.pending_thought = None;
+            if !self.answer_shown && !submission.trim().is_empty() {
+                self.print_lines(&display::markdown_lines(submission, self.caps));
+                self.answer_shown = true;
+            }
+            return;
+        }
         if !submission.trim().is_empty() {
             self.flush_pending_thought();
         }
@@ -634,11 +646,18 @@ impl UiSink for PlainUi {
                 self.risk_shown = false;
                 self.print_lines(&[format!(
                     "{} {task}",
-                    display::paint(self.caps, "2", "task:")
+                    display::paint(
+                        self.caps,
+                        if self.conversation { "1" } else { "2" },
+                        if self.conversation { ">" } else { "task:" }
+                    )
                 )]);
             }
             AgentEvent::QueryStarted { step, cost } => {
                 self.stop_status();
+                if self.conversation {
+                    self.answer_shown = false;
+                }
                 self.n_calls = step;
                 self.cost = cost;
                 self.spinner = Spinner::start(self.caps, "thinking");
@@ -655,6 +674,7 @@ impl UiSink for PlainUi {
                     // Observations are rendered once by CommandFinished, never
                     // as raw JSON here.
                     "tool" | "exit" => {}
+                    "system" | "user" if self.conversation => {}
                     _ => {
                         let text = content.trim_end();
                         if !text.is_empty() {
@@ -1017,12 +1037,22 @@ impl UiSink for PlainUi {
         }
     }
 
+    fn set_conversation(&mut self, enabled: bool) {
+        self.conversation = enabled;
+    }
+
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
         // mini `_check_for_new_task_or_submit` with slash handling.
         self.show_pending_submission(submission);
         loop {
             // D060
-            print!("Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> ");
+            if self.conversation {
+                print!("> ");
+            } else {
+                print!(
+                    "Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> "
+                );
+            }
             let _ = io::stdout().flush();
             let Some(raw) = self.read_line(true) else {
                 return ConfirmDecision::Quit;
