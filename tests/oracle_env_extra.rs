@@ -7,18 +7,18 @@ use bashcrab::env::{
 };
 
 #[test]
-fn bubblewrap_config_defaults_match_mini() {
+fn bubblewrap_config_defaults() {
     let c = BubblewrapEnvironmentConfig::default();
-    assert_eq!(c.timeout, 30);
+    assert_eq!(c.timeout, 120);
     assert_eq!(c.executable, "bwrap");
     assert!(c.wrapper_args.iter().any(|a| a == "--unshare-user-try"));
     assert!(c.wrapper_args.iter().any(|a| a == "--new-session"));
 }
 
 #[test]
-fn singularity_config_defaults_match_mini() {
+fn singularity_config_defaults() {
     let c = SingularityEnvironmentConfig::default();
-    assert_eq!(c.timeout, 30);
+    assert_eq!(c.timeout, 120);
     assert_eq!(c.sandbox_build_retries, 3);
     assert!(c.global_args.contains(&"--quiet".into()));
     assert!(c.exec_args.iter().any(|a| a == "--fakeroot"));
@@ -28,7 +28,7 @@ fn singularity_config_defaults_match_mini() {
 fn remote_swerex_config_defaults() {
     let c = RemoteEnvironmentConfig::default();
     assert!(!c.host.is_empty());
-    assert_eq!(c.timeout, 30);
+    assert_eq!(c.timeout, 120);
     assert_eq!(c.startup_timeout, 60);
 }
 
