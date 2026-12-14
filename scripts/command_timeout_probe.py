@@ -11,7 +11,7 @@ for command, requested, cap, expected in [('echo before; sleep 60; echo complete
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         config = root / 'config.yaml'; output = root / 'trajectory.json'
-        config.write_text(json.dumps({'agent': {'system_template': 'fixture', 'instance_template': '{{task}}', 'cost_limit': 0, 'confirm_exit': False, 'max_command_timeout': cap}, 'model': {'model_class': 'deterministic', 'model_name': 'fixture', 'outputs': [{'content': '', 'extra': {'actions': [{'command': command, 'timeout': requested}]}}, {'content': '', 'extra': {'actions': [{'command': 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'}]}}]}}))
+        config.write_text(json.dumps({'agent': {'system_template': 'fixture', 'instance_template': '{{task}}', 'cost_limit': 0, 'confirm_exit': False, 'max_command_timeout': cap}, 'model': {'model_class': 'deterministic_toolcall', 'model_name': 'fixture', 'outputs': [{'content': '', 'extra': {'actions': [{'command': command, 'timeout': requested}]}}, {'content': '', 'extra': {'actions': [{'command': 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'}]}}]}}))
         result = subprocess.run([probe_binary(), '--no-tui', '-y', '-t', 'timeout fixture', '-c', str(config), '-o', str(output)], env=synthetic_env(root), capture_output=True, text=True, timeout=75)
         assert result.returncode == 0, result.stderr
         data = json.loads(output.read_text())
