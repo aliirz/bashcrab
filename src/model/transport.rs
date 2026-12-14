@@ -45,7 +45,12 @@ impl HttpTransport for SharedTransport {
         request: http::Request<Bytes>,
     ) -> TransportFuture<'a, Result<TransportResponse, TransportError>> {
         Box::pin(async move {
-            let tls = request.uri().scheme_str() == Some("https");
+            // HTTP destinations may still use TLS to an HTTPS proxy.
+            let tls = request.uri().scheme_str() == Some("https")
+                || ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+                    .iter()
+                    .filter_map(|key| std::env::var(key).ok())
+                    .any(|value| value.to_ascii_lowercase().starts_with("https://"));
             let request = reqwest_transport::Request::try_from(request)
                 .map_err(|error| TransportError::failed(error.to_string()))?;
             let response = self

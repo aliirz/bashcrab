@@ -21,6 +21,7 @@ jobs:
           cargo clean --release -p bashcrab
           cargo build --release --locked --bin bashcrab
       - name: Compare mock steps
+        shell: bash
         run: python3 scripts/model_transport_probe.py /tmp/bashcrab-before "$PWD/target/release/bashcrab" | tee model-transport-benchmark.md
       - uses: actions/upload-artifact@v4
         with:
