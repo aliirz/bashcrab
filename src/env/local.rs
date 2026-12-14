@@ -173,6 +173,17 @@ impl std::fmt::Display for ExecError {
     }
 }
 
+// Cancellation (for example SIGTERM final-save) must reap the whole group,
+// not just the shell killed by tokio::process::Child's drop handler.
+struct CommandGroup(Option<u32>);
+impl Drop for CommandGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            let _ = killpg(Pid::from_raw(pid as i32), Signal::SIGKILL);
+        }
+    }
+}
+
 async fn run_with_timeout(
     interpreter: &str,
     command: &str,
@@ -212,6 +223,7 @@ async fn run_with_timeout(
     })?;
 
     let pid = child.id();
+    let mut group = CommandGroup(pid);
     let mut stdout = child.stdout.take().expect("stdout piped");
 
     let mut stdout_task = tokio::spawn(async move {
@@ -250,6 +262,7 @@ async fn run_with_timeout(
     };
     match waited {
         Some(Ok(Ok((status, out)))) => {
+            group.0 = None;
             let combined = String::from_utf8_lossy(&out).into_owned();
             let returncode = status.code().unwrap_or_else(|| {
                 #[cfg(unix)]
@@ -278,6 +291,7 @@ async fn run_with_timeout(
             if let Some(id) = pid {
                 let _ = killpg(Pid::from_raw(id as i32), Signal::SIGKILL);
             }
+            group.0 = None;
             let _ = child.start_kill();
             let _ = child.wait().await;
             let out = stdout_task.await.unwrap_or_default();

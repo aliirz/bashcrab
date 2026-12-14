@@ -153,3 +153,95 @@ mod tests {
         assert_eq!(v["trajectory_format"], "mini-swe-agent-1.1");
     }
 }
+
+/// Append-only checkpoints. Each line contains only newly completed messages
+/// plus the current metadata. A torn final line can be discarded after a crash.
+pub struct TrajectoryJournal {
+    file: std::fs::File,
+    saved_messages: usize,
+}
+
+impl TrajectoryJournal {
+    pub fn create(path: &Path) -> crate::error::Result<Self> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        Ok(Self {
+            file: std::fs::File::create(path)?,
+            saved_messages: 0,
+        })
+    }
+
+    pub fn checkpoint(
+        &mut self,
+        metadata: &Trajectory,
+        messages: &[Message],
+    ) -> crate::error::Result<()> {
+        use std::io::Write;
+        #[derive(Serialize)]
+        struct Record<'a> {
+            from: usize,
+            info: &'a TrajectoryInfo,
+            trajectory_format: &'a str,
+            messages: &'a [Message],
+        }
+        let from = self.saved_messages.min(messages.len());
+        let record = Record {
+            from,
+            info: &metadata.info,
+            trajectory_format: &metadata.trajectory_format,
+            messages: &messages[from..],
+        };
+        let mut bytes = serde_json::to_vec(&record)?;
+        bytes.push(b'\n');
+        self.file.write_all(&bytes)?;
+        self.saved_messages = messages.len();
+        Ok(())
+    }
+}
+
+impl Trajectory {
+    /// Recover all complete checkpoints, ignoring only an incomplete final line.
+    pub fn recover_journal(path: &Path) -> crate::error::Result<Self> {
+        use std::io::BufRead;
+        #[derive(Deserialize)]
+        struct Record {
+            from: usize,
+            info: TrajectoryInfo,
+            trajectory_format: String,
+            messages: Vec<Message>,
+        }
+        let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
+        let mut messages = Vec::new();
+        let mut latest = None;
+        loop {
+            let mut bytes = Vec::new();
+            if reader.read_until(b'\n', &mut bytes)? == 0 || bytes.last() != Some(&b'\n') {
+                break;
+            }
+            let record: Record = serde_json::from_slice(&bytes)?;
+            if record.from > messages.len() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "journal has a message gap",
+                )
+                .into());
+            }
+            messages.truncate(record.from);
+            messages.extend(record.messages);
+            latest = Some((record.info, record.trajectory_format));
+        }
+        let (info, trajectory_format) = latest.ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "journal has no complete checkpoints",
+            )
+        })?;
+        Ok(Self {
+            info,
+            messages,
+            trajectory_format,
+            instance_id: None,
+        })
+    }
+}
