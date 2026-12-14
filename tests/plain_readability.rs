@@ -852,7 +852,8 @@ fn repeated_command_nudge_shows_once_on_screen_and_in_observation() {
         .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    let note = "You've run this exact command 3 times in a row with the same result; change approach";
+    let note =
+        "You've run this exact command 3 times in a row with the same result; change approach";
     assert_eq!(stdout.matches(note).count(), 1, "{stdout}");
 
     let traj: serde_json::Value =
