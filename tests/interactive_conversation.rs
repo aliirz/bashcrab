@@ -154,7 +154,10 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
         .unwrap()
         .starts_with("You are bashcrab"));
     let system = messages[0]["content"].as_str().unwrap();
-    assert!(system.contains(&format!("<cwd>{}</cwd>", home.path().display())));
+    assert!(system.contains(&format!(
+        "<cwd>{}</cwd>",
+        home.path().canonicalize().unwrap().display()
+    )));
     assert!(system.contains("<project_context>"));
     assert!(system.contains("Local synthetic {{literal}} instructions"));
     assert!(
