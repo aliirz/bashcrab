@@ -94,13 +94,12 @@ def task_typing_probe(binary=None):
         launch = [binary or probe_binary()]
         child = Terminal(launch, env)
         try:
-            child.wait('What do you want to do?')
             child.wait('Submit message:')
             # The completion gate is deliberately independent of how the editor
             # draws the text (incremental echo vs. repainting a row).
             child.send(b'pull latest\x1b')
             child.wait('[Esc armed')
-            draft = child.output.split(b'What do you want to do?', 1)[1]
+            draft = child.output
             assert draft.count(b'Submit message:') == 1, f'toolbar printed {draft.count(b"Submit message:")} times'
             assert draft.count(b'\n') < 8, f'typing one line appended {draft.count(bytes([10]))} screen rows'
             assert b'Loading global config from' not in child.output and b'Building agent config from specs' not in child.output
