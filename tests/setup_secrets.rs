@@ -492,7 +492,6 @@ fn piped_input_ignores_tty_hint_and_blank_preserves_stored_key() {
 #[test]
 fn first_run_with_configured_deterministic_model_needs_no_credentials_or_picker() {
     let mut terminal = Terminal::first_run();
-    terminal.expect("Building agent config from specs");
     terminal.expect("✓ Submitted");
     terminal.finish(true);
 

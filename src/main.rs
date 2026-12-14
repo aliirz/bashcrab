@@ -189,8 +189,17 @@ async fn run_cli() -> Result<()> {
 
     // A bare terminal launch goes straight to task entry. Keep the diagnostic
     // preamble for explicit CLI invocations (including help), pipes and CI.
-    let bare_terminal =
-        std::env::args_os().len() == 1 && io::stdin().is_terminal() && io::stdout().is_terminal();
+    let terminal_session = io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && io::stderr().is_terminal()
+        && std::env::var("TERM").as_deref() != Ok("dumb");
+    let bare_terminal = terminal_session
+        && !std::env::args().skip(1).any(|arg| {
+            matches!(
+                arg.as_str(),
+                "run" | "config" | "--help" | "-h" | "--version" | "-V"
+            )
+        });
     if bare_terminal {
         ensure_global_config_dir()?;
     } else {
@@ -286,6 +295,16 @@ async fn run_cli() -> Result<()> {
     if !interactive_agent {
         config.agent.mode = "yolo".into();
         config.agent.confirm_exit = false;
+    }
+    let conversation = terminal_session
+        && interactive_agent
+        && cli.command.is_none()
+        && cli.config.is_empty()
+        && std::env::var_os("BASHCRAB_MINI_CONFIG_PATH").is_none()
+        && std::env::var_os("MSWEA_MINI_CONFIG_PATH").is_none();
+    if conversation {
+        config.agent.system_template = bashcrab::config::INTERACTIVE_SYSTEM_TEMPLATE.into();
+        config.agent.instance_template = "{{task}}".into();
     }
     // Interactive first-run uses the live picker when the model is truly
     // missing. Explicit `-m`, config, and env selections always win, and pipes,
@@ -394,6 +413,7 @@ async fn run_cli() -> Result<()> {
             mode,
             config.agent.confirm_exit,
             &task,
+            conversation,
         )
         .await
     } else {
@@ -420,6 +440,9 @@ async fn run_cli() -> Result<()> {
         };
         let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, ui);
         agent.set_interactive(interactive_agent);
+        if conversation {
+            agent.enable_conversation();
+        }
         if can_use_live_picker {
             agent.enable_model_picker();
         }
@@ -454,9 +477,8 @@ async fn read_multiline_task(
     allow_model_picker: bool,
 ) -> Result<String> {
     loop {
-        eprintln!("What do you want to do?");
-        if allow_model_picker {
-            eprintln!("/model to change your default model");
+        if !allow_model_picker {
+            eprintln!("What do you want to do?");
         }
         let task = bashcrab::prompt_user::task_prompt(allow_model_picker)?
             .trim()
@@ -475,7 +497,6 @@ async fn read_multiline_task(
         if task.is_empty() {
             bail!("no task provided");
         }
-        eprintln!("Got that, thanks!");
         return Ok(task);
     }
 }
@@ -547,6 +568,7 @@ async fn run_with_tui(
     mode: InteractiveMode,
     confirm_exit: bool,
     task: &str,
+    conversation: bool,
 ) -> Result<std::collections::HashMap<String, String>> {
     let model_name = model
         .get_template_vars()
@@ -571,6 +593,9 @@ async fn run_with_tui(
     let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
     let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
     agent.set_interactive(true);
+    if conversation {
+        agent.enable_conversation();
+    }
     agent.enable_model_picker();
     agent.run(task).await.map_err(Into::into)
 }

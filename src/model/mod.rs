@@ -2,6 +2,7 @@
 
 mod anthropic_utils;
 mod cache_control;
+mod conversation;
 mod cost_registry;
 mod factory;
 mod global_stats;
@@ -370,6 +371,17 @@ pub trait Model: Send + Sync {
     /// On success, returns an assistant [`Message`] with parsed `extra.actions`.
     /// On format errors, returns [`AgentFlowError::Format`].
     async fn query(&self, messages: &[Message]) -> std::result::Result<Message, AgentFlowError>;
+
+    /// Accept a complete prose answer in the interactive coding conversation.
+    async fn query_conversation(
+        &self,
+        messages: &[Message],
+    ) -> std::result::Result<Message, AgentFlowError> {
+        match self.query(messages).await {
+            Err(error @ AgentFlowError::Format { .. }) => conversation::reply(&error).ok_or(error),
+            result => result,
+        }
+    }
 
     /// Render observation messages from execution outputs.
     ///

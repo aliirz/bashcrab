@@ -109,6 +109,7 @@ pub struct DefaultAgent {
     ui: Box<dyn UiSink>,
     ctrl_c_seen: u32,
     interactive: bool,
+    conversation: bool,
     config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
     model_picker_enabled: bool,
     journal: Option<crate::trajectory::TrajectoryJournal>,
@@ -137,6 +138,7 @@ impl DefaultAgent {
             ui,
             ctrl_c_seen: 0,
             interactive: false,
+            conversation: false,
             config_provider: None,
             model_picker_enabled: false,
             journal: None,
@@ -162,6 +164,12 @@ impl DefaultAgent {
     /// Identify the CLI InteractiveAgent separately from the library/batch DefaultAgent.
     pub fn set_interactive(&mut self, interactive: bool) {
         self.interactive = interactive;
+    }
+
+    /// Enable plain-text turns without changing batch/benchmark semantics.
+    pub fn enable_conversation(&mut self) {
+        self.conversation = true;
+        self.ui.set_conversation(true);
     }
 
     /// Enable the in-session `/model` picker.
@@ -468,6 +476,13 @@ impl DefaultAgent {
             Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
         } else {
             match self.query().await {
+                Ok(message)
+                    if self.conversation
+                        && message.extra.actions.as_ref().is_none_or(Vec::is_empty)
+                        && !message.content_str().trim().is_empty() =>
+                {
+                    self.finish_turn(&message.content_str()).await
+                }
                 Ok(message) => self.execute_actions(message).await,
                 Err(e) => Err(e),
             }
@@ -500,6 +515,40 @@ impl DefaultAgent {
             ));
         }
         result
+    }
+
+    async fn finish_turn(&mut self, answer: &str) -> std::result::Result<(), AgentFlowError> {
+        self.save_checkpoint()
+            .map_err(|e| AgentFlowError::fatal(e.exception_name(), e.to_string(), ""))?;
+        if !self.config.confirm_exit {
+            return Err(AgentFlowError::submitted(Message::exit(
+                "",
+                answer,
+                "Submitted",
+            )));
+        }
+        let decision = self.ui.on_agent_wants_to_finish(answer).await;
+        if self.ui.input_error().is_some() || ctrl_c_count() != self.ctrl_c_seen {
+            return Err(self.input_failure());
+        }
+        match decision {
+            ConfirmDecision::Instruct(task)
+            | ConfirmDecision::Reject(task)
+            | ConfirmDecision::Edit(task) => {
+                self.add_messages(vec![self.model.format_message("user", &task)]);
+                Ok(())
+            }
+            ConfirmDecision::SwitchToHuman => {
+                self.config.mode = InteractiveMode::Human;
+                self.ui.set_mode(InteractiveMode::Human);
+                Ok(())
+            }
+            _ => Err(AgentFlowError::submitted(Message::exit(
+                "",
+                answer,
+                "Submitted",
+            ))),
+        }
     }
 
     fn input_failure(&self) -> AgentFlowError {
@@ -599,7 +648,13 @@ impl DefaultAgent {
             _ = wait_for_ctrl_c(self.ctrl_c_seen) => {
                 Err(AgentFlowError::fatal("KeyboardInterrupt", "", ""))
             }
-            result = self.model.query(&self.messages) => result,
+            result = async {
+                if self.conversation {
+                    self.model.query_conversation(&self.messages).await
+                } else {
+                    self.model.query(&self.messages).await
+                }
+            } => result,
         };
         // A model's Tokio SIGINT subscriber can wake before our counter listener.
         // Consume that same signal before opening the interruption prompt; otherwise

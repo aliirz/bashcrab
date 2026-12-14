@@ -83,6 +83,10 @@ impl Drop for TerminalRestore {
 
 #[async_trait]
 impl UiSink for LedgerUi {
+    fn set_conversation(&mut self, enabled: bool) {
+        self.live_progress.set_conversation(enabled);
+    }
+
     fn on_step(&mut self, next_call: u64, cost: f64) {
         self.state.cost = cost;
         if self.state.pending.is_none() {

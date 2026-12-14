@@ -403,12 +403,12 @@ fn model_slash_at_initial_task_prompt_loops_and_applies_without_becoming_task() 
             ("OPENROUTER_API_KEY", MODEL_KEY),
         ],
     );
-    terminal.expect("What do you want to do?");
+    terminal.expect("Submit message:");
     let before_model = terminal.output.len();
     terminal.send("/model\r");
     terminal.expect_since("Select an OpenRouter model", before_model);
     terminal.send("\r");
-    terminal.expect_since("What do you want to do?", before_model);
+    terminal.expect_since("Submit message:", before_model);
     terminal.send("initial task");
     terminal.send("\u{1b}");
     let before_task_submit = terminal.output.len();

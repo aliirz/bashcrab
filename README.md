@@ -46,6 +46,8 @@ bashcrab
 
 If no model is configured, Bashcrab fetches OpenRouter's [live model list](https://openrouter.ai/api/v1/models). Type a model name or ID to filter, use the arrow keys, and press Enter to choose. If you haven't set `OPENROUTER_API_KEY`, Bashcrab asks for it without echoing it. Your choice is saved in your global Bashcrab config, not in the repository. The next launch uses that model without opening the picker or fetching the list.
 
+Terminal sessions use a short coding-assistant prompt. A plain-text answer returns to input; follow-ups keep the same conversation. `run`, piped invocations and explicit `-c` configurations keep their existing templates and explicit-submit behavior.
+
 To change the default, enter `/model` at the task, command approval, or finish prompt. Picking a model is not approval to run a command; your conversation continues. Press Esc to cancel without changing models. To override the default for just one launch:
 
 ```bash
