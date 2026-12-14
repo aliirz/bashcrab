@@ -518,6 +518,9 @@ impl DefaultAgent {
                 ));
             }
             if let Some(error) = self.ui.input_error() {
+                if error == "InteractiveExit" {
+                    return Err(self.input_failure());
+                }
                 return Err(AgentFlowError::fatal(error, "", error));
             }
             self.config.mode = self.ui.mode();
@@ -663,6 +666,9 @@ impl DefaultAgent {
     }
 
     fn input_failure(&self) -> AgentFlowError {
+        if self.ui.input_error() == Some("InteractiveExit") {
+            return AgentFlowError::submitted(Message::exit("", "", "Submitted"));
+        }
         let kind = if ctrl_c_count() != self.ctrl_c_seen {
             "KeyboardInterrupt"
         } else {

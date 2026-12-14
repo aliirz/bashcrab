@@ -503,7 +503,10 @@ impl PlainUi {
         loop {
             match editor.poll(false) {
                 Ok(Some(crate::terminal_input::Input::Submit(text))) => match text.trim() {
-                    "/quit" | "/exit" => return None,
+                    "/quit" | "/exit" => {
+                        self.input_error = Some("InteractiveExit");
+                        return None;
+                    }
                     "/yolo" | "/y" => {
                         self.set_mode(InteractiveMode::Yolo);
                         editor.status = self.status_line();
@@ -562,7 +565,10 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                     editor.replace(String::new());
                     let _ = editor.draw();
                 }
-                Ok(Some(crate::terminal_input::Input::Exit)) => return None,
+                Ok(Some(crate::terminal_input::Input::Exit)) => {
+                    self.input_error = Some("InteractiveExit");
+                    return None;
+                }
                 Ok(Some(crate::terminal_input::Input::Expand)) => {
                     let _ = editor.clear();
                     self.toggle_output();
@@ -1075,7 +1081,7 @@ impl UiSink for PlainUi {
                 self.approval = false;
                 self.prompt_hint.clear();
                 let Some(raw) = raw else {
-                    self.input_error = Some("EOFError");
+                    self.input_error.get_or_insert("EOFError");
                     return ConfirmDecision::Quit;
                 };
                 let text = raw.trim();
@@ -1598,7 +1604,7 @@ impl UiSink for PlainUi {
             return match self.read_conversation().await {
                 Some(text) => text,
                 None => {
-                    self.input_error = Some("KeyboardInterrupt");
+                    self.input_error.get_or_insert("KeyboardInterrupt");
                     String::new()
                 }
             };

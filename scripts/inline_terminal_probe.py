@@ -107,8 +107,12 @@ def run():
         try:
             mark = ready_after(child, '$ sleep 20')
             child.send(b'restored instruction\r'); child.wait('queued: restored instruction', mark)
-            child.send(b'\x03'); mark = child.wait('interrupted', mark)
-            child.wait('restored instruction', mark)
+            child.send(b'\x03'); child.wait('interrupted', mark)
+            deadline = time.monotonic() + 5
+            while clean(child.output).rfind('restored instruction') < clean(child.output).rfind('interrupted'):
+                assert time.monotonic() < deadline, clean(child.output)
+                time.sleep(.02)
+            mark = len(child.output)
             child.send(b'\r'); finish(child, mark)
             assert 'restored instruction' in json.dumps(server.requests[1]['messages'])
         finally: child.close()
