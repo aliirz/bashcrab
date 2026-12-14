@@ -1428,6 +1428,8 @@ mod tests {
         let mut msg = Message::user("obs output");
         let note = agent.take_time_budget_note().unwrap();
         append_observation_note(&mut msg, &note);
-        assert!(msg.get_content_string().starts_with("obs output\n[elapsed "));
+        assert!(msg
+            .get_content_string()
+            .starts_with("obs output\n[elapsed "));
     }
 }
