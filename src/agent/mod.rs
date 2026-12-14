@@ -8,6 +8,7 @@ mod interrupt;
 pub mod long_output;
 pub mod model_switch;
 mod risk;
+mod screen_output;
 pub mod slash;
 
 pub use change_diff::{
