@@ -328,7 +328,7 @@ async fn run_cli() -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     if picked_model.is_none() {
-        config.model.model_name = Some(model_name);
+        config.model.model_name = Some(model_name.clone());
     }
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
@@ -367,7 +367,14 @@ async fn run_cli() -> Result<()> {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
             } else {
-                read_multiline_task(&mut picked_model, can_use_live_picker, conversation).await?
+                read_multiline_task(
+                    &mut picked_model,
+                    can_use_live_picker,
+                    conversation,
+                    &mut config.agent.mode,
+                    &model_name,
+                )
+                .await?
             }
         }
     };
@@ -456,6 +463,8 @@ async fn read_multiline_task(
     picked_model: &mut Option<String>,
     allow_model_picker: bool,
     conversation: bool,
+    mode: &mut String,
+    model_name: &str,
 ) -> Result<String> {
     loop {
         if !allow_model_picker {
@@ -464,7 +473,12 @@ async fn read_multiline_task(
         let task = if conversation {
             match bashcrab::terminal_input::prompt(
                 String::new(),
-                "Enter send · Shift+Enter newline · /model".into(),
+                format!(
+                    "{} · {} · {} · Enter send · Ctrl+J newline",
+                    std::env::current_dir()?.display(),
+                    picked_model.as_deref().unwrap_or(model_name),
+                    mode
+                ),
             )? {
                 Some(text) => text,
                 None => std::process::exit(0),
@@ -474,6 +488,29 @@ async fn read_multiline_task(
         }
         .trim()
         .to_string();
+        if conversation {
+            match task.as_str() {
+                "/quit" | "/exit" => std::process::exit(0),
+                "/yolo" | "/y" => {
+                    *mode = "yolo".into();
+                    continue;
+                }
+                "/confirm" | "/c" => {
+                    *mode = "confirm".into();
+                    continue;
+                }
+                "/help" | "/h" => {
+                    eprintln!("/model · /yolo · /confirm · /output · /quit · !command · !!command (private)\nEnter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output");
+                    continue;
+                }
+                "/output" => continue,
+                text if text.starts_with("/model ") => {
+                    *picked_model = Some(text[7..].trim().into());
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if allow_model_picker && task == "/model" {
             match bashcrab::model_picker::pick_and_save().await {
                 Ok(Some(name)) => {

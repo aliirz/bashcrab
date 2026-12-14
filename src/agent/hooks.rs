@@ -335,6 +335,8 @@ pub struct PlainUi {
     approval: bool,
     prompt_hint: String,
     cwd_label: String,
+    work_label: &'static str,
+    status_updated: Instant,
 }
 
 impl PlainUi {
@@ -383,6 +385,8 @@ impl PlainUi {
             output_file: None,
             approval: false,
             prompt_hint: String::new(),
+            work_label: "thinking",
+            status_updated: Instant::now(),
             cwd_label: std::env::current_dir()
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
@@ -442,7 +446,7 @@ impl PlainUi {
             "{} · {} · {} · step {} · {} · {}s",
             self.cwd_label,
             self.model_name,
-            self.mode.as_str(),
+            self.mode.as_str().to_lowercase(),
             self.n_calls,
             display::format_cost(self.cost),
             self.run_started.elapsed().as_secs()
@@ -819,6 +823,7 @@ impl UiSink for PlainUi {
                 )]);
             }
             AgentEvent::QueryStarted { step, cost } => {
+                self.work_label = "thinking";
                 self.stop_status();
                 if self.conversation {
                     self.answer_shown = false;
@@ -866,6 +871,7 @@ impl UiSink for PlainUi {
                 }
             }
             AgentEvent::CommandExecuting { command, risk } => {
+                self.work_label = "running";
                 self.show_command(&command, Some(&risk));
                 // Long-running commands get the same transient status line as a
                 // model wait; CommandFinished erases it.
@@ -882,7 +888,6 @@ impl UiSink for PlainUi {
                     );
                     if let Some(editor) = &mut self.editor {
                         editor.status = status;
-                        let _ = editor.draw();
                     }
                 }
                 if let Some(spinner) = &self.spinner {
@@ -1390,6 +1395,14 @@ impl UiSink for PlainUi {
 
     async fn working_input(&mut self) {
         loop {
+            if self.status_updated.elapsed() >= Duration::from_millis(250) {
+                let status = format!("{} · {}", self.status_line(), self.work_label);
+                if let Some(editor) = &mut self.editor {
+                    editor.status = status;
+                    let _ = editor.draw();
+                }
+                self.status_updated = Instant::now();
+            }
             let input = match &mut self.editor {
                 Some(editor) => editor.poll(true).ok().flatten(),
                 None => std::future::pending().await,
