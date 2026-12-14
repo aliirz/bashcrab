@@ -216,11 +216,14 @@ impl DefaultAgent {
     fn effective_time_budget_seconds(&self) -> u64 {
         if self.config.time_budget_seconds > 0 {
             self.config.time_budget_seconds
+        } else if let Some(env_budget) = std::env::var("BASHCRAB_TIME_BUDGET_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            env_budget
         } else {
-            std::env::var("BASHCRAB_TIME_BUDGET_SECONDS")
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(0)
+            self.config.wall_time_limit_seconds
         }
     }
 
@@ -1610,5 +1613,36 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn time_budget_falls_back_to_wall_time_limit_seconds() {
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 300,
+            time_budget_seconds: 0,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        assert_eq!(agent.effective_time_budget_seconds(), 300);
+        let note = agent.take_time_budget_note().unwrap();
+        assert!(note.contains("of 5m budget"), "{note}");
+
+        // Explicit time_budget_seconds takes precedence over wall_time_limit_seconds.
+        agent.config.time_budget_seconds = 900;
+        assert_eq!(agent.effective_time_budget_seconds(), 900);
     }
 }
