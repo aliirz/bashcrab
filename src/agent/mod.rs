@@ -1667,6 +1667,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
@@ -1682,6 +1683,7 @@ mod tests {
         let actions = vec![Action {
             command: "echo hi".into(),
             tool_call_id: None,
+            timeout: None,
         }];
         let outputs = vec![crate::model::CommandOutput {
             output: "hi\n".into(),
@@ -1727,6 +1729,7 @@ mod tests {
             cost_limit: 0.0,
             wall_time_limit_seconds: 300,
             time_budget_seconds: 0,
+            max_command_timeout: 1800,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Yolo,
