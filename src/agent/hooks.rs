@@ -1069,11 +1069,12 @@ impl UiSink for PlainUi {
             loop {
                 let hint = if risk.requires_typed_confirm {
                     format!(
-                        "destructive: {} · y run · enter or text rejects",
+                        "destructive: {} · y+enter run · enter or text rejects",
                         risk.summary
                     )
                 } else {
-                    "enter run · reply rejects · a run all · e edit · ? keys".into()
+                    "enter run · reply rejects · a+enter run all · e+enter edit · ?+enter keys"
+                        .into()
                 };
                 self.approval = true;
                 self.prompt_hint = hint;

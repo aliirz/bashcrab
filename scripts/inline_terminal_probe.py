@@ -118,6 +118,33 @@ def run():
         finally: child.close()
         print('PASS Ctrl+C kills command and restores queued steering into editor')
 
+        child = launch(['for i in $(seq 1 40); do echo SYNTHETIC-LINE-$i; done'], ['-t', 'start', '-y'])
+        try:
+            ready_after(child, 'Synthetic answer complete.')
+            screen = clean(child.output)
+            assert '20 earlier lines' in screen and 'full output:' not in screen
+            assert '  SYNTHETIC-LINE-1\r' not in screen
+            mark = len(child.output); child.send(b'\x0f')
+            child.wait('  SYNTHETIC-LINE-1', mark)
+            mark = len(child.output); child.send(b'\x0f')
+            child.wait('collapsed; full output kept above', mark)
+            finish(child)
+            assert len(server.requests) == 2
+        finally: child.close()
+        print('PASS last-20 output preview, Ctrl+O expansion/collapse, no path noise')
+
+        marker = root / 'must-not-run'
+        child = launch([f'touch {marker}'], ['-t', 'start'])
+        try:
+            mark = child.wait('enter run'); child.send(b'\x1b')
+            child.wait('rejected; type the next instruction', mark)
+            assert not marker.exists()
+            child.send(b'explain instead\r'); finish(child, mark)
+            assert not marker.exists()
+            assert 'explain instead' in json.dumps(server.requests[1]['messages'])
+        finally: child.close()
+        print('PASS Escape rejects and pauses without executing pending command')
+
         marker = root / 'keep-me'; marker.write_text('keep')
         child = launch([f'rm -rf {marker}'], ['-t', 'start', '-y'])
         try:
