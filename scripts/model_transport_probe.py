@@ -14,7 +14,7 @@ from cli_parity_probe import synthetic_env
 class Provider(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.rfile.read(int(self.headers['Content-Length']))
-        body = json.dumps({'choices': [{'message': {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'done', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'})}}]}, 'finish_reason': 'tool_calls'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'cost': 0.01}}).encode()
+        body = json.dumps({'id': 'chatcmpl-fixture', 'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': '', 'tool_calls': [{'id': 'done', 'type': 'function', 'function': {'name': 'bash', 'arguments': json.dumps({'command': 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'})}}]}, 'finish_reason': 'tool_calls'}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1, 'cost': 0.01}}).encode()
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(body)
     def log_message(self, *_): pass
 
