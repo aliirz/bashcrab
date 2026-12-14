@@ -334,6 +334,7 @@ pub struct PlainUi {
     output_file: Option<PathBuf>,
     approval: bool,
     prompt_hint: String,
+    cwd_label: String,
 }
 
 impl PlainUi {
@@ -382,6 +383,9 @@ impl PlainUi {
             output_file: None,
             approval: false,
             prompt_hint: String::new(),
+            cwd_label: std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -435,7 +439,8 @@ impl PlainUi {
 
     fn status_line(&self) -> String {
         format!(
-            "{} · {} · step {} · {} · {}s",
+            "{} · {} · {} · step {} · {} · {}s",
+            self.cwd_label,
             self.model_name,
             self.mode.as_str(),
             self.n_calls,
@@ -485,6 +490,7 @@ impl PlainUi {
         let mut editor =
             crate::terminal_input::Editor::new(std::mem::take(&mut self.draft), self.status_line())
                 .ok()?;
+        let mut paused = false;
         editor.approval = self.approval;
         if !self.prompt_hint.is_empty() {
             editor.status = self.prompt_hint.clone();
@@ -508,6 +514,20 @@ impl PlainUi {
 Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/interrupt")]);
                         let _ = editor.draw();
                     }
+                    "/model" => {
+                        let _ = editor.clear();
+                        drop(editor);
+                        self.request_model_change().await;
+                        editor =
+                            crate::terminal_input::Editor::new(String::new(), self.status_line())
+                                .ok()?;
+                    }
+                    text if text.starts_with("/model ") => {
+                        let name = text.trim_start_matches("/model ").trim();
+                        self.selected_model = Some(name.into());
+                        self.model_name = name.into();
+                        editor.status = self.status_line();
+                    }
                     "/output" => {
                         let _ = editor.clear();
                         self.toggle_output();
@@ -518,9 +538,15 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                         self.print_lines(&["Use !command to run bash, or !!command to keep its output out of model context.".into()]);
                         let _ = editor.draw();
                     }
+                    _ if paused => {
+                        if !text.trim().is_empty() {
+                            return Some(format!("Command rejected. {text}"));
+                        }
+                    }
                     _ => return Some(text),
                 },
                 Ok(Some(crate::terminal_input::Input::Cancel)) => {
+                    paused = true;
                     self.approval = false;
                     editor.approval = false;
                     let _ = editor.clear();
@@ -630,8 +656,14 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
 
     fn print_lines(&self, lines: &[String]) {
         let mut out = io::stdout().lock();
+        let raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
         for line in lines {
-            let _ = writeln!(out, "{line}");
+            let line = if self.conversation {
+                monochrome(line)
+            } else {
+                line.clone()
+            };
+            let _ = write!(out, "{line}{}", if raw { "\r\n" } else { "\n" });
         }
         let _ = out.flush();
     }
@@ -884,7 +916,6 @@ impl UiSink for PlainUi {
                         .rev()
                         .collect::<Vec<_>>()
                         .join("\n");
-                    self.output_expanded = false;
                     let all: Vec<_> = output.lines().collect();
                     let mut preview = Vec::new();
                     if all.len() > 20 {
@@ -1279,7 +1310,12 @@ impl UiSink for PlainUi {
         );
         print!("New step limit: ");
         let _ = io::stdout().flush();
-        let Some(step_line) = self.read_line(false) else {
+        let line = if self.conversation {
+            self.read_conversation().await
+        } else {
+            self.read_line(false)
+        };
+        let Some(step_line) = line else {
             return LimitDecision::Error {
                 kind: self.input_error.unwrap_or("EOFError"),
                 message: String::new(),
@@ -1299,7 +1335,12 @@ impl UiSink for PlainUi {
         };
         print!("New cost limit: ");
         let _ = io::stdout().flush();
-        let Some(cost_line) = self.read_line(false) else {
+        let line = if self.conversation {
+            self.read_conversation().await
+        } else {
+            self.read_line(false)
+        };
+        let Some(cost_line) = line else {
             return LimitDecision::Error {
                 kind: self.input_error.unwrap_or("EOFError"),
                 message: String::new(),
@@ -1664,6 +1705,19 @@ fn is_trivial_closing_reply(text: &str) -> bool {
             .split_once(". ")
             .is_some_and(|(head, _)| !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit()));
     !has_markdown
+}
+
+/// Keep emphasis while removing semantic colours in the inline conversation.
+fn monochrome(line: &str) -> String {
+    static SGR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    SGR.get_or_init(|| regex::Regex::new(r"\x1b\[([0-9;]*)m").unwrap())
+        .replace_all(line, |caps: &regex::Captures<'_>| match &caps[1] {
+            "" | "0" => "\x1b[0m",
+            "1" => "\x1b[1m",
+            value if value.starts_with("1;") => "\x1b[1m",
+            _ => "\x1b[2m",
+        })
+        .into_owned()
 }
 
 #[cfg(test)]

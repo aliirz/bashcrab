@@ -426,7 +426,7 @@ async fn run_cli() -> Result<()> {
         if can_use_live_picker {
             agent.enable_model_picker();
         }
-        agent.run(&task).await.map_err(Into::into)
+        agent.run(&task).await.map_err(anyhow::Error::from)
     };
     // process::exit skips destructors. Wait on environment teardown on both
     // success and failure, without replacing the original status or error.
