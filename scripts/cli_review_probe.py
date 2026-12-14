@@ -106,7 +106,7 @@ def task_typing_probe(binary=None):
             assert b'Loading global config from' not in child.output and b'Building agent config from specs' not in child.output
             child.send(b'\r')
             child.done(); child.assert_restored()
-            traj = json.loads((root / 'last_mini_run.traj.json').read_text())
+            traj = json.loads((root / 'last_run.traj.json').read_text())
             assert traj['messages'][1]['content'] == 'pull latest', traj['messages'][1]
             print('PASS bare launch: typing pull latest stays in place, one hint, exact task submitted')
         finally:
@@ -119,7 +119,7 @@ def task_typing_probe(binary=None):
             child.send('one\rcafé猫!'.encode() + b'\x1b[D\x7f' + ' ✓'.encode() + b'\x1b')
             child.wait('[Esc armed')
             child.send(b'\r'); child.done(); child.assert_restored()
-            traj = json.loads((root / 'last_mini_run.traj.json').read_text())
+            traj = json.loads((root / 'last_run.traj.json').read_text())
             assert traj['messages'][1]['content'] == 'one\ncafé ✓!'
             print('PASS multiline UTF-8 edit: cursor and backspace preserve exact task')
         finally:

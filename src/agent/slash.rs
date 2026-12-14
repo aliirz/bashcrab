@@ -199,8 +199,8 @@ pub fn human_command_content(command: &str) -> String {
     format!("User command: \n```bash\n{command}\n```")
 }
 
-/// Last-run trajectory filename under the global config dir (exact mini name).
-pub const LAST_RUN_TRAJ_NAME: &str = "last_mini_run.traj.json";
+/// Last-run trajectory filename under the global config dir.
+pub const LAST_RUN_TRAJ_NAME: &str = "last_run.traj.json";
 
 #[cfg(test)]
 mod tests {

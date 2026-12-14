@@ -538,7 +538,7 @@ pub fn get_config_path(config_spec: &str) -> Result<PathBuf> {
 fn embedded_builtin_path(stem: &str) -> Option<PathBuf> {
     let text: Option<&str> = match stem {
         "default" | "builtin" => Some(include_str!("../config/default.yaml")),
-        "mini" => Some(include_str!("../config/mini.yaml")),
+        "mini" | "bashcrab" => Some(include_str!("../config/mini.yaml")),
         "mini_textbased" => Some(include_str!("../config/mini_textbased.yaml")),
         "swebench" => Some(include_str!("../config/benchmarks/swebench.yaml")),
         "swebench_backticks" => Some(include_str!("../config/benchmarks/swebench_backticks.yaml")),

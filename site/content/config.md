@@ -83,3 +83,5 @@ bashcrab uses your existing OpenRouter key, or asks for it with hidden input. Ty
 Keys and the default model live in a global `.env` file. They do not live in your checkout. `bashcrab-extra config path` prints the file. `config edit` opens it in `$EDITOR`. A value in the shell environment overrides the file.
 
 Rust callers can supply defaults and validation with the runtime config provider trait. See [`docs/CONFIG_PROVIDERS.md`](https://github.com/aliirz/bashcrab/blob/main/docs/CONFIG_PROVIDERS.md) on `main`.
+
+The default trajectory is `last_run.traj.json` in the Bashcrab global config directory (`-o` overrides it). A `full output:` link points to an exact private text copy of that command's output, retained for seven days; it never points into trajectory JSON.

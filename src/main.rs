@@ -54,7 +54,7 @@ struct Cli {
     /// Path to config files, filenames, or key-value pairs.
     ///
     /// IMPORTANT: If you set this option, the default config file will not be used.
-    /// So you need to explicitly set it e.g., with -c mini.yaml <other options>
+    /// So you need to explicitly set it e.g., with -c bashcrab.yaml <other options>
     ///
     /// Multiple configs will be recursively merged.
     ///
@@ -62,7 +62,7 @@ struct Cli {
     ///
     /// -c model.model_kwargs.temperature=0 You forgot to add the default config file! See above.
     ///
-    /// -c mini.yaml -c model.model_kwargs.temperature=0.5
+    /// -c bashcrab.yaml -c model.model_kwargs.temperature=0.5
     ///
     /// -c swebench.yaml agent.mode=yolo
     #[arg(short = 'c', long = "config", global = true)]
@@ -362,7 +362,7 @@ async fn run_cli() -> Result<()> {
         && std::io::IsTerminal::is_terminal(&std::io::stdin())
         && std::io::IsTerminal::is_terminal(&std::io::stdout());
 
-    // Default trajectory: under global config dir (mini: last_mini_run.traj.json).
+    // Default trajectory: under global config dir (mini: last_run.traj.json).
     if config.agent.output_path.is_none() {
         let dir = ensure_global_config_dir().unwrap_or_else(|_| global_config_dir());
         config.agent.output_path = Some(dir.join(LAST_RUN_TRAJ_NAME));
@@ -438,10 +438,10 @@ fn default_config_path() -> String {
     std::env::var("BASHCRAB_MINI_CONFIG_PATH")
         .or_else(|_| std::env::var("MSWEA_MINI_CONFIG_PATH"))
         .unwrap_or_else(|_| {
-            bashcrab::config::get_config_path("mini")
+            bashcrab::config::get_config_path("bashcrab")
                 .and_then(|p| p.canonicalize().map_err(Into::into))
                 .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| "mini.yaml".into())
+                .unwrap_or_else(|_| "bashcrab.yaml".into())
         })
 }
 
