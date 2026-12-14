@@ -28,10 +28,13 @@ for sig in (signal.SIGKILL, signal.SIGTERM):
             child.communicate(timeout=10)
             if sig == signal.SIGTERM:
                 assert final.exists()
-                assert json.loads(final.read_text())['info']['exit_status'] == 'SystemExit'
-            recovered = root / 'recovered.json'
-            subprocess.run(['python3', str(Path(__file__).with_name('recover_trajectory.py')), str(journal), str(recovered)], check=True)
-            data = json.loads(recovered.read_text())
+                assert not journal.exists()
+                data = json.loads(final.read_text())
+                assert data['info']['exit_status'] == 'SystemExit'
+            else:
+                recovered = root / 'recovered.json'
+                subprocess.run(['python3', str(Path(__file__).with_name('recover_trajectory.py')), str(journal), str(recovered)], check=True)
+                data = json.loads(recovered.read_text())
             assert any('completed-before-signal' in str(m.get('extra', {}).get('raw_output', '')) for m in data['messages']), data
             print(f'PASS {sig.name}: completed messages recovered')
         finally:
