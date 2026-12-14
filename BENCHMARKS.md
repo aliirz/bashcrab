@@ -131,3 +131,19 @@ These isolate harness overhead, not provider latency or scored task quality.
 | 100 | 14.466 | 3.305 | 11.162 |
 
 Source: https://github.com/aliirz/bashcrab/actions/runs/49195173380
+
+## Issue #47: shared lazy model transport
+
+Release Ubuntu CI, baseline `84f3aed` versus `3b78e4a`, synthetic localhost HTTP
+provider, one submit call per process, median of five fresh processes:
+
+| | wall time | platform CA loads |
+|---|---:|---:|
+| baseline | 38.512 ms | 2 |
+| shared transport | 33.640 ms | 0 |
+
+Source: https://github.com/aliirz/bashcrab/actions/runs/49195939276
+The mock completes a real liter-llm tool call. Debug logging counts store loads;
+HTTPS still uses normal verification and a reused TLS client. This measures
+startup overhead, not network latency or task scores. HTTP through an HTTPS
+proxy also retains normal certificate verification.
