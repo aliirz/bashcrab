@@ -57,6 +57,8 @@ for section in ROUTES:
         ):
             if asset not in html_plain:
                 errors.append(f'Overview missing product visual: {asset}')
+    if section == 'config' and '/img/agents-md.mp4' not in html_plain:
+        errors.append('config: missing clip agents-md')
     if section == 'terminal':
         for clip in ('approvals', 'destructive', 'steering', 'long-output'):
             if f'/img/{clip}.mp4' not in html_plain:

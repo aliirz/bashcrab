@@ -86,4 +86,10 @@ Rust callers can supply defaults and validation with the runtime config provider
 
 The default trajectory is `last_run.traj.json` in the Bashcrab global config directory (`-o` overrides it). A `full output:` link points to an exact private text copy of that command's output, retained for seven days; it never points into trajectory JSON.
 
+## Project instructions
+
+Put rules for the agent in `AGENTS.md` or `CLAUDE.md`. After your first message, bashcrab shows each file that it loaded on a `context:` line. The agent then follows the rules without a reminder in the task.
+
+{{ video(name="agents-md", width=1200, height=654, alt="tinyslug has an AGENTS.md file. After the first message, bashcrab shows the line: context: /home/demo/tinyslug/AGENTS.md. The task is to add a keep_underscores option. The agent changes slug.py and runs pytest -q. It does not edit tests/, and at the end it asks before it adds tests.", caption="AGENTS.md says: Run tests with pytest -q. Never edit files under tests/ without asking. The middle of this clip plays at 2.5× speed.") }}
+
 Interactive sessions automatically load one instruction file per directory: `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, then `CLAUDE.MD` in that order of preference, starting with the Bashcrab global config directory and then ancestors from root to the working directory. Canonical paths are deduplicated, each file is limited to 64 KiB, and the screen lists paths only; `run`, pipes and explicit `-c` benchmark/config files do not auto-load instructions.
