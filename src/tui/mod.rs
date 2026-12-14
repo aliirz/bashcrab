@@ -111,6 +111,10 @@ impl UiSink for LedgerUi {
         self.live_progress.on_format_error(count, limit);
     }
 
+    fn on_repeated_command(&mut self, note: &str) {
+        self.live_progress.on_repeated_command(note);
+    }
+
     fn supports_change_snapshots(&self) -> bool {
         true
     }
