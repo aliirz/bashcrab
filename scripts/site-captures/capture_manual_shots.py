@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Capture real bashcrab plain/Ledger/run frames for the manual (deterministic, no API keys).
+"""Capture the real `bashcrab run` frame for the manual (deterministic, no API keys).
+
+The interactive shots (hero, approvals, destructive gate, steering, long output)
+come from capture_media_shots.py with a real model; see README.md.
 
 Writes asciinema casts plus PNG/GIF stills under site/static/img/.
 """
@@ -151,101 +154,6 @@ def write_cast(path: Path, frames: list[tuple[float, str]], cols=COLS, rows=ROWS
     path.write_text("\n".join(lines) + "\n")
 
 
-def capture_plain(home: Path) -> str:
-    config = home / "plain.yaml"
-    traj = home / "plain.traj.json"
-    (home / "README.md").write_text(
-        "bashcrab — a bash-only coding agent.\nInspired by mini-swe-agent. Written in Rust.\n"
-    )
-    write_config(
-        config,
-        [
-            ("I will read the README without changing files.", "cat README.md"),
-            (
-                "The README describes bashcrab.",
-                "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo A bash-only coding agent.",
-            ),
-        ],
-        mode="confirm",
-    )
-    env = synthetic_env(home)
-    args = [
-        str(BINARY),
-        "-c",
-        str(config),
-        "-t",
-        "Which file introduces the project?",
-        "-o",
-        str(traj),
-        "--no-tui",
-    ]
-    child = Terminal(args, env)
-    try:
-        child.wait("Enter to confirm")
-        child.send(b"\r")
-        child.wait("Enter to confirm")
-        child.send(b"\r")
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            if b"Submitted" in child.output or b"trajectory:" in child.output:
-                break
-            time.sleep(0.05)
-        time.sleep(0.3)
-        return child.output.decode(errors="replace")
-    finally:
-        child.close()
-
-
-def capture_ledger(home: Path) -> tuple[str, str]:
-    config = home / "ledger.yaml"
-    traj = home / "ledger.traj.json"
-    (home / "src").mkdir(exist_ok=True)
-    (home / "src" / "main.rs").write_text("fn main() {}\n")
-    (home / "Cargo.toml").write_text(
-        '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n'
-    )
-    write_config(
-        config,
-        [
-            ("List the crate root before editing anything.", "ls -la"),
-            (
-                "Done.",
-                "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo listed",
-            ),
-        ],
-        mode="confirm",
-    )
-    env = synthetic_env(home)
-    args = [
-        str(BINARY),
-        "-c",
-        str(config),
-        "-t",
-        "List the crate root",
-        "-o",
-        str(traj),
-        "--tui",
-    ]
-    child = Terminal(args, env, cols=100, rows=30)
-    try:
-        child.wait("[Enter] run")
-        time.sleep(0.4)
-        mid = child.output.decode(errors="replace")
-        child.send(b"\r")
-        child.wait("[Enter] run")
-        time.sleep(0.25)
-        child.send(b"\r")
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            if b"Submitted" in child.output or child.process.poll() is not None:
-                break
-            time.sleep(0.05)
-        time.sleep(0.2)
-        return mid, child.output.decode(errors="replace")
-    finally:
-        child.close()
-
-
 def capture_run(home: Path) -> str:
     config = home / "run.yaml"
     traj = home / "run.traj.json"
@@ -362,33 +270,16 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
-        plain_home = base / "plain"
-        ledger_home = base / "ledger"
         run_home = base / "run"
-        plain_home.mkdir()
-        ledger_home.mkdir()
         run_home.mkdir()
 
-        print("capturing plain…")
-        plain = capture_plain(plain_home)
-        print("capturing ledger…")
-        ledger_mid, _ledger_full = capture_ledger(ledger_home)
         print("capturing run…")
         run = capture_run(run_home)
 
-        write_cast(OUT / "plain-scrollback.cast", frames_from_transcript(plain))
-        write_cast(OUT / "ledger-approval.cast", frames_from_transcript(ledger_mid, step=0.008))
         write_cast(OUT / "run-example.cast", frames_from_transcript(run))
-
-        (OUT / "plain-scrollback.txt").write_text(strip_ansi(plain))
-        (OUT / "ledger-approval.txt").write_text(strip_ansi(ledger_mid))
         (OUT / "run-example.txt").write_text(strip_ansi(run))
 
-        for cast_name, png_name, gif_name in (
-            ("plain-scrollback.cast", "plain-scrollback.png", "plain-scrollback.gif"),
-            ("ledger-approval.cast", "ledger-approval.png", "ledger-approval.gif"),
-            ("run-example.cast", "run-example.png", None),
-        ):
+        for cast_name, png_name, gif_name in (("run-example.cast", "run-example.png", None),):
             cast = OUT / cast_name
             png = OUT / png_name
             gif = (OUT / gif_name) if gif_name else None
@@ -397,17 +288,13 @@ def main():
                 render_with_agg(cast, png, gif)
             except Exception as err:
                 print(f"agg failed ({err}); using Pillow fallback for {png_name}")
-                label = {
-                    "plain-scrollback.png": "bashcrab (plain)",
-                    "ledger-approval.png": "bashcrab --tui (Ledger)",
-                    "run-example.png": "bashcrab run",
-                }[png_name]
+                label = "bashcrab run"
                 text = (OUT / png_name.replace(".png", ".txt")).read_text()
                 also_render_text_png(text, png, label)
 
         print("wrote:")
         for path in sorted(OUT.iterdir()):
-            if path.name.startswith(("plain", "ledger", "run")):
+            if path.name.startswith("run"):
                 print(f"  {path.relative_to(ROOT)} ({path.stat().st_size} bytes)")
 
 
