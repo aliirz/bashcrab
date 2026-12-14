@@ -1519,7 +1519,7 @@ mod tests {
 
     #[test]
     fn command_timeout_defaults_caps_and_remaining_wall_budget() {
-        let cfg = AgentConfig::from(crate::config::AgentSection::default());
+        let cfg = AgentConfig::from(&crate::config::AgentSection::default());
         let mut agent = DefaultAgent::new(
             Arc::new(NamedModel("fixture".into())),
             Arc::new(NoEnv),
