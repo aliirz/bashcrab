@@ -18,6 +18,7 @@ jobs:
           git worktree add /tmp/bashcrab-baseline 84f3aed
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" cargo build --release --locked --manifest-path /tmp/bashcrab-baseline/Cargo.toml --bin bashcrab
           cp target/release/bashcrab /tmp/bashcrab-before
+          cargo clean --release -p bashcrab
           cargo build --release --locked --bin bashcrab
       - name: Compare mock steps
         run: python3 scripts/helper_benchmark.py /tmp/bashcrab-before "$PWD/target/release/bashcrab" | tee helper-benchmark.md

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import statistics
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,15 @@ import time
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     env = dict(os.environ, HOME=tmp, BASHCRAB_GLOBAL_CONFIG_DIR=tmp, NO_COLOR='1', TERM='dumb')
+    helpers = root / 'helpers'
+    helpers.mkdir()
+    for name in ('uname', 'tput'):
+        executable = shutil.which(name)
+        wrapper = helpers / name
+        wrapper.write_text(f'#!/bin/sh\nprintf "%s\\n" "{name}" >> "$HELPER_LOG"\nexec {executable} "$@"\n')
+        wrapper.chmod(0o755)
+    env['PATH'] = str(helpers) + os.pathsep + env['PATH']
+    env['HELPER_LOG'] = str(root / 'helper-calls')
     print('| calls | baseline ms/step | candidate ms/step | saved ms/step |')
     print('|---:|---:|---:|---:|')
     for count in (20, 100):
@@ -26,4 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 subprocess.run([binary, '--no-tui', '-y', '-t', 'benchmark', '-c', str(config), '-o', str(root / 'traj.json')], env=env, cwd=tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
                 samples.append((time.perf_counter() - start) * 1000 / count)
             values.append(statistics.median(samples))
+            counts = (root / 'helper-calls').read_text().splitlines() if (root / 'helper-calls').exists() else []
+            print(f'helpers calls={count} binary={binary}: uname={counts.count("uname")} tput={counts.count("tput")} (five runs)', file=sys.stderr)
+            (root / 'helper-calls').unlink(missing_ok=True)
         print(f'| {count} | {values[0]:.3f} | {values[1]:.3f} | {values[0]-values[1]:.3f} |', flush=True)
