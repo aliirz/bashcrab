@@ -106,6 +106,7 @@ async fn g02_g34_http_400_invalid_model_retries_then_propagates() {
             step_limit: 0,
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: Some(traj.clone()),
         },

@@ -33,6 +33,8 @@ pub struct AgentSection {
     pub cost_limit: f64,
     #[serde(default)]
     pub wall_time_limit_seconds: u64,
+    #[serde(default)]
+    pub time_budget_seconds: u64,
     #[serde(default = "default_max_format_errors")]
     pub max_consecutive_format_errors: u32,
     #[serde(default)]
@@ -69,6 +71,7 @@ impl Default for AgentSection {
             step_limit: 0,
             cost_limit: default_cost_limit(),
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: default_max_format_errors(),
             output_path: None,
             mode: default_mode(),
@@ -249,6 +252,9 @@ impl AppConfig {
         }
         if other.agent.wall_time_limit_seconds != 0 {
             self.agent.wall_time_limit_seconds = other.agent.wall_time_limit_seconds;
+        }
+        if other.agent.time_budget_seconds != 0 {
+            self.agent.time_budget_seconds = other.agent.time_budget_seconds;
         }
         if other.agent.mode != default_mode() {
             self.agent.mode = other.agent.mode;

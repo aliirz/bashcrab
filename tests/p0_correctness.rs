@@ -93,6 +93,7 @@ async fn g02_auth_401_aborts_quickly() {
             step_limit: 0,
             cost_limit: 0.0,
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: Some(traj.clone()),
             mode: "yolo".into(),

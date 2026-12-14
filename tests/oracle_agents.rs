@@ -80,6 +80,7 @@ fn default_agent_new_exposes_template_vars() {
             step_limit: 3,
             cost_limit: 1.0,
             wall_time_limit_seconds: 0,
+            time_budget_seconds: 0,
             max_consecutive_format_errors: 3,
             output_path: None,
             mode: InteractiveMode::Confirm,
