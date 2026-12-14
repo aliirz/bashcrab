@@ -6,7 +6,7 @@ description = "Use bashcrab run for plain output. Save a trajectory. Read exit c
 
 <p class="lede"><code>bashcrab run</code> is the non-interactive entry point. It always prints plain output.</p>
 
-Omit `--tui` on an interactive task to get plain output by default. Plain output and unattended execution are separate. Pass `-y` to skip approval. Without `-y`, the agent asks before each command. Assistant replies show in scrollback before each approval. They stay after you finish.
+Interactive tasks use the inline editor. Unattended execution uses plain line output. Pass `-y` to skip approval. Without `-y`, the agent asks before each command. Assistant replies show in scrollback before each approval. They stay after you finish.
 
 {{ figure(src="/img/run-example.png", alt="Terminal output of bashcrab run with two steps, a submission line that says tests passed, and a Submitted summary with trajectory path.", caption="Unattended plain output from a deterministic fixture (`bashcrab run -y`).", width="985", height="680") }}
 
@@ -32,14 +32,13 @@ Common flags:
 | `-c` | Config overlay |
 | `-o` | Trajectory path |
 | `-y` | Yolo (no approval) |
-| `--tui` / `--no-tui` | Ledger or plain output |
 | `-l` / `--cost-limit` | Cost limit |
 | `--step-limit` | Step limit |
 | `--environment-class` | `local` or `docker` |
 
 Run `bashcrab --help` for the full list.
 
-Long output prints the first five lines and the last five lines. In a terminal, the run names a `full output:` path for the rest. Piped runs do not write that file. The file is a private `bashcrab-output-*` file in the system temp directory. Remove it after you read it. Set `NO_COLOR=1` to turn off colour.
+Long output prints the first five lines and the last five lines. In a terminal, the run names a `full output:` path for the rest. Piped runs do not write that file. Set `NO_COLOR=1` to turn off colour.
 
 ## Trajectories
 

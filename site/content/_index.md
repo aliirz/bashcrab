@@ -1,6 +1,6 @@
 +++
 title = "Overview"
-description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. The only tool is bash. Approve each command in plain scrollback or the Ledger TUI."
+description = "A bash-only coding agent written in Rust, inspired by mini-swe-agent. The only tool is bash. Approve commands in one scrolling terminal conversation."
 sort_by = "weight"
 +++
 
@@ -12,20 +12,22 @@ bashcrab is a bash-only coding agent. The only tool is bash.
 2. Read the command that bashcrab shows.
 3. Approve the command before it runs.
 
-Plain output is the default. Pass `--tui` to open the Ledger. In the Ledger you can edit the command or send a note before the command runs.
+Plain output is the default. Both old UI flags now select the same terminal interface. In the terminal you can edit the command or send a note before the command runs.
 
-{{ figure(src="/img/plain-scrollback.png", alt="Terminal transcript of bashcrab in plain mode: the agent proposes cat README.md, waits for Enter to confirm, then prints the README and submits a short answer.", caption="Plain scrollback from a deterministic fixture run. No API key. Each command waits for approval.", width="985", height="680") }}
+An illustrative conversation:
 
-<div class="transcript" data-reveal-transcript aria-label="Plain scrollback transcript">
-<pre><code><span class="line">── step 1 · $0.00 · 00:00 ──</span>
-<span class="line">I will read the README without changing files.</span>
-<span class="line">$ cat README.md</span>
-<span class="line">Execute 1 action(s)? Enter to confirm…</span>
-<span class="line">✓ 0 · 1 ms · 2 lines</span>
-<span class="line">  bashcrab - a bash-only coding agent.</span>
-<span class="line">  Inspired by mini-swe-agent. Written in Rust.</span>
-<span class="line">✓ Submitted · 2 steps</span></code></pre>
-</div>
+```text
+> Explain how this project is tested.
+
+I will read the README first.
+$ cat README.md
+  enter run · reply rejects · a+enter run all · e+enter edit
+  Tests: cargo test
+
+Run cargo test from the repository root.
+
+> Ask bashcrab to do something…
+```
 
 ## Build from source
 
@@ -53,13 +55,12 @@ and keep the source build as the option for tracking main. -->
 3. Type `/model` at the task prompt to open the model picker.
 
 ```sh
-bashcrab --tui -m openrouter/anthropic/claude-sonnet-4.5 \
+bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
   -t "Which file defines the CLI?"
 ```
 
-{{ figure(src="/img/ledger-approval.png", alt="bashcrab Ledger TUI with a pending-command card for cat README.md, a risk line that says looks safe, and a CONFIRM status bar showing step and cost.", caption="Ledger approval card (`bashcrab --tui`). The risk line marks known destructive patterns. It does not judge every command.", width="884", height="610") }}
 
-The default configuration asks the model for a bash tool call. Each command starts in its own shell. Approve commands in the [Ledger](@/ledger.md). Save a trajectory with an [unattended run](@/run.md).
+The default configuration asks the model for a bash tool call. Each command starts in its own shell. Approve commands in the [Interactive terminal](@/ledger.md). Save a trajectory with an [unattended run](@/run.md).
 
 ## Compare with mini-swe-agent
 
@@ -67,4 +68,4 @@ See [Compare](@/compare.md) for language, UI, environments, and cold-start numbe
 
 ## Manual
 
-[Install](@/install.md) · [Ledger](@/ledger.md) · [Unattended runs](@/run.md) · [Config](@/config.md) · [Cookbook](@/cookbook.md)
+[Install](@/install.md) · [Interactive terminal](@/ledger.md) · [Unattended runs](@/run.md) · [Config](@/config.md) · [Cookbook](@/cookbook.md)

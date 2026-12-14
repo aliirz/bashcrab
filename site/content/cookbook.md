@@ -4,7 +4,7 @@ weight = 5
 description = "Run the hello_world example. Mix text fences, Docker, and template variables."
 +++
 
-<p class="lede">The <code>hello_world</code> example runs the agent loop without the Ledger.</p>
+<p class="lede">The <code>hello_world</code> example runs the agent loop without the interactive editor.</p>
 
 The example uses a model, a local execution environment, and a plain UI.
 

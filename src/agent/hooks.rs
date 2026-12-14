@@ -9,7 +9,7 @@ use crate::agent::slash::{
 };
 use crate::agent::InteractiveMode;
 use async_trait::async_trait;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -170,6 +170,15 @@ pub trait UiSink: Send {
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision;
 
     fn set_conversation(&mut self, _enabled: bool) {}
+    fn show_answer(&mut self, _answer: &str) {}
+    fn begin_work(&mut self) {}
+    fn end_work(&mut self) {}
+    fn take_steering(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    async fn working_input(&mut self) {
+        std::future::pending::<()>().await
+    }
 
     /// Input failures must escape after the agent saves its trajectory.
     fn input_error(&self) -> Option<&str> {
@@ -317,6 +326,18 @@ pub struct PlainUi {
     model_picker: Option<Arc<dyn ModelPicker>>,
     selected_model: Option<String>,
     conversation: bool,
+    editor: Option<crate::terminal_input::Editor>,
+    draft: String,
+    steering: VecDeque<String>,
+    last_output: String,
+    output_expanded: bool,
+    output_file: Option<PathBuf>,
+    approval: bool,
+    approval_shortcuts: bool,
+    prompt_hint: String,
+    cwd_label: String,
+    work_label: &'static str,
+    status_updated: Instant,
 }
 
 impl PlainUi {
@@ -357,6 +378,20 @@ impl PlainUi {
             model_picker: None,
             selected_model: None,
             conversation: false,
+            editor: None,
+            draft: String::new(),
+            steering: VecDeque::new(),
+            last_output: String::new(),
+            output_expanded: false,
+            output_file: None,
+            approval: false,
+            approval_shortcuts: false,
+            prompt_hint: String::new(),
+            work_label: "thinking",
+            status_updated: Instant::now(),
+            cwd_label: std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
         }
     }
 
@@ -408,6 +443,157 @@ impl PlainUi {
         self.change_snapshots = true;
     }
 
+    fn status_line(&self) -> String {
+        format!(
+            "{} · {} · {} · step {} · {} · {}s",
+            self.cwd_label,
+            self.model_name,
+            self.mode.as_str().to_lowercase(),
+            self.n_calls,
+            display::format_cost(self.cost),
+            self.run_started.elapsed().as_secs()
+        )
+    }
+
+    fn toggle_output(&mut self) {
+        if let Some(editor) = &mut self.editor {
+            let _ = editor.clear();
+        }
+        self.output_expanded = !self.output_expanded;
+        if self.output_expanded {
+            let full = self
+                .output_file
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let text = full.as_deref().unwrap_or(&self.last_output);
+            self.print_lines(
+                &text
+                    .lines()
+                    .map(|line| {
+                        format!(
+                            "  {}",
+                            display::paint(self.caps, "2", &display::sanitize_terminal_text(line))
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            );
+            self.print_lines(&[display::paint(self.caps, "2", "  (ctrl+o to collapse)")]);
+        } else {
+            self.print_lines(&[display::paint(
+                self.caps,
+                "2",
+                "  (collapsed; full output kept above)",
+            )]);
+        }
+        if let Some(editor) = &mut self.editor {
+            let _ = editor.draw();
+        }
+    }
+
+    async fn read_conversation(&mut self) -> Option<String> {
+        self.input_error = None;
+        self.end_work();
+        let mut editor =
+            crate::terminal_input::Editor::new(std::mem::take(&mut self.draft), self.status_line())
+                .ok()?;
+        let mut paused = false;
+        editor.approval = self.approval;
+        editor.approval_shortcuts = self.approval_shortcuts;
+        if !self.prompt_hint.is_empty() {
+            editor.status = self.prompt_hint.clone();
+            let _ = editor.draw();
+        }
+        loop {
+            match editor.poll(false) {
+                Ok(Some(crate::terminal_input::Input::Submit(text))) => match text.trim() {
+                    "/quit" | "/exit" => {
+                        self.input_error = Some("InteractiveExit");
+                        return None;
+                    }
+                    "/yolo" | "/y" => {
+                        self.set_mode(InteractiveMode::Yolo);
+                        editor.status = self.status_line();
+                    }
+                    "/confirm" | "/c" => {
+                        self.set_mode(InteractiveMode::Confirm);
+                        editor.status = self.status_line();
+                    }
+                    "/help" | "/h" => {
+                        let _ = editor.clear();
+                        self.print_lines(&[display::paint(self.caps, "2", "/model · /yolo · /confirm · /output · /quit · !command · !!command (private)
+Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/interrupt")]);
+                        let _ = editor.draw();
+                    }
+                    "/model" => {
+                        let _ = editor.clear();
+                        drop(editor);
+                        self.request_model_change().await;
+                        editor =
+                            crate::terminal_input::Editor::new(String::new(), self.status_line())
+                                .ok()?;
+                    }
+                    text if text.starts_with("/model ") => {
+                        let name = text.trim_start_matches("/model ").trim();
+                        self.selected_model = Some(name.into());
+                        self.model_name = name.into();
+                        editor.status = self.status_line();
+                    }
+                    "/output" => {
+                        let _ = editor.clear();
+                        self.toggle_output();
+                        let _ = editor.draw();
+                    }
+                    "/m" => {
+                        let _ = editor.clear();
+                        self.print_lines(&[display::paint(
+                            self.caps,
+                            "2",
+                            "Ctrl+J inserts a newline; Enter sends the message.",
+                        )]);
+                        let _ = editor.draw();
+                    }
+                    "/u" => {
+                        let _ = editor.clear();
+                        self.print_lines(&["Use !command to run bash, or !!command to keep its output out of model context.".into()]);
+                        let _ = editor.draw();
+                    }
+                    _ if paused => {
+                        if !text.trim().is_empty() {
+                            return Some(format!("Command rejected. {text}"));
+                        }
+                    }
+                    _ => return Some(text),
+                },
+                Ok(Some(crate::terminal_input::Input::Cancel)) => {
+                    paused = true;
+                    self.approval = false;
+                    editor.approval = false;
+                    editor.approval_shortcuts = false;
+                    let _ = editor.clear();
+                    self.print_lines(&[display::paint(
+                        self.caps,
+                        "2",
+                        "  rejected; type the next instruction",
+                    )]);
+                    editor.replace(String::new());
+                    let _ = editor.draw();
+                }
+                Ok(Some(crate::terminal_input::Input::Exit)) => {
+                    self.input_error = Some("InteractiveExit");
+                    return None;
+                }
+                Ok(Some(crate::terminal_input::Input::Expand)) => {
+                    let _ = editor.clear();
+                    self.toggle_output();
+                    let _ = editor.draw();
+                }
+                Err(_) => return None,
+                _ => {}
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn pending_submission_lines(&self, submission: &str) -> Option<Vec<String>> {
         if !self.show_submission {
             return None;
@@ -441,7 +627,11 @@ impl PlainUi {
 
     fn flush_pending_thought(&mut self) {
         if let Some(thought) = self.pending_thought.take().filter(|t| !t.is_empty()) {
-            self.print_lines(&display::thought_lines(&thought, self.caps));
+            self.print_lines(&if self.conversation {
+                display::markdown_lines(&thought, self.caps)
+            } else {
+                display::thought_lines(&thought, self.caps)
+            });
         }
     }
 
@@ -489,8 +679,14 @@ impl PlainUi {
 
     fn print_lines(&self, lines: &[String]) {
         let mut out = io::stdout().lock();
+        let raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
         for line in lines {
-            let _ = writeln!(out, "{line}");
+            let line = if self.conversation {
+                monochrome(line)
+            } else {
+                line.clone()
+            };
+            let _ = write!(out, "{line}{}", if raw { "\r\n" } else { "\n" });
         }
         let _ = out.flush();
     }
@@ -511,14 +707,10 @@ impl PlainUi {
     fn show_risk(&mut self, risk: &RiskAssessment) {
         if !risk.kinds.is_empty() && !self.risk_shown {
             self.risk_shown = true;
-            self.print_lines(&[display::risk_line(&risk.summary, self.caps)]);
+            if !self.conversation {
+                self.print_lines(&[display::risk_line(&risk.summary, self.caps)]);
+            }
         }
-    }
-
-    /// Approval preview receives the real action strings, never a re-parsed
-    /// delimiter-joined display. Each distinct command is rendered once.
-    pub(crate) fn remember_approval_preview(&mut self, commands: &[String]) {
-        self.shown_commands.extend(commands.iter().cloned());
     }
 
     fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
@@ -576,7 +768,7 @@ fn atty_stdin() -> bool {
 #[async_trait]
 impl UiSink for PlainUi {
     fn wants_live_output(&self) -> bool {
-        self.caps.interactive && self.spinner.is_some()
+        self.caps.interactive && (self.conversation || self.spinner.is_some())
     }
 
     fn on_step(&mut self, next_call: u64, cost: f64) {
@@ -589,6 +781,9 @@ impl UiSink for PlainUi {
         self.pending_thought = None;
         self.shown_commands.clear();
         self.risk_shown = false;
+        if self.conversation {
+            return;
+        }
         let elapsed = self.run_started.elapsed().as_secs();
         let width = display::terminal_width();
         self.print_lines(&[
@@ -647,13 +842,16 @@ impl UiSink for PlainUi {
                 )]);
             }
             AgentEvent::QueryStarted { step, cost } => {
+                self.work_label = "thinking";
                 self.stop_status();
                 if self.conversation {
                     self.answer_shown = false;
                 }
                 self.n_calls = step;
                 self.cost = cost;
-                self.spinner = Spinner::start(self.caps, "thinking");
+                if !self.conversation {
+                    self.spinner = Spinner::start(self.caps, "thinking");
+                }
             }
             AgentEvent::MessageAdded { role, content } => {
                 self.stop_status();
@@ -668,6 +866,11 @@ impl UiSink for PlainUi {
                     // as raw JSON here.
                     "tool" | "exit" => {}
                     "system" | "user" if self.conversation => {}
+                    "input" if self.conversation => self.print_lines(&[display::paint(
+                        self.caps,
+                        "1",
+                        &format!("> {}", display::sanitize_terminal_text(&content)),
+                    )]),
                     _ => {
                         let text = content.trim_end();
                         if !text.is_empty() {
@@ -687,12 +890,25 @@ impl UiSink for PlainUi {
                 }
             }
             AgentEvent::CommandExecuting { command, risk } => {
+                self.work_label = "running";
                 self.show_command(&command, Some(&risk));
                 // Long-running commands get the same transient status line as a
                 // model wait; CommandFinished erases it.
-                self.spinner = Spinner::start(self.caps, "running");
+                if !self.conversation {
+                    self.spinner = Spinner::start(self.caps, "running");
+                }
             }
             AgentEvent::CommandOutputLine { line, .. } => {
+                if self.conversation {
+                    let status = format!(
+                        "{} · running · {}",
+                        self.status_line(),
+                        display::sanitize_terminal_text(&line)
+                    );
+                    if let Some(editor) = &mut self.editor {
+                        editor.status = status;
+                    }
+                }
                 if let Some(spinner) = &self.spinner {
                     let line = display::sanitize_terminal_text(&line).replace(['\n', '\r'], " ");
                     if !line.trim().is_empty() {
@@ -708,6 +924,58 @@ impl UiSink for PlainUi {
                 ..
             } => {
                 self.stop_status();
+                if self.conversation {
+                    self.output_expanded = false;
+                    self.output_file = if output.lines().count() > 2000 {
+                        self.screen_outputs.save(&output).ok()
+                    } else {
+                        None
+                    };
+                    self.last_output = output
+                        .lines()
+                        .rev()
+                        .take(2000)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let all: Vec<_> = output.lines().collect();
+                    let mut preview = Vec::new();
+                    if all.len() > 20 {
+                        preview.push(display::paint(
+                            self.caps,
+                            "2",
+                            &format!("… {} earlier lines · ctrl+o to expand", all.len() - 20),
+                        ));
+                    }
+                    preview.extend(all.iter().skip(all.len().saturating_sub(20)).map(|line| {
+                        format!(
+                            "  {}",
+                            display::paint(self.caps, "2", &display::sanitize_terminal_text(line))
+                        )
+                    }));
+                    if all.is_empty() {
+                        preview.push(display::paint(self.caps, "2", "  (no output)"));
+                    }
+                    if returncode != 0 || timed_out || duration_ms > 5000 {
+                        preview.push(display::paint(
+                            self.caps,
+                            "2",
+                            &format!(
+                                "  {} · {:.1}s",
+                                if timed_out {
+                                    "timed out".into()
+                                } else {
+                                    format!("exit {returncode}")
+                                },
+                                duration_ms as f64 / 1000.0
+                            ),
+                        ));
+                    }
+                    self.print_lines(&preview);
+                    return;
+                }
                 let lines = output.lines().count();
                 let meta = display::OutputMeta {
                     returncode,
@@ -734,7 +1002,7 @@ impl UiSink for PlainUi {
                 self.stop_status();
                 if !report.is_empty() {
                     let options = DiffRenderOptions {
-                        color: self.caps.color,
+                        color: self.caps.color && !self.conversation,
                         ascii: !self.caps.unicode,
                         max_lines_per_file: 40,
                     };
@@ -761,6 +1029,18 @@ impl UiSink for PlainUi {
                 self.show_pending_submission(&submission);
                 self.flush_pending_thought();
                 lines.push(String::new());
+                if self.conversation {
+                    self.print_lines(&[display::paint(
+                        self.caps,
+                        "2",
+                        &format!(
+                            "done · {steps} steps · {} · {elapsed}s · trajectory: {}",
+                            display::format_cost(cost),
+                            path.as_deref().unwrap_or("not saved")
+                        ),
+                    )]);
+                    return;
+                }
                 lines.push(display::summary_line(
                     &exit_status,
                     steps,
@@ -794,11 +1074,81 @@ impl UiSink for PlainUi {
         commands: &[String],
         risk: &RiskAssessment,
     ) -> ConfirmDecision {
+        if self.conversation {
+            if self.yolo && !risk.requires_typed_confirm {
+                return ConfirmDecision::Run;
+            }
+            self.show_approval_commands(commands, risk);
+            loop {
+                let hint = if risk.requires_typed_confirm {
+                    format!(
+                        "destructive: {} · y+enter run · enter or text rejects",
+                        risk.summary
+                    )
+                } else {
+                    "enter run · reply rejects · a run all · e edit · ?+enter keys".into()
+                };
+                self.approval = true;
+                self.approval_shortcuts = !risk.requires_typed_confirm;
+                self.prompt_hint = hint;
+                let raw = self.read_conversation().await;
+                self.approval = false;
+                self.approval_shortcuts = false;
+                self.prompt_hint.clear();
+                let Some(raw) = raw else {
+                    self.input_error.get_or_insert("EOFError");
+                    return ConfirmDecision::Quit;
+                };
+                let text = raw.trim();
+                if text == "?" || text == "/help" || text == "/h" {
+                    self.print_lines(&["Enter runs; a runs and enables yolo; e edits one command; text rejects. a/e act immediately only with an empty draft. Destructive commands require y then Enter.".into()]);
+                    continue;
+                }
+                if text == "/model" {
+                    self.request_model_change().await;
+                    continue;
+                }
+                if risk.requires_typed_confirm {
+                    return if text == "y" {
+                        ConfirmDecision::Run
+                    } else {
+                        ConfirmDecision::Reject(if text.is_empty() {
+                            "destructive command not confirmed".into()
+                        } else {
+                            text.into()
+                        })
+                    };
+                }
+                return match text {
+                    "" => ConfirmDecision::Run,
+                    "a" => ConfirmDecision::RunAndYolo,
+                    "e" if commands.len() == 1 => {
+                        self.draft = commands[0].clone();
+                        let Some(edited) = self.read_conversation().await else {
+                            return ConfirmDecision::Quit;
+                        };
+                        let edited_risk = crate::agent::risk::assess_risk(&edited);
+                        if edited_risk.requires_typed_confirm {
+                            self.print_lines(&[format!(
+                                "destructive: {} · type y to run",
+                                edited_risk.summary
+                            )]);
+                            if self.read_conversation().await.as_deref() != Some("y") {
+                                return ConfirmDecision::Reject(
+                                    "edited destructive command not confirmed".into(),
+                                );
+                            }
+                        }
+                        ConfirmDecision::Edit(edited)
+                    }
+                    _ => ConfirmDecision::Reject(text.into()),
+                };
+            }
+        }
         // Yolo (or `-y`): execute without prompting. Non-TTY still prompts when
         // mode is confirm so piped stdin tests work; EOF → Quit.
         if self.yolo || self.mode == InteractiveMode::Yolo {
-            // Destructive gate still applies in Ledger; PlainUi yolo skips typed-y
-            // (batch/CI). Ledger keeps typed-y on top for TUI.
+            // Batch/CI yolo preserves the non-interactive behavior.
             return ConfirmDecision::Run;
         }
 
@@ -986,7 +1336,12 @@ impl UiSink for PlainUi {
         );
         print!("New step limit: ");
         let _ = io::stdout().flush();
-        let Some(step_line) = self.read_line(false) else {
+        let line = if self.conversation {
+            self.read_conversation().await
+        } else {
+            self.read_line(false)
+        };
+        let Some(step_line) = line else {
             return LimitDecision::Error {
                 kind: self.input_error.unwrap_or("EOFError"),
                 message: String::new(),
@@ -1006,7 +1361,12 @@ impl UiSink for PlainUi {
         };
         print!("New cost limit: ");
         let _ = io::stdout().flush();
-        let Some(cost_line) = self.read_line(false) else {
+        let line = if self.conversation {
+            self.read_conversation().await
+        } else {
+            self.read_line(false)
+        };
+        let Some(cost_line) = line else {
             return LimitDecision::Error {
                 kind: self.input_error.unwrap_or("EOFError"),
                 message: String::new(),
@@ -1030,6 +1390,82 @@ impl UiSink for PlainUi {
         }
     }
 
+    fn show_answer(&mut self, answer: &str) {
+        self.show_pending_submission(answer);
+    }
+
+    fn begin_work(&mut self) {
+        if self.conversation && self.editor.is_none() {
+            self.editor = crate::terminal_input::Editor::new(
+                std::mem::take(&mut self.draft),
+                self.status_line(),
+            )
+            .ok();
+        }
+    }
+
+    fn end_work(&mut self) {
+        if let Some(mut editor) = self.editor.take() {
+            self.draft = std::mem::take(&mut editor.text);
+        }
+    }
+
+    fn take_steering(&mut self) -> Vec<String> {
+        self.steering.drain(..).collect()
+    }
+
+    async fn working_input(&mut self) {
+        loop {
+            if self.status_updated.elapsed() >= Duration::from_millis(250) {
+                let status = format!("{} · {}", self.status_line(), self.work_label);
+                if let Some(editor) = &mut self.editor {
+                    editor.status = status;
+                    let _ = editor.draw();
+                }
+                self.status_updated = Instant::now();
+            }
+            let input = match &mut self.editor {
+                Some(editor) => editor.poll(true).ok().flatten(),
+                None => std::future::pending().await,
+            };
+            match input {
+                Some(
+                    crate::terminal_input::Input::Interrupt | crate::terminal_input::Input::Exit,
+                ) => {
+                    crate::agent::record_ctrl_c();
+                    return;
+                }
+                Some(crate::terminal_input::Input::Submit(text)) if !text.trim().is_empty() => {
+                    if let Some(editor) = &mut self.editor {
+                        let _ = editor.clear();
+                    }
+                    self.print_lines(&[display::paint(
+                        self.caps,
+                        "2",
+                        &format!("queued: {}", display::sanitize_terminal_text(&text)),
+                    )]);
+                    self.steering.push_back(text);
+                    if let Some(editor) = &mut self.editor {
+                        let _ = editor.draw();
+                    }
+                }
+                Some(crate::terminal_input::Input::RecallQueued) => {
+                    if let Some(text) = self.steering.pop_back() {
+                        if let Some(editor) = &mut self.editor {
+                            editor.replace(text);
+                            let _ = editor.draw();
+                        }
+                    }
+                }
+                Some(crate::terminal_input::Input::Expand) => {
+                    self.toggle_output();
+                }
+                _ => {}
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     fn set_conversation(&mut self, enabled: bool) {
         self.conversation = enabled;
     }
@@ -1039,16 +1475,22 @@ impl UiSink for PlainUi {
         self.show_pending_submission(submission);
         loop {
             // D060
-            if self.conversation {
-                print!("> ");
-            } else {
+            if !self.conversation {
                 print!(
                     "Agent wants to finish. Type new task or Enter to quit (/h for commands)\n> "
                 );
             }
             let _ = io::stdout().flush();
-            let Some(raw) = self.read_line(true) else {
-                return ConfirmDecision::Quit;
+            let raw = if self.conversation {
+                match self.read_conversation().await {
+                    Some(text) => text,
+                    None => return ConfirmDecision::Quit,
+                }
+            } else {
+                let Some(raw) = self.read_line(true) else {
+                    return ConfirmDecision::Quit;
+                };
+                raw
             };
             match handle_slash_line(self.mode, &raw) {
                 SlashOutcome::Help => {
@@ -1094,6 +1536,9 @@ impl UiSink for PlainUi {
                 SlashOutcome::Passthrough(text) => {
                     let text = text.trim();
                     if text.is_empty() {
+                        if self.conversation {
+                            continue;
+                        }
                         return ConfirmDecision::Quit;
                     }
                     return ConfirmDecision::Instruct(text.to_string());
@@ -1160,6 +1605,25 @@ impl UiSink for PlainUi {
     }
 
     async fn prompt_interrupt_comment(&mut self) -> String {
+        if self.conversation {
+            self.end_work();
+            if !self.steering.is_empty() {
+                let queued = self.steering.drain(..).collect::<Vec<_>>().join("\n");
+                self.draft = if self.draft.is_empty() {
+                    queued
+                } else {
+                    format!("{queued}\n{}", self.draft)
+                };
+            }
+            self.print_lines(&[display::paint(self.caps, "2", "  interrupted")]);
+            return match self.read_conversation().await {
+                Some(text) => text,
+                None => {
+                    self.input_error.get_or_insert("KeyboardInterrupt");
+                    String::new()
+                }
+            };
+        }
         println!("Interrupted. Type a comment/command (/h for available commands)");
         loop {
             print!("> ");
@@ -1275,6 +1739,33 @@ fn is_trivial_closing_reply(text: &str) -> bool {
             .split_once(". ")
             .is_some_and(|(head, _)| !head.is_empty() && head.bytes().all(|b| b.is_ascii_digit()));
     !has_markdown
+}
+
+/// Keep emphasis while removing semantic colours in the inline conversation.
+fn monochrome(line: &str) -> String {
+    let mut output = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("\x1b[") {
+        output.push_str(&rest[..start]);
+        let tail = &rest[start + 2..];
+        if let Some(end) = tail
+            .find('m')
+            .filter(|end| tail[..*end].chars().all(|c| c.is_ascii_digit() || c == ';'))
+        {
+            output.push_str(match &tail[..end] {
+                "" | "0" => "\x1b[0m",
+                "1" => "\x1b[1m",
+                value if value.starts_with("1;") => "\x1b[1m",
+                _ => "\x1b[2m",
+            });
+            rest = &tail[end + 1..];
+        } else {
+            output.push_str("\x1b[");
+            rest = tail;
+        }
+    }
+    output.push_str(rest);
+    output
 }
 
 #[cfg(test)]

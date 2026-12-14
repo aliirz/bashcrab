@@ -70,7 +70,7 @@ environment:
   image: python:3.12-slim
 ```
 
-Local Git worktree diffs apply to local commands only. Container and remote commands get no diff in the Ledger.
+Local Git worktree diffs apply to local commands only. Container and remote commands get no diff in the terminal.
 
 ## Global settings
 

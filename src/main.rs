@@ -1,4 +1,4 @@
-//! bashcrab CLI — plain output by default, opt-in Ledger TUI.
+//! bashcrab CLI — one scrolling terminal frontend.
 
 mod completion;
 
@@ -10,7 +10,6 @@ use bashcrab::global_config::{
     ensure_global_config_dir, global_config_dir, global_config_file, load_global_dotenv,
     reload_global_dotenv, set_key, setup_interactive, unset_key,
 };
-use bashcrab::tui::create_ledger_ui;
 use bashcrab::{Environment, Model};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::io::{self, IsTerminal, Write};
@@ -109,8 +108,8 @@ struct Cli {
     #[arg(long = "image", global = true, hide = true)]
     image: Option<String>,
 
-    /// Use the Ledger command approval UI when input and output are terminals
-    #[arg(long, global = true, conflicts_with = "no_tui")]
+    /// Retained compatibility alias; all terminal sessions use the same UI.
+    #[arg(long, global = true, hide = true)]
     tui: bool,
 
     /// Use plain line output (the default; retained for compatibility)
@@ -329,7 +328,7 @@ async fn run_cli() -> Result<()> {
         Err(error) => return Err(error.into()),
     };
     if picked_model.is_none() {
-        config.model.model_name = Some(model_name);
+        config.model.model_name = Some(model_name.clone());
     }
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
@@ -368,20 +367,19 @@ async fn run_cli() -> Result<()> {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
             } else {
-                read_multiline_task(&mut picked_model, can_use_live_picker).await?
+                read_multiline_task(
+                    &mut picked_model,
+                    can_use_live_picker,
+                    conversation,
+                    &mut config.agent.mode,
+                    &model_name,
+                )
+                .await?
             }
         }
     };
 
-    // Ledger is opt-in; `run` and non-terminal streams always use PlainUi.
-    let use_tui = interactive_agent
-        && cli.tui
-        && !cli.no_tui
-        && !matches!(cli.command, Some(Commands::Run { .. }))
-        && std::io::IsTerminal::is_terminal(&std::io::stdin())
-        && std::io::IsTerminal::is_terminal(&std::io::stdout());
-
-    // Default trajectory: under global config dir (mini: last_run.traj.json).
+    // Default trajectory: under the global config directory.
     if config.agent.output_path.is_none() {
         let dir = ensure_global_config_dir().unwrap_or_else(|_| global_config_dir());
         config.agent.output_path = Some(dir.join(LAST_RUN_TRAJ_NAME));
@@ -405,18 +403,7 @@ async fn run_cli() -> Result<()> {
     agent_cfg.mode = mode;
     let output_path = agent_cfg.output_path.clone();
 
-    let outcome = if use_tui {
-        run_with_tui(
-            model,
-            env.clone(),
-            agent_cfg,
-            mode,
-            config.agent.confirm_exit,
-            &task,
-            conversation,
-        )
-        .await
-    } else {
+    let outcome = {
         // Confirm by default; yolo only with `-y` (or config mode=yolo).
         let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
             let mut p = PlainUi::yolo();
@@ -446,7 +433,7 @@ async fn run_cli() -> Result<()> {
         if can_use_live_picker {
             agent.enable_model_picker();
         }
-        agent.run(&task).await.map_err(Into::into)
+        agent.run(&task).await.map_err(anyhow::Error::from)
     };
     // process::exit skips destructors. Wait on environment teardown on both
     // success and failure, without replacing the original status or error.
@@ -475,14 +462,55 @@ fn default_config_path() -> String {
 async fn read_multiline_task(
     picked_model: &mut Option<String>,
     allow_model_picker: bool,
+    conversation: bool,
+    mode: &mut String,
+    model_name: &str,
 ) -> Result<String> {
     loop {
         if !allow_model_picker {
             eprintln!("What do you want to do?");
         }
-        let task = bashcrab::prompt_user::task_prompt(allow_model_picker)?
-            .trim()
-            .to_string();
+        let task = if conversation {
+            match bashcrab::terminal_input::prompt(
+                String::new(),
+                format!(
+                    "{} · {} · {} · Enter send · Ctrl+J newline",
+                    std::env::current_dir()?.display(),
+                    picked_model.as_deref().unwrap_or(model_name),
+                    mode
+                ),
+            )? {
+                Some(text) => text,
+                None => std::process::exit(0),
+            }
+        } else {
+            bashcrab::prompt_user::task_prompt(allow_model_picker)?
+        }
+        .trim()
+        .to_string();
+        if conversation {
+            match task.as_str() {
+                "/quit" | "/exit" => std::process::exit(0),
+                "/yolo" | "/y" => {
+                    *mode = "yolo".into();
+                    continue;
+                }
+                "/confirm" | "/c" => {
+                    *mode = "confirm".into();
+                    continue;
+                }
+                "/help" | "/h" => {
+                    eprintln!("/model · /yolo · /confirm · /output · /quit · !command · !!command (private)\nEnter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output");
+                    continue;
+                }
+                "/output" => continue,
+                text if text.starts_with("/model ") => {
+                    *picked_model = Some(text[7..].trim().into());
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if allow_model_picker && task == "/model" {
             match bashcrab::model_picker::pick_and_save().await {
                 Ok(Some(name)) => {
@@ -495,6 +523,9 @@ async fn read_multiline_task(
             continue;
         }
         if task.is_empty() {
+            if conversation {
+                continue;
+            }
             bail!("no task provided");
         }
         return Ok(task);
@@ -559,45 +590,6 @@ fn config_route_needs_openrouter_key(config: &AppConfig) -> bool {
         .model_name
         .as_deref()
         .is_some_and(|name| name.starts_with("openrouter/"))
-}
-
-async fn run_with_tui(
-    model: Arc<dyn Model>,
-    env: Arc<dyn Environment>,
-    agent_cfg: AgentConfig,
-    mode: InteractiveMode,
-    confirm_exit: bool,
-    task: &str,
-    conversation: bool,
-) -> Result<std::collections::HashMap<String, String>> {
-    let model_name = model
-        .get_template_vars()
-        .get("model_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("model")
-        .to_string();
-    // Show the environment's real working directory, not the CLI process cwd.
-    let cwd = env
-        .cwd()
-        .or_else(|| std::env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let step_limit = agent_cfg.step_limit;
-    let cost_limit = agent_cfg.cost_limit;
-    let output_path = agent_cfg.output_path.clone();
-
-    let mut ledger = create_ledger_ui(model_name, cwd, step_limit, cost_limit, mode, confirm_exit);
-    if let Some(path) = &output_path {
-        ledger.set_trajectory_path(path.clone());
-    }
-
-    let ui: Box<dyn bashcrab::agent::UiSink> = Box::new(ledger);
-    let mut agent = DefaultAgent::new(model, env, agent_cfg, ui);
-    agent.set_interactive(true);
-    if conversation {
-        agent.enable_conversation();
-    }
-    agent.enable_model_picker();
-    agent.run(task).await.map_err(Into::into)
 }
 
 fn build_model(config: &AppConfig) -> Result<Arc<dyn Model>> {

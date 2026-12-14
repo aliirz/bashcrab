@@ -69,7 +69,7 @@ bashcrab -m openrouter/anthropic/claude-sonnet-4.5 \
 
 WARNING: Local commands run with your permissions. Start in a disposable checkout.
 
-The terminal shows plain output by default. Pass `--tui` for the [Ledger](@/ledger.md).
+The [interactive terminal](@/ledger.md) uses one inline editor and ordinary scrollback.
 
 ## Troubleshooting
 

@@ -1,7 +1,4 @@
-//! bashcrab — 100% Rust port of [mini-swe-agent](https://mini-swe-agent.com/) v2.4.6.
-//!
-//! UI exception: Ledger TUI / risk line / typed-`y` gate. Interactive behaviour still
-//! matches mini (modes, slash commands, messages, Ctrl+C). See `PORT_MAP.md`.
+//! A small Rust coding harness with an inline terminal conversation and batch runners.
 
 pub mod agent;
 pub mod batch;
@@ -19,8 +16,8 @@ pub mod programbench;
 pub mod prompt_user;
 pub mod swebench;
 pub mod template;
+pub mod terminal_input;
 pub mod trajectory;
-pub mod tui;
 pub mod utils;
 
 pub use agent::{AgentConfig, DefaultAgent, InteractiveAgent, InteractiveMode};

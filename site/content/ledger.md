@@ -1,71 +1,13 @@
 +++
-title = "Ledger"
-weight = 2
-description = "Pass --tui to open the Ledger TUI. Read the pending command. Decide what runs."
+title = "Interactive terminal"
+weight = 3
+description = "One inline editor, ordinary scrollback, and explicit command approval."
 +++
 
-<p class="lede">Pass <code>--tui</code> to open the Ledger. Plain output is the default when you omit it.</p>
+Bashcrab starts quietly in one interactive mode. Enter sends; Shift+Enter, Alt+Enter, Ctrl+J or backslash followed by Enter inserts a newline. Pasted multiline text stays in the draft. Up/Down browse history and Ctrl+R searches it.
 
-The Ledger needs a terminal on input and on output. If either stream is piped, bashcrab uses plain output. Past commands show above the pending command.
+Read commands before approval. Enter runs, a reply rejects, `a` runs and enables yolo, and `e` edits one command; `a` and `e` act immediately from an empty editor. Once a draft contains text, `a` and `e` are ordinary characters; Enter submits the rejection. Destructive commands require typed `y` then Enter even in yolo. Edited commands are saved exactly as executed.
 
-<div class="note">
-<p>WARNING: The risk line marks commands that bashcrab classifies as destructive. It cannot tell if every command is safe.</p>
-</div>
+Type while the agent works and press Enter to queue steering for its next request. Alt+Up recalls the last queued message. Esc or Ctrl+C interrupts and restores queued input. Run `!command` to share its output with the model, or `!!command` to keep the command and output out of model history; neither makes a model call. `/model`, `/yolo`, `/confirm`, and `/quit` are available.
 
-{{ figure(src="/img/ledger-approval.png", alt="Ledger approval card showing a pending cat README.md command, risk looks safe, text-entry hints, and a CONFIRM status bar with model, step, cost and elapsed time.", caption="Ledger frame from the ratatui renderer (deterministic fixture). Press Enter to approve. Type a note and press Enter to reject.", width="884", height="610") }}
-
-## At a pending command
-
-The approval field takes text first.
-
-1. Press **Enter** on an empty field to run the command.
-2. Type a comment and press Enter to reject the command with that note.
-
-Press **Tab** on the empty field to enter shortcut mode. Then:
-
-- Press **e** to edit the command.
-- Press **r** to reject the command.
-- Press **i** to send an instruction.
-- Press **m** to cycle confirm, step, yolo, and human.
-- Press **y** to copy a non-destructive command.
-- Press **Shift-Y** to run a non-destructive command and switch to yolo.
-
-WARNING: For a destructive command, **Enter** alone is not enough. **Shift-Y** alone is not enough.
-
-1. Type **y**.
-2. Press Enter.
-
-The card shows this rule when you try the wrong action.
-
-## During the run
-
-1. Press **j** or **k** to scroll.
-2. Press **o** to toggle folded output.
-
-The status line shows the mode, step count, cost, and working directory. While the agent waits, the status line shows progress.
-
-After a command in a local Git worktree, the Ledger shows a unified diff. The diff covers small text files that the command changed. The diff compares those files before and after that command. Earlier edits do not show as new work. Binary files, symlinks, sensitive paths, and incomplete snapshots are skipped. Container and remote commands get no diff.
-
-Long output shows the first five lines and the last five lines. Follow the `full output:` path for the rest.
-
-Review the history before you approve the next action. Files persist. A `cd` in one command does not apply to the next command.
-
-Confirm is the starting mode. Press **m** to cycle confirm, step, yolo, and human. Without `--tui`, the same modes print as plain output.
-
-## Commands at a prompt
-
-At an approval field or the task prompt, a slash command changes the session. It does not reject the pending command.
-
-- `/h` prints the list.
-- `/model` opens the model picker and keeps the current prompt. The next request uses the new model.
-- `/c`, `/y`, and `/u` switch confirm, yolo, and human mode.
-- `/m` starts a multiline comment.
-
-## Stop or steer a run
-
-1. Press **Ctrl+C** once to pause the agent.
-2. Type a comment to send the agent back with that note.
-3. Leave the comment empty to continue.
-4. Press **Ctrl+C** a second time to end the run.
-
-The trajectory is still saved. A saved command records the text that you approved, including any edit.
+Long output shows its last 20 lines. Ctrl+O expands or collapses the most recent output. A final answer returns to the editor with the same conversation; Ctrl+D exits an empty editor. Both old UI flags are hidden no-ops, and no command card uses the alternate screen. The separate trajectory inspector still uses its own full-screen viewer.

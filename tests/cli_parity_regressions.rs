@@ -123,10 +123,10 @@ async fn editing_a_batch_never_executes_the_unedited_commands() {
         "Submitted"
     );
     assert!(!marker.exists());
-    assert!(a
-        .messages
-        .iter()
-        .any(|m| m.content_str().contains("cannot edit multiple actions")));
+    assert!(a.messages.iter().any(|m| m
+        .content_str()
+        .to_lowercase()
+        .contains("cannot edit multiple actions")));
 }
 
 #[tokio::test]
