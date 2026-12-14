@@ -540,6 +540,15 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                         self.toggle_output();
                         let _ = editor.draw();
                     }
+                    "/m" => {
+                        let _ = editor.clear();
+                        self.print_lines(&[display::paint(
+                            self.caps,
+                            "2",
+                            "Ctrl+J inserts a newline; Enter sends the message.",
+                        )]);
+                        let _ = editor.draw();
+                    }
                     "/u" => {
                         let _ = editor.clear();
                         self.print_lines(&["Use !command to run bash, or !!command to keep its output out of model context.".into()]);

@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 use unicode_width::UnicodeWidthChar;
+const COMMANDS: &[&str] = &["/model", "/yolo", "/confirm", "/help", "/output", "/quit"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
@@ -35,6 +36,9 @@ pub struct Editor {
     history_index: Option<usize>,
     scratch: String,
     search: Option<String>,
+    search_original: String,
+    completion_prefix: Option<String>,
+    completion_index: usize,
     pub status: String,
     pub approval: bool,
     caps: DisplayCaps,
@@ -77,6 +81,9 @@ impl Editor {
             history_index: None,
             scratch: String::new(),
             search: None,
+            search_original: String::new(),
+            completion_prefix: None,
+            completion_index: 0,
             status,
             approval: false,
             caps: DisplayCaps::detect(),
@@ -150,7 +157,15 @@ impl Editor {
             rows = rows.into_iter().skip(first).take(visible).collect();
             cursor.0 -= first;
         }
-        let status = if let Some(query) = &self.search {
+        let status = if self.text.starts_with('/') && !self.text.contains(char::is_whitespace) {
+            let prefix = self.completion_prefix.as_deref().unwrap_or(&self.text);
+            COMMANDS
+                .iter()
+                .filter(|command| command.starts_with(prefix))
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else if let Some(query) = &self.search {
             format!("history: {query}")
         } else {
             self.status.clone()
@@ -246,7 +261,12 @@ impl Editor {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         if let Some(query) = &mut self.search {
             match key.code {
-                KeyCode::Esc | KeyCode::Enter => {
+                KeyCode::Esc => {
+                    self.search = None;
+                    self.replace(self.search_original.clone());
+                    return None;
+                }
+                KeyCode::Enter => {
                     self.search = None;
                     return None;
                 }
@@ -262,6 +282,9 @@ impl Editor {
                 self.cursor = self.text.len();
             }
             return None;
+        }
+        if !matches!(key.code, KeyCode::Tab | KeyCode::Up | KeyCode::Down) {
+            self.completion_prefix = None;
         }
         match key.code {
             KeyCode::Esc if working => return Some(Input::Interrupt),
@@ -284,8 +307,12 @@ impl Editor {
                 })
             }
             KeyCode::Char('o') if ctrl => return Some(Input::Expand),
-            KeyCode::Char('r') if ctrl => self.search = Some(String::new()),
+            KeyCode::Char('r') if ctrl => {
+                self.search_original = self.text.clone();
+                self.search = Some(String::new());
+            }
             KeyCode::Up if alt => return Some(Input::RecallQueued),
+            KeyCode::Up | KeyCode::Down if self.text.starts_with('/') => self.complete(),
             KeyCode::Enter
                 if key
                     .modifiers
@@ -372,13 +399,17 @@ impl Editor {
 
     fn complete(&mut self) {
         if self.text.starts_with('/') {
-            let commands = ["/model", "/yolo", "/confirm", "/help", "/output", "/quit"];
-            let matches: Vec<_> = commands
+            if self.completion_prefix.is_none() {
+                self.completion_prefix = Some(self.text.clone());
+                self.completion_index = 0;
+            }
+            let matches: Vec<_> = COMMANDS
                 .iter()
-                .filter(|c| c.starts_with(&self.text))
+                .filter(|c| c.starts_with(self.completion_prefix.as_deref().unwrap()))
                 .collect();
-            if matches.len() == 1 {
-                self.replace(matches[0].to_string());
+            if !matches.is_empty() {
+                self.replace(matches[self.completion_index % matches.len()].to_string());
+                self.completion_index += 1;
             }
         } else if self.text.starts_with('!') {
             let start = self
@@ -486,6 +517,12 @@ mod tests {
         e.replace("/conf".into());
         e.handle(key(KeyCode::Tab, KeyModifiers::NONE), false);
         assert_eq!(e.text, "/confirm");
+        e.replace("draft".into());
+        e.handle(key(KeyCode::Char('r'), KeyModifiers::CONTROL), false);
+        e.handle(key(KeyCode::Char('o'), KeyModifiers::NONE), false);
+        assert_eq!(e.text, "old question");
+        e.handle(key(KeyCode::Esc, KeyModifiers::NONE), false);
+        assert_eq!(e.text, "draft");
     }
 
     #[test]
