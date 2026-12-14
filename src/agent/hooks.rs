@@ -305,6 +305,7 @@ pub struct PlainUi {
     change_snapshots: bool,
     show_submission: bool,
     last_assistant_thought: Option<String>,
+    pending_thought: Option<String>,
     model_name: String,
     model_picker: Option<Arc<dyn ModelPicker>>,
     selected_model: Option<String>,
@@ -337,6 +338,7 @@ impl PlainUi {
             change_snapshots: false,
             show_submission: true,
             last_assistant_thought: None,
+            pending_thought: None,
             model_name: String::new(),
             model_picker: None,
             selected_model: None,
@@ -438,11 +440,21 @@ impl PlainUi {
         }
     }
 
+    fn flush_pending_thought(&mut self) {
+        if let Some(thought) = self.pending_thought.take().filter(|t| !t.is_empty()) {
+            self.print_lines(&display::thought_lines(&thought, self.caps));
+        }
+    }
+
     /// Show an answer before the user chooses whether to continue. Do not print
     /// it a second time when the same step later emits RunFinished.
     pub fn show_pending_submission(&mut self, submission: &str) {
         self.stop_status();
+        if !submission.trim().is_empty() {
+            self.flush_pending_thought();
+        }
         if let Some(lines) = self.pending_submission_lines(submission) {
+            self.pending_thought = None;
             self.print_lines(&lines);
             self.show_submission = false;
         }
@@ -474,6 +486,9 @@ impl PlainUi {
 
     fn show_command(&mut self, command: &str, risk: Option<&RiskAssessment>) {
         self.stop_status();
+        if !command.contains(crate::COMPLETION_SENTINEL) {
+            self.flush_pending_thought();
+        }
         if !self.shown_commands.contains(command) {
             self.print_lines(&display::command_lines(command, self.caps));
         }
@@ -496,6 +511,12 @@ impl PlainUi {
     }
 
     fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
+        if !commands
+            .iter()
+            .any(|c| c.contains(crate::COMPLETION_SENTINEL))
+        {
+            self.flush_pending_thought();
+        }
         for command in commands {
             self.print_lines(&display::command_lines(command, self.caps));
             self.shown_commands.insert(command.clone());
@@ -551,6 +572,7 @@ impl UiSink for PlainUi {
         self.cost = cost;
         self.show_submission = true;
         self.last_assistant_thought = None;
+        self.pending_thought = None;
         self.shown_commands.clear();
         self.risk_shown = false;
         let elapsed = self.run_started.elapsed().as_secs();
@@ -592,6 +614,7 @@ impl UiSink for PlainUi {
                 self.n_calls = 0;
                 self.cost = 0.0;
                 self.last_assistant_thought = None;
+                self.pending_thought = None;
                 self.shown_commands.clear();
                 self.risk_shown = false;
                 self.print_lines(&[format!(
@@ -611,11 +634,8 @@ impl UiSink for PlainUi {
                     // The structured action list renders commands once; the
                     // fence would otherwise duplicate them inside the thought.
                     "assistant" => {
-                        let thought = content;
-                        self.last_assistant_thought = Some(thought.clone());
-                        if !thought.is_empty() {
-                            self.print_lines(&display::thought_lines(&thought, self.caps));
-                        }
+                        self.last_assistant_thought = Some(content.clone());
+                        self.pending_thought = (!content.is_empty()).then_some(content);
                     }
                     // Observations are rendered once by CommandFinished, never
                     // as raw JSON here.
@@ -711,6 +731,7 @@ impl UiSink for PlainUi {
                     .map(|p| p.display().to_string());
                 let mut lines = Vec::new();
                 self.show_pending_submission(&submission);
+                self.flush_pending_thought();
                 lines.push(String::new());
                 lines.push(display::summary_line(
                     &exit_status,
@@ -1342,5 +1363,30 @@ mod tests {
         let explicit = ui.pending_submission_lines("done\n").unwrap();
         assert_eq!(explicit[1], "Submission:");
         assert_eq!(explicit[2], "done");
+    }
+
+    #[test]
+    fn closing_thought_is_held_until_answer_and_not_printed_twice() {
+        let mut ui = PlainUi::with_caps(InteractiveMode::Yolo, DisplayCaps::plain());
+        ui.on_event(AgentEvent::MessageAdded {
+            role: "assistant".into(),
+            content: "Implemented **SK-3401**.".into(),
+        });
+        assert_eq!(ui.pending_thought.as_deref(), Some("Implemented **SK-3401**."));
+        // Submit command must keep pending_thought held for Answer:.
+        ui.show_command("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT", None);
+        assert_eq!(ui.pending_thought.as_deref(), Some("Implemented **SK-3401**."));
+        ui.show_pending_submission("");
+        assert!(ui.pending_thought.is_none());
+        assert!(!ui.show_submission);
+
+        // Non-submit command flushes pending_thought immediately.
+        ui.on_step(2, 0.01);
+        ui.on_event(AgentEvent::MessageAdded {
+            role: "assistant".into(),
+            content: "Checking files".into(),
+        });
+        ui.show_command("ls -la", None);
+        assert!(ui.pending_thought.is_none());
     }
 }

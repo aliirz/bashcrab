@@ -659,3 +659,60 @@ fn repeated_actions_each_show_their_own_execution_and_result() {
         "{stdout}"
     );
 }
+
+#[test]
+fn closing_reply_appears_once_as_rendered_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("test-config.yaml");
+    let trajectory = home.path().join("trajectory.json");
+    let outputs = vec![json!({
+        "role": "assistant",
+        "content": "Implemented **SK-3401**:\n\n- Cancelled bookings.",
+        "extra": {"actions": [{"command": "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"}]}
+    })];
+    std::fs::write(
+        &config,
+        serde_json::to_string(&json!({
+            "agent": {
+                "mode": "yolo",
+                "system_template": "Synthetic closing answer fixture",
+                "instance_template": "{{task}}",
+                "cost_limit": 0,
+                "confirm_exit": false
+            },
+            "model": {
+                "model_class": "deterministic",
+                "model_name": "synthetic",
+                "outputs": outputs
+            },
+            "environment": {"cwd": home.path()}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_bashcrab"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("MSWEA_GLOBAL_CONFIG_DIR", home.path().join("global"))
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .env("NO_COLOR", "1")
+        .env("TERM", "xterm")
+        .env("PATH", "/usr/bin:/bin")
+        .current_dir(home.path())
+        .arg("-c")
+        .arg(&config)
+        .arg("-o")
+        .arg(&trajectory)
+        .args(["-t", "closing reply fixture", "-y"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.matches("Answer:").count(), 1, "{stdout}");
+    assert_eq!(stdout.matches("Implemented SK-3401:").count(), 1, "{stdout}");
+    assert!(!stdout.contains("**SK-3401**"), "{stdout}");
+}
