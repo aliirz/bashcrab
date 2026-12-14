@@ -170,7 +170,7 @@ async fn openrouter_missing_usage_cost_message_matches_mini() {
     let e = m.query(&[Message::user("task")]).await.unwrap_err();
     let msg = &e.messages()[0];
     assert_eq!(msg.extra.exit_status.as_deref(), Some("RuntimeError"));
-    assert_eq!(msg.content_str(),"No valid cost information available from OpenRouter API for model test: Usage {}, cost 0.0. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://klieret.short.gy/mini-local-models for more details. Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!");
+    assert_eq!(msg.content_str(),"No valid cost information available from OpenRouter API for model test: Usage {}, cost 0.0. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://github.com/aliirz/bashcrab#cost-tracking for more details. Still stuck? Please open a github issue at https://github.com/aliirz/bashcrab/issues/new!");
 }
 
 /// LiteLLM HTTP error classes must keep mini's full `<Class>: <Class>:

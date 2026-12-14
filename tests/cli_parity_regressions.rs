@@ -423,7 +423,7 @@ fn review_help_defaults_advanced_group_and_hidden_extensions() {
     let text = String::from_utf8_lossy(&run.stdout);
     assert!(text.contains("Advanced:"));
     assert!(text.contains("[default:"));
-    assert!(text.contains("last_mini_run.traj.json"));
+    assert!(text.contains("last_run.traj.json"));
     assert!(text.contains("Set to 0 to disable."));
     assert!(text.contains("prompting."));
     for flag in [

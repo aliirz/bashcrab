@@ -201,3 +201,5 @@ We stay faithful to mini’s core bet: **bash only, linear history, independent 
 MIT. Built with respect for [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (Princeton / Stanford SWE-agent team). Logo assets in `assets/`.
 
 Custom configuration classes: see [runtime config providers](docs/CONFIG_PROVIDERS.md).
+
+The default trajectory is `last_run.traj.json` in the Bashcrab global config directory (`-o` overrides it). A `full output:` link points to an exact private text copy of that command's output, retained for seven days; it never points into trajectory JSON.

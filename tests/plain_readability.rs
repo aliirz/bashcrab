@@ -255,6 +255,12 @@ fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
     for tui in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let trajectory = home.path().join("trajectory.json");
+        let expected = (1..=500).map(|i| format!("line {i}\n")).collect::<String>();
+        std::fs::write(
+            &trajectory,
+            serde_json::to_vec(&json!({"messages":[{"content":expected}]})).unwrap(),
+        )
+        .unwrap();
         let command = "i=1; while [ $i -le 500 ]; do echo \"line $i\"; i=$((i+1)); done";
         let contents = vec![
         format!("THOUGHT: long\n```mswea_bash_command\n{command}\n```"),
@@ -298,6 +304,7 @@ fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
         let contents = std::fs::read_to_string(path).unwrap();
         assert!(contents.contains("line 1\nline 2"));
         assert!(contents.contains("line 500\n"));
+        assert_eq!(contents, expected);
         std::fs::remove_file(location.trim()).unwrap();
     }
 }

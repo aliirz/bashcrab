@@ -412,18 +412,12 @@ impl OpenRouterModel {
             }
             ProviderKind::Requesty => req
                 .header("Authorization", format!("Bearer {key}"))
-                .header(
-                    "HTTP-Referer",
-                    "https://github.com/SWE-agent/mini-swe-agent",
-                )
-                .header("X-Title", "mini-swe-agent"),
+                .header("HTTP-Referer", "https://github.com/aliirz/bashcrab")
+                .header("X-Title", "bashcrab"),
             ProviderKind::OpenRouter => req
                 .header("Authorization", format!("Bearer {key}"))
-                .header(
-                    "HTTP-Referer",
-                    "https://github.com/SWE-agent/mini-swe-agent",
-                )
-                .header("X-Title", "mini-swe-agent"),
+                .header("HTTP-Referer", "https://github.com/aliirz/bashcrab")
+                .header("X-Title", "bashcrab"),
             ProviderKind::Generic => req.header("Authorization", format!("Bearer {key}")),
         }
     }
@@ -625,13 +619,13 @@ impl OpenRouterModel {
             // mini raises `RuntimeError`, which becomes the exit status.
             let msg = match self.config.provider {
                 ProviderKind::OpenRouter => format!(
-                    "No valid cost information available from OpenRouter API for model {}: Usage {}, cost {}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://klieret.short.gy/mini-local-models for more details. Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    "No valid cost information available from OpenRouter API for model {}: Usage {}, cost {}. Cost must be > 0.0. Set cost_tracking: 'ignore_errors' in your config file or export MSWEA_COST_TRACKING='ignore_errors' to ignore cost tracking errors (for example for free/local models), more information at https://github.com/aliirz/bashcrab#cost-tracking for more details. Still stuck? Please open a github issue at https://github.com/aliirz/bashcrab/issues/new!",
                     self.config.model_name,
                     usage.map(python_repr).unwrap_or_else(|| "{}".into()),
                     py_float(cost)
                 ),
                 _ => format!(
-                    "Error calculating cost for model {}: Cost must be > 0.0, got {}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://klieret.short.gy/mini-local-models.  Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                    "Error calculating cost for model {}: Cost must be > 0.0, got {}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://github.com/aliirz/bashcrab#cost-tracking.  Still stuck? Please open a github issue at https://github.com/aliirz/bashcrab/issues/new!",
                     self.config.model_name,
                     py_float(cost)
                 ),

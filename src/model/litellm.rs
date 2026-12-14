@@ -609,7 +609,7 @@ impl LitellmModel {
             // Exact mini `LitellmModel._calculate_cost` wording (D385/D398);
             // mini raises `RuntimeError`, which becomes the exit status.
             let msg = format!(
-                "Error calculating cost for model {}: {reason}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://klieret.short.gy/mini-local-models.  Still stuck? Please open a github issue at https://github.com/SWE-agent/mini-swe-agent/issues/new/choose!",
+                "Error calculating cost for model {}: {reason}, perhaps it's not registered? You can ignore this issue from your config file with cost_tracking: 'ignore_errors' or globally with export MSWEA_COST_TRACKING='ignore_errors'. Alternatively check the 'Cost tracking' section in the documentation at https://github.com/aliirz/bashcrab#cost-tracking.  Still stuck? Please open a github issue at https://github.com/aliirz/bashcrab/issues/new!",
                 self.config.model_name
             );
             return Err(BashcrabError::api("RuntimeError", msg));

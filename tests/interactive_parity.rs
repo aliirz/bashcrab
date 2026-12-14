@@ -164,7 +164,7 @@ fn traj_name_and_default_path_under_global_config_dir() {
     let traj = got.join(LAST_RUN_TRAJ_NAME);
     assert_eq!(
         traj.file_name().and_then(|s| s.to_str()),
-        Some("last_mini_run.traj.json")
+        Some("last_run.traj.json")
     );
     // Ensure path is under the global config dir (not data_local).
     assert!(traj.starts_with(dir.path()));
@@ -254,7 +254,7 @@ fn default_output_traj_under_global_config_when_run_starts() {
     let dir = tempdir().unwrap();
     std::env::set_var("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path());
     let expected: PathBuf = global_config_dir().join(LAST_RUN_TRAJ_NAME);
-    assert_eq!(expected, dir.path().join("last_mini_run.traj.json"));
+    assert_eq!(expected, dir.path().join("last_run.traj.json"));
     std::env::remove_var("BASHCRAB_GLOBAL_CONFIG_DIR");
 }
 
@@ -315,4 +315,45 @@ environment:
     assert_eq!(last["role"], "exit");
     assert_eq!(last["extra"]["exit_status"], "EOFError");
     assert_eq!(last["extra"]["traceback"], "EOFError");
+}
+
+#[test]
+fn default_name_does_not_overwrite_legacy_trajectory() {
+    let dir = tempdir().unwrap();
+    let legacy = dir.path().join("last_mini_run.traj.json");
+    std::fs::write(&legacy, "legacy bytes").unwrap();
+    let config = dir.path().join("synthetic.yaml");
+    std::fs::write(
+        &config,
+        r#"
+agent:
+  mode: yolo
+  cost_limit: 0
+  confirm_exit: false
+model:
+  model_class: deterministic
+  model_name: synthetic
+  outputs:
+    - role: assistant
+      content: completed
+      extra:
+        actions:
+          - command: echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT
+"#,
+    )
+    .unwrap();
+    Command::new(cargo_bin("bashcrab"))
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path())
+        .env("BASHCRAB_CONFIGURED", "true")
+        .env("MSWEA_CONFIGURED", "true")
+        .args(["run", "-t", "synthetic", "-c"])
+        .arg(config)
+        .assert()
+        .success();
+    assert_eq!(std::fs::read_to_string(legacy).unwrap(), "legacy bytes");
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("last_run.traj.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["info"]["exit_status"], "Submitted");
+    assert!(!dir.path().join("last_run.traj.jsonl").exists());
 }

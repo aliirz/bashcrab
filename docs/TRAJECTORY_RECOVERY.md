@@ -19,3 +19,5 @@ removed automatically; if the final save fails or the process dies before it,
 the `.jsonl` remains for recovery (and contains the same sensitive task/output
 data as the final trajectory). Checkpoints protect against process crashes, not
 guaranteed storage durability through a machine power failure.
+
+The default filename is `last_run.traj.json` under the global Bashcrab config directory, with `last_run.traj.jsonl` for unfinished checkpoints. Existing `last_mini_run.traj.json` files are left untouched; explicit `-o` paths keep their names. Screen `full output:` pointers always refer to separate private text copies under `screen-output/`, retained for seven days, not to either trajectory file.

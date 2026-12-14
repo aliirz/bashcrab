@@ -395,15 +395,8 @@ impl PlainUi {
         }
     }
 
-    /// Resolve a real full-output location when the screen preview omits lines.
-    /// Prefer an existing trajectory that already contains the bytes; otherwise
-    /// write a private 0600 full-output file.
+    /// Always point to a private text copy of the exact command output.
     fn full_output_location(&mut self, output: &str) -> Option<String> {
-        if let Some(path) = &self.trajectory_path {
-            if trajectory_contains_output(path, output) {
-                return Some(path.display().to_string());
-            }
-        }
         self.screen_outputs
             .save(output)
             .ok()
@@ -1227,28 +1220,6 @@ impl UiSink for PlainUi {
     }
 }
 
-fn trajectory_contains_output(path: &std::path::Path, output: &str) -> bool {
-    // Never read a device, FIFO, or large previous run to locate a preview.
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024) {
-        return false;
-    }
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return text.contains(output);
-    };
-    fn walk(value: &serde_json::Value, needle: &str) -> bool {
-        match value {
-            serde_json::Value::String(text) => text.contains(needle),
-            serde_json::Value::Array(items) => items.iter().any(|item| walk(item, needle)),
-            serde_json::Value::Object(object) => object.values().any(|item| walk(item, needle)),
-            _ => false,
-        }
-    }
-    walk(&value, output)
-}
-
 fn read_user_line_raw() -> Option<String> {
     let seen = crate::agent::ctrl_c_count();
     let mut bytes = Vec::new();
@@ -1381,7 +1352,7 @@ mod tests {
     }
 
     #[test]
-    fn full_output_points_at_trajectory_only_when_the_bytes_are_there() {
+    fn full_output_is_exact_private_text_even_when_trajectory_contains_it() {
         let dir = tempfile::tempdir().unwrap();
         let trajectory = dir.path().join("run.traj.json");
         let output = "line 1\nline 2\n";
@@ -1395,10 +1366,18 @@ mod tests {
         .unwrap();
         let mut ui = PlainUi::with_caps(InteractiveMode::Yolo, DisplayCaps::plain());
         ui.set_trajectory_path(&trajectory);
-        assert_eq!(
-            ui.full_output_location(output.trim_end()),
-            Some(trajectory.display().to_string())
-        );
+        let location = ui.full_output_location(output).unwrap();
+        assert_ne!(location, trajectory.display().to_string());
+        assert_eq!(std::fs::read(&location).unwrap(), output.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&location).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_file(location).unwrap();
 
         let other = "not saved anywhere\n";
         let location = ui.full_output_location(other).unwrap();
