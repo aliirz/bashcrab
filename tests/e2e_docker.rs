@@ -95,3 +95,39 @@ async fn docker_python_slim_completes_task() {
         serde_json::from_str(&std::fs::read_to_string(traj).unwrap()).unwrap();
     assert_mini_trajectory(&traj_val);
 }
+
+#[tokio::test]
+async fn docker_full_output_is_inside_environment_and_pageable() {
+    if !docker_available() {
+        return;
+    }
+    let env = DockerEnvironment::new(DockerEnvironmentConfig {
+        image: "python:3.12-slim".into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let text = (1..=1000)
+        .map(|n| format!("{n:04} {}\n", "x".repeat(45)))
+        .collect::<String>();
+    let mut output = bashcrab::model::CommandOutput {
+        output: text.clone(),
+        returncode: 0,
+        exception_info: String::new(),
+        extra: Default::default(),
+    };
+    bashcrab::agent::long_output::persist(&env, &mut output).await;
+    let path = output.extra["full_output_path"].as_str().unwrap();
+    let full = env.execute_command(&format!("cat '{path}'")).await.unwrap();
+    assert_eq!(full.output, text);
+    let page = env
+        .execute_command(&format!("sed -n '500,501p' '{path}'"))
+        .await
+        .unwrap();
+    assert!(page.output.starts_with("0500 "));
+    assert!(page.output.contains("0501 "));
+    assert!(bashcrab::agent::long_output::notice(&output)
+        .unwrap()
+        .contains(path));
+    env.cleanup().await.unwrap();
+}

@@ -123,6 +123,17 @@ impl Environment for LocalEnvironment {
         Ok(output)
     }
 
+    async fn save_output(&self, output: &str) -> crate::error::Result<String> {
+        let directory = tempfile::Builder::new()
+            .prefix("bashcrab-output-")
+            .tempdir_in("/tmp")?;
+        let path = directory.path().join("output.txt");
+        tokio::fs::write(&path, output.as_bytes()).await?;
+        // Retain until explicit cleanup so later model steps can page it.
+        let _ = directory.keep();
+        Ok(path.display().to_string())
+    }
+
     fn cwd(&self) -> Option<PathBuf> {
         // LocalEnvironment is the only backend that runs directly on the host.
         Some(self.working_dir())
