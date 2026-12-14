@@ -158,6 +158,7 @@ impl Environment for LocalEnvironment {
                 map.insert(k, v);
             }
         }
+        map.insert("cwd".into(), json!(self.working_dir()));
         for (k, v) in std::env::vars() {
             map.entry(k).or_insert_with(|| Value::String(v));
         }
