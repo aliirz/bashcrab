@@ -85,3 +85,5 @@ Keys and the default model live in a global `.env` file. They do not live in you
 Rust callers can supply defaults and validation with the runtime config provider trait. See [`docs/CONFIG_PROVIDERS.md`](https://github.com/aliirz/bashcrab/blob/main/docs/CONFIG_PROVIDERS.md) on `main`.
 
 The default trajectory is `last_run.traj.json` in the Bashcrab global config directory (`-o` overrides it). A `full output:` link points to an exact private text copy of that command's output, retained for seven days; it never points into trajectory JSON.
+
+Interactive sessions automatically load one instruction file per directory: `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, then `CLAUDE.MD` in that order of preference, starting with the Bashcrab global config directory and then ancestors from root to the working directory. Canonical paths are deduplicated, each file is limited to 64 KiB, and the screen lists paths only; `run`, pipes and explicit `-c` benchmark/config files do not auto-load instructions.

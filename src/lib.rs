@@ -13,6 +13,7 @@ pub mod interactive_prompt;
 pub mod model;
 pub mod model_picker;
 pub mod programbench;
+pub mod project_context;
 pub mod prompt_user;
 pub mod swebench;
 pub mod template;
