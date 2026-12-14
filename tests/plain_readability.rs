@@ -250,8 +250,13 @@ fn fixture_with_messages_mode(
     }
 }
 
+// These fixtures spawn full CLI processes. Concurrent PTYs can exhaust the
+// intentionally bounded 200 ms change-snapshot budget on macOS CI.
+static PTY_FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for tui in [false, true] {
         let home = tempfile::tempdir().unwrap();
         let trajectory = home.path().join("trajectory.json");
@@ -311,6 +316,7 @@ fn pty_500_line_output_keeps_head_tail_marker_and_full_trajectory() {
 
 #[test]
 fn pty_live_last_line_previews_before_exit_without_a_second_transcript() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let trajectory = home.path().join("trajectory.json");
     let command = "echo LIVE_PREVIEW_ONE; sleep 4; echo LIVE_FINAL";
@@ -351,6 +357,7 @@ fn pty_live_last_line_previews_before_exit_without_a_second_transcript() {
 
 #[test]
 fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let raw = fixture(home.path(), false).finish();
     let output = strip_ansi(&raw);
@@ -403,6 +410,7 @@ fn pty_plain_output_is_clean_bounded_and_not_duplicated() {
 
 #[test]
 fn no_color_tty_has_no_sgr_colour() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let output = fixture(home.path(), true).finish();
     for code in ["\x1b[1;38;5;208m", "\x1b[32m", "\x1b[31m", "\x1b[2m"] {
@@ -416,6 +424,7 @@ fn no_color_tty_has_no_sgr_colour() {
 
 #[test]
 fn piped_stdout_has_no_escape_codes() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.yaml");
     let outputs = [
@@ -483,6 +492,7 @@ fn piped_stdout_has_no_escape_codes() {
 
 #[test]
 fn sed_edit_shows_coloured_diff_and_sanitizes_file_contents() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     run_git(home.path(), &["init", "-q"]);
     std::fs::write(home.path().join("app.txt"), "value = one \u{1b}[35mPWNED\n").unwrap();
@@ -612,6 +622,7 @@ fn run_git(dir: &std::path::Path, args: &[&str]) {
 
 #[test]
 fn repeated_actions_each_show_their_own_execution_and_result() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("config.yaml");
     let trajectory = home.path().join("trajectory.json");
@@ -693,6 +704,7 @@ fn repeated_actions_each_show_their_own_execution_and_result() {
 
 #[test]
 fn closing_reply_appears_once_as_rendered_answer() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("test-config.yaml");
     let trajectory = home.path().join("trajectory.json");
@@ -754,6 +766,7 @@ fn closing_reply_appears_once_as_rendered_answer() {
 
 #[test]
 fn trivial_closing_reply_omits_answer_block_in_yolo_run() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("test-config.yaml");
     let trajectory = home.path().join("trajectory.json");
@@ -811,6 +824,7 @@ fn trivial_closing_reply_omits_answer_block_in_yolo_run() {
 
 #[test]
 fn repeated_command_nudge_shows_once_on_screen_and_in_observation() {
+    let _fixture = PTY_FIXTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join("test-config.yaml");
     let trajectory = home.path().join("trajectory.json");
