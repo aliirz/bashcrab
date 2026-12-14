@@ -713,6 +713,10 @@ fn closing_reply_appears_once_as_rendered_answer() {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.matches("Answer:").count(), 1, "{stdout}");
-    assert_eq!(stdout.matches("Implemented SK-3401:").count(), 1, "{stdout}");
+    assert_eq!(
+        stdout.matches("Implemented SK-3401:").count(),
+        1,
+        "{stdout}"
+    );
     assert!(!stdout.contains("**SK-3401**"), "{stdout}");
 }

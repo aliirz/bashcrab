@@ -304,6 +304,7 @@ pub struct PlainUi {
     spinner: Option<Spinner>,
     change_snapshots: bool,
     show_submission: bool,
+    answer_shown: bool,
     last_assistant_thought: Option<String>,
     pending_thought: Option<String>,
     model_name: String,
@@ -337,6 +338,7 @@ impl PlainUi {
             spinner: None,
             change_snapshots: false,
             show_submission: true,
+            answer_shown: false,
             last_assistant_thought: None,
             pending_thought: None,
             model_name: String::new(),
@@ -426,15 +428,19 @@ impl PlainUi {
                     .map(display::sanitize_terminal_text),
             );
             Some(lines)
-        } else if let Some(thought) = self
-            .last_assistant_thought
-            .as_deref()
-            .filter(|t| !t.trim().is_empty())
-        {
-            let mut lines = vec![String::new(), display::paint(self.caps, "1;32", "Answer:")];
-            lines.extend(display::markdown_lines(thought.trim_end(), self.caps));
-            lines.push(String::new());
-            Some(lines)
+        } else if !self.answer_shown {
+            if let Some(thought) = self
+                .last_assistant_thought
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+            {
+                let mut lines = vec![String::new(), display::paint(self.caps, "1;32", "Answer:")];
+                lines.extend(display::markdown_lines(thought.trim_end(), self.caps));
+                lines.push(String::new());
+                Some(lines)
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -456,7 +462,11 @@ impl PlainUi {
         if let Some(lines) = self.pending_submission_lines(submission) {
             self.pending_thought = None;
             self.print_lines(&lines);
-            self.show_submission = false;
+            if !submission.trim().is_empty() {
+                self.show_submission = false;
+            } else {
+                self.answer_shown = true;
+            }
         }
     }
 
@@ -511,10 +521,12 @@ impl PlainUi {
     }
 
     fn show_approval_commands(&mut self, commands: &[String], risk: &RiskAssessment) {
-        if !commands
+        if commands
             .iter()
             .any(|c| c.contains(crate::COMPLETION_SENTINEL))
         {
+            self.show_pending_submission("");
+        } else {
             self.flush_pending_thought();
         }
         for command in commands {
@@ -571,6 +583,7 @@ impl UiSink for PlainUi {
         self.n_calls = next_call;
         self.cost = cost;
         self.show_submission = true;
+        self.answer_shown = false;
         self.last_assistant_thought = None;
         self.pending_thought = None;
         self.shown_commands.clear();
@@ -614,6 +627,7 @@ impl UiSink for PlainUi {
                 self.n_calls = 0;
                 self.cost = 0.0;
                 self.last_assistant_thought = None;
+                self.answer_shown = false;
                 self.pending_thought = None;
                 self.shown_commands.clear();
                 self.risk_shown = false;
@@ -1372,13 +1386,19 @@ mod tests {
             role: "assistant".into(),
             content: "Implemented **SK-3401**.".into(),
         });
-        assert_eq!(ui.pending_thought.as_deref(), Some("Implemented **SK-3401**."));
+        assert_eq!(
+            ui.pending_thought.as_deref(),
+            Some("Implemented **SK-3401**.")
+        );
         // Submit command must keep pending_thought held for Answer:.
         ui.show_command("echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT", None);
-        assert_eq!(ui.pending_thought.as_deref(), Some("Implemented **SK-3401**."));
+        assert_eq!(
+            ui.pending_thought.as_deref(),
+            Some("Implemented **SK-3401**.")
+        );
         ui.show_pending_submission("");
         assert!(ui.pending_thought.is_none());
-        assert!(!ui.show_submission);
+        assert!(ui.answer_shown);
 
         // Non-submit command flushes pending_thought immediately.
         ui.on_step(2, 0.01);
