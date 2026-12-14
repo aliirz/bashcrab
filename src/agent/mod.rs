@@ -48,6 +48,10 @@ use std::sync::Arc;
 use std::time::Instant;
 use tracing::debug;
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 /// Agent runtime configuration (subset mirrored from YAML).
 #[derive(Debug, Clone, Serialize)]
 pub struct AgentConfig {
@@ -56,7 +60,7 @@ pub struct AgentConfig {
     pub step_limit: u32,
     pub cost_limit: f64,
     pub wall_time_limit_seconds: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub time_budget_seconds: u64,
     pub max_consecutive_format_errors: u32,
     pub output_path: Option<PathBuf>,
