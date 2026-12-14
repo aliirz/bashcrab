@@ -284,6 +284,10 @@ name = "bashcrab"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
+ "http",
+ "futures-util",
+ "reqwest 0.13.5",
  "arrow-array",
  "arrow-schema",
  "assert_cmd",

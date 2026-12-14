@@ -14,6 +14,7 @@ mod retry;
 mod roulette;
 mod test_models;
 mod toolcall;
+mod transport;
 
 pub use anthropic_utils::reorder_anthropic_thinking_blocks;
 

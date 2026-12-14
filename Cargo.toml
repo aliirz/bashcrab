@@ -37,6 +37,10 @@ path = "src/bin/bashcrab_e.rs"
 
 [dependencies]
 anyhow = "1"
+bytes = "1"
+http = "1"
+futures-util = "0.3"
+reqwest_transport = { package = "reqwest", version = "0.13", default-features = false, features = ["stream", "rustls-no-provider"] }
 arrow-array = { version = "53.4", default-features = false }
 arrow-schema = { version = "53.4", default-features = false }
 async-trait = "0.1"

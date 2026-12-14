@@ -36,8 +36,8 @@ use liter_llm::types::{
     FinishReason, ResponseObject, ResponseTool, Usage,
 };
 use liter_llm::{
-    create_client_from_json, DefaultClient, LiterLlmError, LlmClient, LlmClientRaw, LlmConfig,
-    LlmProviderConfig, ResponseClient,
+    DefaultClient, LiterLlmError, LlmClient, LlmClientRaw, LlmConfig, LlmProviderConfig,
+    ResponseClient,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -840,9 +840,14 @@ fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
         llm.base_url = Some(url);
     }
 
-    let json = serde_json::to_string(&llm)
-        .map_err(|e| BashcrabError::Config(format!("liter-llm config serialize: {e}")))?;
-    create_client_from_json(&json).map_err(|e| match e {
+    let hint = llm.model_hint.clone();
+    let builder = llm
+        .into_client_builder()
+        .map_err(|e| BashcrabError::Config(format!("liter-llm config: {e}")))?;
+    let config = builder
+        .http_transport(Arc::new(super::transport::SharedTransport::default()))
+        .build();
+    DefaultClient::new(config, hint.as_deref()).map_err(|e| match e {
         LiterLlmError::Authentication { message, .. } => BashcrabError::api(
             "AuthenticationError",
             format!(
