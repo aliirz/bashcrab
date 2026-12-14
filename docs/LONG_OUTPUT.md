@@ -7,8 +7,11 @@ and displayed line ranges. It can request a specific page with `sed -n 'A,Bp'`.
 An individual line larger than the preview budget is omitted; it remains in the
 file. The trajectory retains the original raw output.
 
-Files remain for the environment's lifetime (local files until explicitly removed
-or temporary-directory cleanup). They have the same sensitivity as command output;
+Local files remain pageable until environment cleanup at CLI run completion (success
+or error), or until the environment is dropped by a library caller. Cleanup only
+removes directories owned by that environment, never other sessions' files. SIGKILL
+or a process crash can still leave files for OS temporary-directory cleanup.
+Container/remote files follow their environment's teardown lifetime. They have the same sensitivity as command output;
 parent directories are private. Container paths refer to the container, not the
 host. If writing fails, the observation says no paging file is available and uses
 the model's existing observation template. Builtin templates remain unchanged.

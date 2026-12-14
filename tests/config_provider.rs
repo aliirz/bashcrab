@@ -104,6 +104,16 @@ async fn same_provider_contract_extends_model_and_environment_without_core_chang
             .output,
         "custom"
     );
+    let output_path = env.save_output("page through adapter").await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&output_path).unwrap(),
+        "page through adapter"
+    );
+    env.cleanup().await.unwrap();
+    assert!(!std::path::Path::new(&output_path)
+        .parent()
+        .unwrap()
+        .exists());
     assert_eq!(env.get_template_vars()["extra_field"], "environment");
     assert_eq!(
         env.serialize_info()["environment"]["extra_field"],
