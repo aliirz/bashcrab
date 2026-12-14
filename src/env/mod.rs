@@ -74,6 +74,35 @@ pub trait Environment: Send + Sync {
         .await
     }
 
+    /// Persist full command output in this environment, not on the host.
+    /// Shell quoting and bounded chunks work with container/remote backends too.
+    async fn save_output(&self, output: &str) -> Result<String> {
+        let directory = format!("/tmp/bashcrab-output-{}", uuid::Uuid::new_v4());
+        let path = format!("{directory}/output.txt");
+        let mut commands = vec![format!("umask 077; mkdir '{directory}' && : > '{path}'")];
+        let mut start = 0;
+        while start < output.len() {
+            let mut end = (start + 16000).min(output.len());
+            while !output.is_char_boundary(end) {
+                end -= 1;
+            }
+            let quoted = output[start..end].replace('\'', "'\"'\"'");
+            commands.push(format!("printf '%s' '{quoted}' >> '{path}'"));
+            start = end;
+        }
+        for command in commands {
+            let result = self.execute_command(&command).await.map_err(|error| {
+                BashcrabError::Environment(format!("Saving full output failed: {error}"))
+            })?;
+            if result.returncode != 0 || !result.exception_info.is_empty() {
+                return Err(BashcrabError::Environment(
+                    "Saving full output failed".into(),
+                ));
+            }
+        }
+        Ok(path)
+    }
+
     /// Working directory for local-worktree change snapshots.
     ///
     /// Default `None`: sandboxed, remote and benchmark targets do not expose a

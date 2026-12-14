@@ -5,6 +5,7 @@ pub mod display;
 mod hooks;
 mod interactive;
 mod interrupt;
+pub mod long_output;
 pub mod model_switch;
 mod risk;
 pub mod slash;
@@ -813,7 +814,7 @@ impl DefaultAgent {
             };
 
             match result {
-                Ok(output) => {
+                Ok(mut output) => {
                     self.ui.on_event(AgentEvent::CommandFinished {
                         command: command.clone(),
                         returncode: output.returncode,
@@ -828,6 +829,7 @@ impl DefaultAgent {
                         pending_err = Some(AgentFlowError::fatal("KeyboardInterrupt", "", ""));
                         break;
                     }
+                    long_output::persist(self.env.as_ref(), &mut output).await;
                     outputs.push(output);
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
@@ -971,13 +973,20 @@ impl DefaultAgent {
         // Let each model formatter decide how to represent unexecuted actions:
         // tool-call models pad them; text models emit only completed outputs.
         let vars = self.get_template_vars();
+        let views: Vec<_> = outputs.iter().map(long_output::view).collect();
         let mut obs = self
             .model
-            .format_observation_messages(actions, outputs, &vars)
+            .format_observation_messages(actions, &views, &vars)
             .map_err(|e| AgentFlowError::user_interruption(e.to_string(), "TemplateError"))?;
         if let Some(note) = self.take_time_budget_note() {
             if let Some(last) = obs.last_mut() {
                 append_observation_note(last, &note);
+            }
+        }
+        for (message, output) in obs.iter_mut().zip(outputs) {
+            if let Some(note) = long_output::notice(output) {
+                message.content.push_str(&format!("\n{note}"));
+                message.extra.raw_output = Some(output.output.clone());
             }
         }
         self.add_messages(obs);
