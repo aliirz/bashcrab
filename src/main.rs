@@ -429,6 +429,7 @@ async fn run_cli() -> Result<()> {
         agent.set_interactive(interactive_agent);
         if conversation {
             agent.enable_conversation();
+            agent.load_project_context();
         }
         if can_use_live_picker {
             agent.enable_model_picker();

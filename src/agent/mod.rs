@@ -110,6 +110,7 @@ pub struct DefaultAgent {
     ctrl_c_seen: u32,
     interactive: bool,
     conversation: bool,
+    project_context: String,
     config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
     model_picker_enabled: bool,
     journal: Option<crate::trajectory::TrajectoryJournal>,
@@ -139,6 +140,7 @@ impl DefaultAgent {
             ctrl_c_seen: 0,
             interactive: false,
             conversation: false,
+            project_context: String::new(),
             config_provider: None,
             model_picker_enabled: false,
             journal: None,
@@ -170,6 +172,32 @@ impl DefaultAgent {
     pub fn enable_conversation(&mut self) {
         self.conversation = true;
         self.ui.set_conversation(true);
+    }
+
+    /// Load local project instructions once, without treating their content as a template.
+    pub fn load_project_context(&mut self) {
+        let cwd = self
+            .env
+            .serialize_info()
+            .pointer("/environment/cwd")
+            .and_then(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_default();
+        let context =
+            crate::project_context::ProjectContext::load(&crate::global_config_dir(), &cwd);
+        let caps = display::DisplayCaps::detect();
+        for warning in &context.warnings {
+            eprintln!("warning: {}", display::sanitize_terminal_text(warning));
+        }
+        if let Some(summary) = context.summary() {
+            eprintln!(
+                "{}",
+                display::paint(caps, "2", &display::sanitize_terminal_text(&summary))
+            );
+        }
+        self.project_context = context.render();
     }
 
     /// Enable the in-session `/model` picker.
@@ -361,7 +389,7 @@ impl DefaultAgent {
         self.start = Instant::now();
 
         let system = match self.render_template(&self.config.system_template) {
-            Ok(s) => s,
+            Ok(s) => s + &self.project_context,
             Err(e) => return self.fail_uncaught(e),
         };
         let instance = match self.render_template(&self.config.instance_template) {
