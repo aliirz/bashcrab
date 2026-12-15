@@ -321,7 +321,9 @@ impl DefaultAgent {
         } else if half {
             self.half_time_nudge_sent = true;
         }
-        Some(format_time_budget_milestone_note(elapsed, budget, half, low))
+        Some(format_time_budget_milestone_note(
+            elapsed, budget, half, low,
+        ))
     }
 
     /// Merge extra Jinja template variables (e.g. ProgramBench `instance`).
