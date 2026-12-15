@@ -171,7 +171,7 @@ async fn interrupted_package_install_is_repaired_before_submit() {
     }
     let docker = DockerEnvironment::new(DockerEnvironmentConfig {
         image: "python:3.12-slim".into(),
-        timeout: 1,
+        timeout: 15,
         ..Default::default()
     })
     .await
@@ -182,7 +182,7 @@ cat > /tmp/pkg/DEBIAN/postinst <<'SCRIPT'
 #!/bin/sh
 if [ ! -f /tmp/configure-retry ]; then
   touch /tmp/configure-retry
-  sleep 30
+  sleep 6
 fi
 touch /tmp/configured-ok
 SCRIPT
@@ -205,21 +205,26 @@ dpkg-deb --build /tmp/pkg /tmp/pkg.deb"#;
     let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls = count.clone();
     Mock::given(method("POST")).and(path("/chat/completions"))
-        .respond_with(move |request: &wiremock::Request| {
+        .respond_with(move |_request: &wiremock::Request| {
             let step = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             let command = match step {
-                0 => "dpkg -i /tmp/pkg.deb",
-                1 => {
-                    let history = body["messages"].to_string();
-                    assert!(history.contains("Package-manager command was cut off"), "{history}");
-                    assert!(history.contains("dpkg --configure -a"));
-                    "dpkg --configure -a && test -f /tmp/configured-ok && test -z \"$(dpkg --audit)\" && echo PACKAGE_REPAIRED"
-                },
-                _ => {
-                    assert!(body["messages"].to_string().contains("PACKAGE_REPAIRED"));
-                    "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo repaired"
-                },
+                0 => "# timeout: 3\napt-get -y -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- install /tmp/pkg.deb",
+                // apt may put dpkg on a separate PTY. If its lock survives the
+                // timeout, wait for the installer before attempting repair.
+                1 => r#"set -e
+test -f /tmp/configure-retry
+for status in /proc/[0-9]*/comm; do
+  if [ "$(cat "$status" 2>/dev/null)" = dpkg ]; then
+    pid=${status%/comm}
+    while [ -f "$status" ] && ! grep -q '^State:.*Z' "$pid/status"; do sleep 0.2; done
+  fi
+done
+dpkg --configure -a
+test -f /tmp/configured-ok
+dpkg --audit > /tmp/audit
+test ! -s /tmp/audit
+echo PACKAGE_REPAIRED"#,
+                _ => "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo repaired",
             };
             assistant_response(&fence(command), 0.0)
         }).expect(3).mount(&server).await;
@@ -238,4 +243,24 @@ dpkg-deb --build /tmp/pkg /tmp/pkg.deb"#;
         Some("Submitted")
     );
     agent.env.cleanup().await.unwrap();
+
+    // Inspect only the observations. The command itself contains the success
+    // marker even if dpkg failed and never printed it.
+    let requests = server.received_requests().await.unwrap();
+    let observation = |index: usize| {
+        let request: serde_json::Value = serde_json::from_slice(&requests[index].body).unwrap();
+        request["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let timeout = observation(1);
+    assert!(
+        timeout.contains("Package-manager command was cut off"),
+        "{timeout}"
+    );
+    assert!(timeout.contains("dpkg --configure -a"), "{timeout}");
+    assert!(timeout.contains("release the lock"), "{timeout}");
+    let audit = observation(2);
+    assert!(audit.contains("PACKAGE_REPAIRED"), "{audit}");
 }

@@ -27,3 +27,10 @@ killing the command group on expiry. Images must include coreutils (`timeout`);
 a missing watchdog fails visibly rather than running an unbounded command.
 Other remote backends receive the same override; their cancellation behavior
 remains backend-specific.
+
+If an apt or dpkg command times out, Bashcrab adds recovery advice to that
+command’s result. An installer may still be running in its own terminal.
+Wait for it to release the lock and leave lock files in place. Check
+`dpkg --audit`. If a package needs configuration and you have permission
+to repair it, run `dpkg --configure -a` and check the audit again.
+Bashcrab leaves that decision to the user or agent running the command.

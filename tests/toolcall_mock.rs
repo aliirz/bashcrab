@@ -350,3 +350,56 @@ async fn repeated_format_error_history_matches_mini_message_count() {
     );
     assert_eq!(agent.messages.len(), 6);
 }
+
+#[tokio::test]
+async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let installer = dir.path().join("apt-get");
+    std::fs::write(&installer, "#!/bin/sh\necho unpacking\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = MockServer::start().await;
+    let command = format!("{} install example", installer.display());
+    let action = |id, command| {
+        json!({"id":id,"type":"function","function":{"name":"bash",
+        "arguments":json!({"command":command,"timeout":1}).to_string()}})
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"",
+                "tool_calls":[action("install",command.as_str()),action("next","echo next")]}}],
+            "usage":{"cost":0.001}
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+            "submit",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        agent_config(None),
+    );
+    agent
+        .run("exercise package timeout recovery")
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let next: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let messages = next["messages"].as_array().unwrap();
+    let output = |id: &str| {
+        messages.iter().find(|m| m["tool_call_id"] == id).unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(output("install").contains("unpacking"));
+    assert!(output("install").contains("dpkg --configure -a"));
+    assert!(output("install").contains("dpkg --audit"));
+    assert!(!output("next").contains("dpkg"));
+}

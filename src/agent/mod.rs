@@ -1329,21 +1329,19 @@ impl DefaultAgent {
                 append_observation_note(last, &note);
             }
         }
-        for (message, output) in obs.iter_mut().zip(outputs) {
+        for ((message, output), action) in obs.iter_mut().zip(outputs).zip(actions) {
             if let Some(note) = long_output::notice(output) {
                 append_observation_note(message, &note);
                 message.extra.raw_output = Some(output.output.clone());
             }
-        }
-        let mut repeat_note = None;
-        for (action, output) in actions.iter().zip(outputs.iter()) {
             if output.extra.get("exception_type").and_then(Value::as_str) == Some("TimeoutExpired")
                 && package_manager_command(&action.command)
             {
-                if let Some(last) = obs.last_mut() {
-                    append_observation_note(last, "Package-manager command was cut off. Before continuing or submitting, run `dpkg --configure -a` with a sufficient timeout, check its exit status and `dpkg --audit`, and resolve any reported errors. An interrupted install can prevent the verifier from installing its tools even if your task files are correct.");
-                }
+                append_observation_note(message, "Package-manager command was cut off. Wait for any running installer to release the lock. Never delete lock files. Check `dpkg --audit` before submitting. If interrupted, run `dpkg --configure -a` with a sufficient timeout, then verify the audit is clean.");
             }
+        }
+        let mut repeat_note = None;
+        for (action, output) in actions.iter().zip(outputs.iter()) {
             if let Some(n) =
                 self.repeat_tracker
                     .record(&action.command, output.returncode, &output.output)
