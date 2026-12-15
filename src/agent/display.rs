@@ -69,9 +69,10 @@ impl DisplayCaps {
     }
 }
 
-const ACCENT: &str = "1;38;5;208";
+/// Semantic colour tokens for conversation presentation (research P0-6).
+/// Prefer ANSI-16 so terminal themes remap them; muted stays grey 243 (#115).
+const ACCENT: &str = "35"; // magenta — paths / emphasis
 const COMMAND: &str = "1";
-const PROMPT: &str = "1;38;5;208";
 const GREEN: &str = "32";
 const GREEN_BOLD: &str = "1;32";
 const CYAN: &str = "36";
@@ -79,9 +80,14 @@ const RED: &str = "31";
 const YELLOW: &str = "33";
 /// Yellow without ANSI dim — dim+colour is often unreadable on light themes.
 const YELLOW_SOFT: &str = "33";
-/// Secondary labels only. xterm grey 243 stays legible on light backgrounds;
-/// ANSI dim (`2`) often becomes faint grey-on-cream and fails contrast.
+/// Secondary / muted labels only. xterm grey 243 stays legible on light
+/// backgrounds; ANSI dim (`2`) often becomes faint grey-on-cream.
 pub const SECONDARY: &str = "38;5;243";
+pub const SUCCESS: &str = "32";
+pub const ERROR: &str = "31";
+pub const WARNING: &str = "33";
+/// Legacy plain-frontend prompt accent (kept for non-conversation `$` prompts).
+const PROMPT_LEGACY: &str = "1;38;5;208";
 
 /// Wrap `text` in an SGR style unless colour is disabled.
 pub fn paint(caps: DisplayCaps, code: &str, text: &str) -> String {
@@ -173,7 +179,9 @@ pub fn step_header(
     if width > used {
         plain.push_str(&dash.repeat(width - used));
     }
-    paint(caps, ACCENT, &plain)
+    // Plain step rules keep the legacy orange accent so coloured diffs' file
+    // sanitization checks (no injected SGR 35 from worktree contents) stay valid.
+    paint(caps, PROMPT_LEGACY, &plain)
 }
 
 /// Remove fenced code blocks from assistant prose. Commands are rendered once
@@ -496,13 +504,17 @@ pub fn command_lines(command: &str, caps: DisplayCaps) -> Vec<String> {
         let line = sanitize_command_text(line);
         let highlighted = highlight_shell_line(&line, caps);
         if i == 0 {
-            out.push(format!("{} {}", paint(caps, PROMPT, "$"), highlighted));
+            out.push(format!(
+                "{} {}",
+                paint(caps, PROMPT_LEGACY, "$"),
+                highlighted
+            ));
         } else {
             out.push(format!("{} {}", secondary(caps, gutter), highlighted));
         }
     }
     if out.is_empty() {
-        out.push(paint(caps, PROMPT, "$"));
+        out.push(paint(caps, PROMPT_LEGACY, "$"));
     }
     out
 }
@@ -561,10 +573,8 @@ pub const PREVIEW_HEAD: usize = 5;
 pub const PREVIEW_TAIL: usize = 5;
 /// Shared body-line budget for unified diff previews in plain and `--tui` output.
 pub const DIFF_PREVIEW_LINES: usize = 30;
-/// Collapsed conversation preview: last N lines only.
-///
-/// 8 keeps the end of long output (pytest summary, error tails) scannable in a
-/// typical 24-row terminal without filling the screen. Ctrl+O still expands.
+/// When expanded, keep the last N output lines in the in-memory buffer path.
+/// Collapsed conversation mode shows a one-line summary only (pi-style).
 pub const CONVERSATION_OUTPUT_TAIL: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -975,58 +985,329 @@ pub fn summary_line(
     }
 }
 
-/// Collapsed conversation-mode command output: default-foreground body lines,
-/// secondary-styled expand hint and meta. Full output stays in memory / screen
-/// storage; this is display-only and never enters a trajectory.
+/// Status glyph for a finished (or running) conversation step.
+pub fn conversation_glyph(returncode: Option<i32>, timed_out: bool, caps: DisplayCaps) -> String {
+    let (glyph, code) = if timed_out {
+        (if caps.unicode { "⏱" } else { "T" }, WARNING)
+    } else {
+        match returncode {
+            None => (if caps.unicode { "•" } else { "*" }, ACCENT),
+            Some(0) => (if caps.unicode { "✓" } else { "OK" }, SUCCESS),
+            Some(_) => (if caps.unicode { "✗" } else { "X" }, ERROR),
+        }
+    };
+    paint(caps, code, glyph)
+}
+
+/// Intent header: `✓ Read  src/main.rs:1-60` (raw `$ cmd` only on expand/approval).
+pub fn conversation_intent_line(command: &str, caps: DisplayCaps) -> String {
+    conversation_intent_header(command, Some(0), false, None, caps)
+}
+
+/// Full header with exit meta / test summary when known.
+pub fn conversation_intent_header(
+    command: &str,
+    returncode: Option<i32>,
+    timed_out: bool,
+    output: Option<&str>,
+    caps: DisplayCaps,
+) -> String {
+    let intent = crate::agent::intent::classify_command(command);
+    let glyph = conversation_glyph(returncode, timed_out, caps);
+    let label = paint_intent_label(&intent.label(), caps);
+    let mut meta = String::new();
+    if let Some(code) = returncode {
+        if timed_out {
+            meta.push_str(&format!("  {}", secondary(caps, "timeout")));
+        } else if code != 0 {
+            meta.push_str(&format!(
+                "  {}",
+                paint(caps, ERROR, &format!("exit {code}"))
+            ));
+        }
+        if let Some(out) = output {
+            if intent.primary_kind() == crate::agent::intent::IntentKind::Test {
+                if let Some(summary) = crate::agent::intent::parse_test_summary(out) {
+                    meta.push_str(&format!("  {}", secondary(caps, &summary)));
+                }
+            } else if intent.primary_kind().is_exploring() {
+                let n = out.lines().count();
+                if n > 0 {
+                    meta.push_str(&format!(
+                        "  {}",
+                        secondary(caps, &format!("{n} line{}", if n == 1 { "" } else { "s" }))
+                    ));
+                }
+            }
+        }
+    }
+    format!("{glyph} {label}{meta}")
+}
+
+fn paint_intent_label(label: &str, caps: DisplayCaps) -> String {
+    // Bold verb, accent target: "Read  path" / "Run  … · List  …"
+    let mut parts = Vec::new();
+    for piece in label.split(" · ") {
+        if let Some((verb, rest)) = piece.split_once("  ") {
+            parts.push(format!(
+                "{}  {}",
+                paint(caps, "1", verb),
+                paint(caps, ACCENT, rest)
+            ));
+        } else {
+            parts.push(paint(caps, "1", piece));
+        }
+    }
+    parts.join(&format!(" {} ", secondary(caps, "·")))
+}
+
+/// How many trailing output lines to show for a collapsed conversation step.
+pub fn conversation_preview_tail(
+    kind: crate::agent::intent::IntentKind,
+    returncode: i32,
+    timed_out: bool,
+) -> usize {
+    if timed_out || returncode != 0 {
+        return 12;
+    }
+    use crate::agent::intent::IntentKind::*;
+    match kind {
+        Read | List | Search | Edit => 0,
+        Test | Run | Build | Git => CONVERSATION_OUTPUT_TAIL,
+    }
+}
+
+/// Collapsed step body under the intent header (research P0-4).
 pub fn conversation_collapsed_output(
+    command: &str,
     output: &str,
     returncode: i32,
     duration_ms: u64,
     timed_out: bool,
     caps: DisplayCaps,
 ) -> Vec<String> {
-    let all: Vec<_> = output.lines().collect();
-    let mut preview = Vec::new();
-    if all.len() > CONVERSATION_OUTPUT_TAIL {
-        preview.push(secondary(
+    let intent = crate::agent::intent::classify_command(command);
+    let mut lines = vec![conversation_intent_header(
+        command,
+        Some(returncode),
+        timed_out,
+        Some(output),
+        caps,
+    )];
+    let kind = intent.primary_kind();
+    // Edit: diff comes from DiffAvailable, not command stdout.
+    if kind == crate::agent::intent::IntentKind::Edit && returncode == 0 && !timed_out {
+        lines.push(secondary(
+            caps,
+            &format!("  {} · ctrl+o raw command", format_duration(duration_ms)),
+        ));
+        return lines;
+    }
+    let tail = conversation_preview_tail(kind, returncode, timed_out);
+    if tail == 0 {
+        lines.push(secondary(
             caps,
             &format!(
-                "… {} earlier lines · ctrl+o to expand",
-                all.len() - CONVERSATION_OUTPUT_TAIL
+                "  {} · ctrl+o raw command + output",
+                format_duration(duration_ms)
             ),
         ));
+        return lines;
     }
-    preview.extend(
-        all.iter()
-            .skip(all.len().saturating_sub(CONVERSATION_OUTPUT_TAIL))
-            .map(|line| format!("  {}", sanitize_terminal_text(line))),
-    );
-    if all.is_empty() {
-        preview.push(secondary(caps, "  (no output)"));
-    }
-    if returncode != 0 || timed_out || duration_ms > 5000 {
-        let status = if timed_out {
-            "timed out".to_string()
-        } else {
-            format!("exit {returncode}")
-        };
-        preview.push(secondary(
+    let all: Vec<&str> = output.lines().collect();
+    let shown = tail.min(all.len());
+    let omitted = all.len().saturating_sub(shown);
+    if omitted > 0 {
+        lines.push(secondary(
             caps,
-            &format!("  {status} · {:.1}s", duration_ms as f64 / 1000.0),
+            &format!(
+                "  … {omitted} earlier line{} · {} · ctrl+o to expand",
+                if omitted == 1 { "" } else { "s" },
+                format_duration(duration_ms)
+            ),
+        ));
+    } else {
+        lines.push(secondary(
+            caps,
+            &format!("  {} · ctrl+o to expand", format_duration(duration_ms)),
         ));
     }
-    preview
+    for line in &all[all.len().saturating_sub(shown)..] {
+        lines.push(format!("  {}", sanitize_terminal_text(line)));
+    }
+    lines
 }
 
-/// Expanded conversation output body (default foreground) plus a secondary
-/// collapse hint.
-pub fn conversation_expanded_output(output: &str, caps: DisplayCaps) -> Vec<String> {
-    let mut lines: Vec<String> = output
-        .lines()
-        .map(|line| format!("  {}", sanitize_terminal_text(line)))
-        .collect();
+/// One line inside an Explored tree (`└ Search …` / `  Read …`).
+pub fn conversation_explored_child(
+    command: &str,
+    output: &str,
+    first: bool,
+    caps: DisplayCaps,
+) -> String {
+    let intent = crate::agent::intent::classify_command(command);
+    let branch = if first {
+        if caps.unicode {
+            "└"
+        } else {
+            "+"
+        }
+    } else {
+        " "
+    };
+    let mut label = intent.label();
+    if let Some(summary) = match intent.primary_kind() {
+        crate::agent::intent::IntentKind::Search => {
+            let n = output.lines().filter(|l| !l.is_empty()).count();
+            Some(format!("{n} match{}", if n == 1 { "" } else { "es" }))
+        }
+        crate::agent::intent::IntentKind::List => {
+            let n = output.lines().filter(|l| !l.is_empty()).count();
+            Some(format!("{n} entr{}", if n == 1 { "y" } else { "ies" }))
+        }
+        crate::agent::intent::IntentKind::Read => {
+            let n = output.lines().count();
+            if n > 0 {
+                Some(format!("{n} lines"))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    } {
+        label = format!("{label} · {summary}");
+    }
+    format!(
+        "  {} {}",
+        secondary(caps, branch),
+        paint_intent_label(&label, caps)
+    )
+}
+
+/// Flush a coalesced Explored group (Codex `is_exploring_cell`).
+pub fn conversation_explored_block(
+    items: &[(String, String, i32, bool)],
+    caps: DisplayCaps,
+) -> Vec<String> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    if items.len() == 1 {
+        let (cmd, out, code, timed_out) = &items[0];
+        let mut lines = vec![String::new()];
+        lines.extend(conversation_collapsed_output(
+            cmd, out, *code, 0, *timed_out, caps,
+        ));
+        return lines;
+    }
+    let failed = items.iter().any(|(_, _, code, timed)| *timed || *code != 0);
+    let glyph = conversation_glyph(Some(if failed { 1 } else { 0 }), false, caps);
+    let title = paint(caps, "1", "Explored");
+    let mut lines = vec![String::new(), format!("{glyph} {title}")];
+    for (i, (cmd, out, _, _)) in items.iter().enumerate() {
+        lines.push(conversation_explored_child(cmd, out, i == 0, caps));
+    }
+    lines.push(secondary(caps, "  ctrl+o lists every command"));
+    lines
+}
+
+/// Expanded conversation view: full `$ command`, then output, then collapse hint.
+pub fn conversation_expanded_output(command: &str, output: &str, caps: DisplayCaps) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    lines.extend(command_lines(command, caps));
+    if output.is_empty() {
+        lines.push(secondary(caps, "  (no output)"));
+    } else {
+        lines.extend(
+            output
+                .lines()
+                .map(|line| format!("  {}", sanitize_terminal_text(line))),
+        );
+    }
     lines.push(secondary(caps, "  (ctrl+o to collapse)"));
     lines
+}
+
+/// Expand an Explored group: every raw command, then each output.
+pub fn conversation_expanded_explored(
+    items: &[(String, String)],
+    caps: DisplayCaps,
+) -> Vec<String> {
+    let mut lines = vec![String::new()];
+    for (i, (command, output)) in items.iter().enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        lines.extend(command_lines(command, caps));
+        if output.is_empty() {
+            lines.push(secondary(caps, "  (no output)"));
+        } else {
+            lines.extend(
+                output
+                    .lines()
+                    .map(|line| format!("  {}", sanitize_terminal_text(line))),
+            );
+        }
+    }
+    lines.push(secondary(caps, "  (ctrl+o to collapse)"));
+    lines
+}
+
+/// Conversation Edit block from a worktree DiffReport (UI-only; not trajectory).
+///
+/// Uses the existing snapshot/diff collector (`git ls-files` + content), not a
+/// shell `git status`/`git diff` re-run into the environment — same contract,
+/// no trajectory pollution (research Avoid list).
+pub fn conversation_edit_diff_lines(
+    report: &crate::agent::change_diff::DiffReport,
+    caps: DisplayCaps,
+) -> Vec<String> {
+    let max_files = 3usize;
+    let mut out = vec![String::new()];
+    for (i, file) in report.files.iter().enumerate() {
+        if i >= max_files {
+            let more = report.files.len() - max_files;
+            out.push(secondary(
+                caps,
+                &format!("  +{more} file{}", if more == 1 { "" } else { "s" }),
+            ));
+            break;
+        }
+        out.push(format!(
+            "{} {}  {}  +{} −{}",
+            conversation_glyph(Some(0), false, caps),
+            paint(caps, "1", "Edit"),
+            paint(caps, ACCENT, &file.path),
+            file.added_lines,
+            file.removed_lines,
+        ));
+    }
+    let mut clipped = report.clone();
+    if clipped.files.len() > max_files {
+        clipped.files.truncate(max_files);
+    }
+    let body = clipped.render(&crate::agent::change_diff::RenderOptions {
+        color: caps.color,
+        ascii: !caps.unicode,
+        max_lines_per_file: 12,
+    });
+    if !body.trim().is_empty() {
+        // Skip duplicate path headers from FileDiff::render_into — keep hunks.
+        for line in body.lines() {
+            let trimmed = line.trim_start();
+            let is_path_header = report.files.iter().any(|f| {
+                trimmed.starts_with(&f.path)
+                    && (trimmed.contains(" +")
+                        || trimmed.contains("(new)")
+                        || trimmed.contains("(deleted)"))
+            });
+            if is_path_header {
+                continue;
+            }
+            out.push(line.to_string());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1070,42 +1351,79 @@ mod tests {
         assert_eq!(thought, "plan the fix");
         assert!(!thought.contains('\x1b'));
 
+        let intent = conversation_intent_line("cat src/lib.rs", DisplayCaps::plain());
+        assert!(intent.contains("Read"));
+        assert!(intent.contains("lib.rs"));
+        assert!(!intent.contains("\x1b[2m"));
+
         let output: String = (1..=20).map(|n| format!("line {n}\n")).collect();
-        let preview =
-            conversation_collapsed_output(&output, 0, 10, false, DisplayCaps::ansi()).join("\n");
-        assert!(preview.contains("… 12 earlier lines · ctrl+o to expand"));
-        assert!(preview.contains("\x1b[38;5;243m"));
-        assert!(!preview.contains("\x1b[2m"));
-        // Body lines keep the default foreground (no SGR wrapping the text).
-        let body: Vec<_> = preview
-            .lines()
-            .filter(|l| l.trim_start().starts_with("line "))
-            .collect();
-        assert_eq!(
-            body,
-            [
-                "  line 13",
-                "  line 14",
-                "  line 15",
-                "  line 16",
-                "  line 17",
-                "  line 18",
-                "  line 19",
-                "  line 20"
-            ]
+        let preview = conversation_collapsed_output(
+            "cat src/lib.rs",
+            &output,
+            0,
+            10,
+            false,
+            DisplayCaps::ansi(),
+        )
+        .join("\n");
+        assert!(preview.contains("ctrl+o"));
+        assert!(preview.contains("20 line"));
+        assert!(
+            !preview.contains("line 13"),
+            "read body stays tucked away: {preview}"
         );
-        assert!(body.iter().all(|l| !l.contains('\x1b')));
+        assert!(!preview.contains("\x1b[2m"));
 
-        let plain =
-            conversation_collapsed_output(&output, 0, 10, false, DisplayCaps::plain()).join("\n");
-        assert!(!plain.contains('\x1b'));
-        assert!(plain.starts_with("… 12 earlier lines · ctrl+o to expand"));
+        let run_out: String = (1..=20).map(|n| format!("run-{n}\n")).collect();
+        let run = conversation_collapsed_output(
+            "python3 -c 'print(1)'",
+            &run_out,
+            0,
+            10,
+            false,
+            DisplayCaps::plain(),
+        )
+        .join("\n");
+        assert!(run.contains("Run"));
+        assert!(run.contains("run-20"), "run shows last 8 lines: {run}");
+        assert!(
+            !run.lines().any(|l| l.trim() == "run-1"),
+            "run hides earlier lines: {run}"
+        );
+        assert!(run.contains("… 12 earlier"), "{run}");
 
-        let expanded = conversation_expanded_output("a\nb", DisplayCaps::ansi());
-        assert_eq!(expanded[0], "  a");
-        assert_eq!(expanded[1], "  b");
-        assert!(expanded[2].contains("(ctrl+o to collapse)"));
-        assert!(expanded[2].contains("\x1b[38;5;243m"));
+        let fail =
+            conversation_collapsed_output("false", &run_out, 1, 10, false, DisplayCaps::plain())
+                .join("\n");
+        assert!(fail.contains("exit 1"));
+        assert!(
+            fail.lines().any(|l| l.trim() == "run-9"),
+            "non-zero shows last 12: {fail}"
+        );
+        assert!(
+            !fail.lines().any(|l| l.trim() == "run-8"),
+            "non-zero hides line 8 when showing 12 of 20: {fail}"
+        );
+
+        let expanded = conversation_expanded_output("echo hi", "a\nb", DisplayCaps::ansi());
+        assert!(expanded.iter().any(|l| l.contains("$")));
+        assert!(expanded.iter().any(|l| l == "  a"));
+        assert!(expanded.iter().any(|l| l == "  b"));
+        assert!(expanded
+            .last()
+            .is_some_and(|l| l.contains("(ctrl+o to collapse)")));
+
+        let explored = conversation_explored_block(
+            &[
+                ("rg foo src".into(), "a\nb\nc\n".into(), 0, false),
+                ("cat src/a.rs".into(), "fn main() {}\n".into(), 0, false),
+            ],
+            DisplayCaps::plain(),
+        )
+        .join("\n");
+        assert!(explored.contains("Explored"));
+        assert!(explored.contains("Search"));
+        assert!(explored.contains("Read"));
     }
 
     #[test]

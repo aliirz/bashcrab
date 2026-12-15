@@ -330,12 +330,16 @@ pub struct PlainUi {
     draft: String,
     steering: VecDeque<String>,
     last_output: String,
+    last_command: Option<String>,
+    /// Coalesced Read/List/Search steps waiting to flush as an Explored tree.
+    explore_group: Vec<(String, String, i32, bool)>,
+    /// Last finished block for Ctrl+O: one command, or every command in an Explored group.
+    expand_items: Vec<(String, String)>,
     output_expanded: bool,
     output_file: Option<PathBuf>,
     approval: bool,
     approval_shortcuts: bool,
     prompt_hint: String,
-    cwd_label: String,
     work_label: &'static str,
     status_updated: Instant,
 }
@@ -382,6 +386,9 @@ impl PlainUi {
             draft: String::new(),
             steering: VecDeque::new(),
             last_output: String::new(),
+            last_command: None,
+            explore_group: Vec::new(),
+            expand_items: Vec::new(),
             output_expanded: false,
             output_file: None,
             approval: false,
@@ -389,9 +396,6 @@ impl PlainUi {
             prompt_hint: String::new(),
             work_label: "thinking",
             status_updated: Instant::now(),
-            cwd_label: std::env::current_dir()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default(),
         }
     }
 
@@ -444,15 +448,42 @@ impl PlainUi {
     }
 
     fn status_line(&self) -> String {
+        // P1 footer (compact): model · mode · step · cost · elapsed.
+        // Context % / token tallies need usage wired through events — follow-up.
+        let model = self
+            .model_name
+            .rsplit('/')
+            .next()
+            .unwrap_or(&self.model_name);
+        let mode = if self.mode == InteractiveMode::Yolo {
+            display::paint(self.caps, "1", "YOLO")
+        } else {
+            self.mode.as_str().to_lowercase().to_string()
+        };
         format!(
-            "{} · {} · {} · step {} · {} · {}s",
-            self.cwd_label,
-            self.model_name,
-            self.mode.as_str().to_lowercase(),
+            "{model} · {mode} · step {} · {} · {}",
             self.n_calls,
             display::format_cost(self.cost),
-            self.run_started.elapsed().as_secs()
+            display::format_clock(self.run_started.elapsed().as_secs())
         )
+    }
+
+    fn flush_explore_group(&mut self) {
+        if self.explore_group.is_empty() {
+            return;
+        }
+        let items = std::mem::take(&mut self.explore_group);
+        self.expand_items = items
+            .iter()
+            .map(|(c, o, _, _)| (c.clone(), o.clone()))
+            .collect();
+        if let Some((_, output, _, _)) = items.last() {
+            self.last_output = output.clone();
+        }
+        if let Some((cmd, _, _, _)) = items.last() {
+            self.last_command = Some(cmd.clone());
+        }
+        self.print_lines(&display::conversation_explored_block(&items, self.caps));
     }
 
     fn toggle_output(&mut self) {
@@ -461,12 +492,27 @@ impl PlainUi {
         }
         self.output_expanded = !self.output_expanded;
         if self.output_expanded {
-            let full = self
-                .output_file
-                .as_ref()
-                .and_then(|p| std::fs::read_to_string(p).ok());
-            let text = full.as_deref().unwrap_or(&self.last_output);
-            self.print_lines(&display::conversation_expanded_output(text, self.caps));
+            if self.expand_items.len() > 1 {
+                self.print_lines(&display::conversation_expanded_explored(
+                    &self.expand_items,
+                    self.caps,
+                ));
+            } else {
+                let full = self
+                    .output_file
+                    .as_ref()
+                    .and_then(|p| std::fs::read_to_string(p).ok());
+                let text = full.as_deref().unwrap_or(&self.last_output);
+                let command = self
+                    .expand_items
+                    .first()
+                    .map(|(c, _)| c.as_str())
+                    .or(self.last_command.as_deref())
+                    .unwrap_or("");
+                self.print_lines(&display::conversation_expanded_output(
+                    command, text, self.caps,
+                ));
+            }
         } else {
             self.print_lines(&[display::secondary(
                 self.caps,
@@ -481,6 +527,7 @@ impl PlainUi {
     async fn read_conversation(&mut self) -> Option<String> {
         self.input_error = None;
         self.end_work();
+        self.flush_explore_group();
         let mut editor =
             crate::terminal_input::Editor::new(std::mem::take(&mut self.draft), self.status_line())
                 .ok()?;
@@ -613,11 +660,13 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
 
     fn flush_pending_thought(&mut self) {
         if let Some(thought) = self.pending_thought.take().filter(|t| !t.is_empty()) {
-            self.print_lines(&if self.conversation {
-                display::markdown_lines(&thought, self.caps)
+            if self.conversation {
+                let mut lines = vec![String::new()];
+                lines.extend(display::markdown_lines(&thought, self.caps));
+                self.print_lines(&lines);
             } else {
-                display::thought_lines(&thought, self.caps)
-            });
+                self.print_lines(&display::thought_lines(&thought, self.caps));
+            }
         }
     }
 
@@ -682,7 +731,28 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
         if !command.contains(crate::COMPLETION_SENTINEL) {
             self.flush_pending_thought();
         }
-        if !self.shown_commands.contains(command) {
+        if self.conversation {
+            self.last_command = Some(command.to_string());
+            let intent = crate::agent::intent::classify_command(command);
+            if intent.is_exploring() {
+                // Delay printing; CommandFinished coalesces into Explored.
+                if !self.shown_commands.contains(command) {
+                    self.shown_commands.insert(command.to_string());
+                }
+            } else {
+                self.flush_explore_group();
+                // Running header (`• Run …`); finish reprints with ✓/✗ + body.
+                if !self.shown_commands.contains(command) {
+                    self.print_lines(&[
+                        String::new(),
+                        display::conversation_intent_header(command, None, false, None, self.caps),
+                    ]);
+                    self.shown_commands.insert(command.to_string());
+                }
+            }
+        } else if !self.shown_commands.contains(command) {
+            // Plain mode: do not insert here. Duplicate actions in one step each
+            // print `$ cmd` (approval path is what fills shown_commands).
             self.print_lines(&display::command_lines(command, self.caps));
         }
         if let Some(risk) = risk {
@@ -708,9 +778,26 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
         } else {
             self.flush_pending_thought();
         }
+        if self.conversation {
+            self.flush_explore_group();
+        }
         for command in commands {
+            if self.conversation {
+                // P1 approval: intent header + full raw command (never truncated).
+                self.print_lines(&[
+                    String::new(),
+                    display::conversation_intent_header(command, None, false, None, self.caps),
+                ]);
+            }
             self.print_lines(&display::command_lines(command, self.caps));
+            if self.conversation {
+                self.print_lines(&[display::secondary(
+                    self.caps,
+                    "  enter run · e edit · esc reject",
+                )]);
+            }
             self.shown_commands.insert(command.clone());
+            self.last_command = Some(command.clone());
         }
         self.show_risk(risk);
     }
@@ -759,6 +846,9 @@ impl UiSink for PlainUi {
 
     fn on_step(&mut self, next_call: u64, cost: f64) {
         self.stop_status();
+        if self.conversation {
+            self.flush_explore_group();
+        }
         self.n_calls = next_call;
         self.cost = cost;
         self.show_submission = true;
@@ -830,6 +920,7 @@ impl UiSink for PlainUi {
                 self.work_label = "thinking";
                 self.stop_status();
                 if self.conversation {
+                    self.flush_explore_group();
                     self.answer_shown = false;
                 }
                 self.n_calls = step;
@@ -919,7 +1010,17 @@ impl UiSink for PlainUi {
                         .rev()
                         .collect::<Vec<_>>()
                         .join("\n");
+                    let command = self.last_command.clone().unwrap_or_default();
+                    let intent = crate::agent::intent::classify_command(&command);
+                    if intent.is_exploring() {
+                        self.explore_group
+                            .push((command, output.clone(), returncode, timed_out));
+                        return;
+                    }
+                    self.flush_explore_group();
+                    self.expand_items = vec![(command.clone(), self.last_output.clone())];
                     self.print_lines(&display::conversation_collapsed_output(
+                        &command,
                         &output,
                         returncode,
                         duration_ms,
@@ -953,15 +1054,24 @@ impl UiSink for PlainUi {
             AgentEvent::DiffAvailable { report, .. } => {
                 self.stop_status();
                 if !report.is_empty() {
-                    let options = DiffRenderOptions {
-                        color: self.caps.color && !self.conversation,
-                        ascii: !self.caps.unicode,
-                        max_lines_per_file: 40,
-                    };
-                    let rendered = report.render(&options);
-                    if !rendered.trim().is_empty() {
-                        let lines: Vec<String> = rendered.lines().map(str::to_string).collect();
-                        self.print_lines(&lines);
+                    if self.conversation {
+                        self.flush_explore_group();
+                        // UI-only worktree diff; never enters the trajectory.
+                        self.print_lines(&display::conversation_edit_diff_lines(
+                            &report, self.caps,
+                        ));
+                    } else {
+                        let options = DiffRenderOptions {
+                            color: self.caps.color,
+                            ascii: !self.caps.unicode,
+                            max_lines_per_file: 40,
+                        };
+                        let rendered = report.render(&options);
+                        if !rendered.trim().is_empty() {
+                            self.print_lines(
+                                &rendered.lines().map(str::to_string).collect::<Vec<_>>(),
+                            );
+                        }
                     }
                 }
             }
@@ -972,6 +1082,9 @@ impl UiSink for PlainUi {
                 cost,
             } => {
                 self.stop_status();
+                if self.conversation {
+                    self.flush_explore_group();
+                }
                 let elapsed = self.run_started.elapsed().as_secs();
                 let path = self
                     .trajectory_path
@@ -985,8 +1098,9 @@ impl UiSink for PlainUi {
                     self.print_lines(&[display::secondary(
                         self.caps,
                         &format!(
-                            "done · {steps} steps · {} · {elapsed}s · trajectory: {}",
+                            "done · {steps} steps · {} · {} · trajectory: {}",
                             display::format_cost(cost),
+                            display::format_clock(elapsed),
                             path.as_deref().unwrap_or("not saved")
                         ),
                     )]);
@@ -1691,11 +1805,10 @@ fn is_trivial_closing_reply(text: &str) -> bool {
     !has_markdown
 }
 
-/// Keep emphasis while removing semantic colours in the inline conversation.
+/// Quiet conversation palette: keep hierarchy colours, drop noisy shell spans.
 ///
-/// Bold stays bold. Secondary labels keep portable xterm grey 243. Everything
-/// else drops to the terminal default foreground — never ANSI dim, which fails
-/// contrast on light themes.
+/// Preserves bold, accent, secondary grey, and semantic green/red/yellow/cyan
+/// used by markdown and diffs. Never emits ANSI dim (fails on light themes).
 fn monochrome(line: &str) -> String {
     let mut output = String::with_capacity(line.len());
     let mut rest = line;
@@ -1706,13 +1819,24 @@ fn monochrome(line: &str) -> String {
             .find('m')
             .filter(|end| tail[..*end].chars().all(|c| c.is_ascii_digit() || c == ';'))
         {
-            output.push_str(match &tail[..end] {
-                "" | "0" => "\x1b[0m",
-                "1" => "\x1b[1m",
-                value if value.starts_with("1;") => "\x1b[1m",
-                "38;5;243" | "2" => "\x1b[38;5;243m",
-                _ => "",
-            });
+            let code = &tail[..end];
+            match code {
+                "" | "0" => output.push_str("\x1b[0m"),
+                "1" => output.push_str("\x1b[1m"),
+                // Legacy `$` prompt accent (plain frontend).
+                value if value == "1;38;5;208" || value.starts_with("1;38;5;") => {
+                    output.push_str("\x1b[1;38;5;208m");
+                }
+                value if value.starts_with("1;") => output.push_str("\x1b[1m"),
+                "38;5;243" | "2" => output.push_str("\x1b[38;5;243m"),
+                // Semantic ANSI-16: success/error/warning/accent + cyan markdown.
+                "32" | "1;32" | "31" | "33" | "35" | "1;35" | "36" => {
+                    output.push_str("\x1b[");
+                    output.push_str(code);
+                    output.push('m');
+                }
+                _ => {}
+            }
             rest = &tail[end + 1..];
         } else {
             output.push_str("\x1b[");
@@ -1728,16 +1852,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn monochrome_keeps_bold_and_secondary_without_ansi_dim() {
+    fn monochrome_keeps_hierarchy_colours_without_ansi_dim() {
         let line = format!(
-            "{} {} {} {}",
+            "{} {} {} {} {} {}",
             display::paint(DisplayCaps::ansi(), "1;38;5;208", "$"),
             display::paint(DisplayCaps::ansi(), "32", "ok"),
+            display::paint(DisplayCaps::ansi(), "35", "path"),
+            display::paint(DisplayCaps::ansi(), "36", "code"),
             display::secondary(DisplayCaps::ansi(), "hint"),
             display::paint(DisplayCaps::ansi(), "2", "legacy-dim"),
         );
         let rendered = monochrome(&line);
-        assert!(rendered.contains("\x1b[1m"), "{rendered:?}");
+        assert!(rendered.contains("\x1b[1;38;5;208m"), "{rendered:?}");
+        assert!(rendered.contains("\x1b[32mok\x1b[0m"), "{rendered:?}");
+        assert!(rendered.contains("\x1b[35mpath\x1b[0m"), "{rendered:?}");
+        assert!(rendered.contains("\x1b[36mcode\x1b[0m"), "{rendered:?}");
         assert!(
             rendered.contains("\x1b[38;5;243mhint\x1b[0m"),
             "{rendered:?}"
@@ -1747,8 +1876,6 @@ mod tests {
             "{rendered:?}"
         );
         assert!(!rendered.contains("\x1b[2m"), "{rendered:?}");
-        assert!(!rendered.contains("\x1b[32m"), "{rendered:?}");
-        assert!(rendered.contains("ok"), "{rendered:?}");
     }
 
     #[test]
