@@ -1,10 +1,8 @@
 +++
 title = "How it works"
 weight = 7
-description = "Follow a Bash call from prompt to result, then see how Bashcrab tests a change."
+description = "Trace a Bash call, an answer or a retry through the agent loop."
 +++
-
-[Follow the agent loop](#the-agent-loop) · [See the verification pipeline](#the-verification-pipeline)
 
 ## The agent loop
 
@@ -30,13 +28,7 @@ If a step or cost limit is reached, an interactive run can offer to raise it. A 
 
 [Read the agent loop on GitHub](https://github.com/aliirz/bashcrab/blob/main/src/agent/mod.rs)
 
-## The verification pipeline
-
-A pull request starts several independent checks. The four Rust test jobs cover **Ubuntu and macOS**, each on **stable Rust and Rust 1.89**.
-
-{{ verification() }}
-
-### Which test should I run?
+## Test the loop locally
 
 | What changed | Start with |
 | --- | --- |
@@ -45,22 +37,5 @@ A pull request starts several independent checks. The four Rust test jobs cover 
 | Model requests and observations | `cargo test --test toolcall_mock` |
 | The edit and verification loop | `cargo test --test e2e_fixture_repo` |
 | The whole terminal session | `cargo build --locked --bin bashcrab` followed by `python3 scripts/inline_terminal_probe.py` |
-
-Unit tests live alongside the Rust modules. Integration tests in `tests/` run the CLI, use mock HTTP providers and exercise local environments. The fixture test uses Python to check a real repair. The terminal probe drives a pseudo-terminal with synthetic credentials.
-
-### Before opening a pull request
-
-Run the static checks and the main test suite from the repository root.
-
-```sh
-python3 scripts/check_port_map.py --allow-partial
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets -- --skip docker_python_slim_completes_task
-```
-
-The Docker test has its own job. With Docker running, use `cargo test --test e2e_docker -- --nocapture` to run it locally.
-
-The parity job compares CLI behaviour with mini-swe-agent at commit `04d809c`. It also checks terminal interaction, transport, timeouts and trajectory recovery. The live OpenRouter smoke test is separate. It needs an API key and runs on pushes to main or manual dispatch when configured.
 
 [Browse the tests](https://github.com/aliirz/bashcrab/tree/main/tests) · [Read the CI workflow](https://github.com/aliirz/bashcrab/blob/main/.github/workflows/ci.yml)

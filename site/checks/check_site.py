@@ -61,7 +61,7 @@ for section in ROUTES:
     if section == 'config' and '/img/agents-md.mp4' not in html_plain:
         errors.append('config: missing clip agents-md')
     if section == 'how-it-works':
-        for anchor in ('loop-title', 'loop-desc', 'checks-title', 'checks-desc'):
+        for anchor in ('loop-title', 'loop-desc'):
             if f'id="{anchor}"' not in html:
                 errors.append(f'Missing diagram annotation {anchor}')
         if html.count('name="reply"') != 3:

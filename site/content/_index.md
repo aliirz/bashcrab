@@ -63,7 +63,7 @@ Ctrl+O opens the latest output. Use `/commands` to search earlier calls.
 
 ## Under the hood
 
-[Trace the agent loop](@/how-it-works.md#the-agent-loop) · [Explore the verification pipeline](@/how-it-works.md#the-verification-pipeline)
+[Trace the agent loop](@/how-it-works.md#the-agent-loop) to see what happens when the model requests Bash, gives an answer or needs to retry.
 
 ## Docs
 

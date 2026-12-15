@@ -255,7 +255,7 @@ footer a { padding: .75rem 0; }
   main { max-width: 46rem; }
 }
 
-/* The two diagrams share the manual's colour tokens in both themes. */
+/* The agent loop follows the manual’s colour scheme. */
 .flow {
   --trace: #b43b1c;
   margin: 1.4rem 0;
@@ -269,7 +269,7 @@ footer a { padding: .75rem 0; }
 .flow .node { fill: var(--ink); text-anchor: middle; font: 500 18px Plex, sans-serif; }
 .flow .tag { fill: var(--soft); font: 13px 'Plex Mono', monospace; letter-spacing: 1px; }
 .flow rect { rx: 8px; fill: var(--paper); stroke: var(--border); }
-.flow .focus, .loop:has([value="bash"]:checked) .bash rect,
+.loop:has([value="bash"]:checked) .bash rect,
 .loop:has([value="done"]:checked) .done rect,
 .loop:has([value="retry"]:checked) .retry rect {
   stroke: var(--trace); stroke-width: 2;
