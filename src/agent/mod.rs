@@ -10,6 +10,7 @@ pub mod long_output;
 pub mod model_switch;
 mod risk;
 mod screen_output;
+mod sessions;
 pub mod slash;
 pub mod workspace;
 
@@ -113,6 +114,7 @@ pub struct DefaultAgent {
     ctrl_c_seen: u32,
     interactive: bool,
     conversation: bool,
+    sessions: sessions::Sessions,
     project_context: String,
     config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
     model_picker_enabled: bool,
@@ -144,6 +146,7 @@ impl DefaultAgent {
             ctrl_c_seen: 0,
             interactive: false,
             conversation: false,
+            sessions: sessions::Sessions::default(),
             project_context: String::new(),
             config_provider: None,
             model_picker_enabled: false,
@@ -415,7 +418,15 @@ impl DefaultAgent {
             Err(e) => return self.fail_uncaught(e),
         };
         self.add_messages(vec![self.model.format_message("system", &system)]);
-        if !(self.conversation && task.starts_with('!')) {
+        let local_input =
+            self.conversation && (task.starts_with('!') || sessions::recognizes(task));
+        if self.conversation {
+            self.sessions = sessions::Sessions::new(self.env.cwd());
+            if !local_input {
+                self.sessions.request(task, 2);
+            }
+        }
+        if !local_input {
             self.add_messages(vec![self.model.format_message("user", &instance)]);
         }
 
@@ -423,8 +434,7 @@ impl DefaultAgent {
             task: task.to_string(),
         });
 
-        let mut initial_input =
-            (self.conversation && task.starts_with('!')).then(|| task.to_string());
+        let mut initial_input = local_input.then(|| task.to_string());
         let termination = wait_for_termination();
         tokio::pin!(termination);
         loop {
@@ -581,9 +591,15 @@ impl DefaultAgent {
 
     async fn apply_steering(&mut self) -> std::result::Result<bool, AgentFlowError> {
         let queued = self.ui.take_steering();
-        let had_input = !queued.is_empty();
+        let mut had_input = false;
         for text in queued {
-            self.accept_input(text, false).await?;
+            if self.conversation && sessions::recognizes(&text) {
+                self.ui
+                    .session_notice("Use session commands at the idle prompt.");
+            } else {
+                had_input = true;
+                self.accept_input(text, false).await?;
+            }
         }
         Ok(had_input)
     }
@@ -594,6 +610,26 @@ impl DefaultAgent {
         prompt_after_command: bool,
     ) -> std::result::Result<(), AgentFlowError> {
         loop {
+            if self.conversation && sessions::recognizes(&text) {
+                let notice = self
+                    .session_command(&text)
+                    .unwrap_or_else(|e| format!("Session · {e}"));
+                self.ui.session_notice(&notice);
+                match self.ui.on_agent_wants_to_finish("").await {
+                    ConfirmDecision::Instruct(next) => {
+                        text = next;
+                        continue;
+                    }
+                    _ if self.ui.input_error().is_some() => return Err(self.input_failure()),
+                    _ => {
+                        return Err(AgentFlowError::submitted(Message::exit(
+                            "",
+                            "",
+                            "Submitted",
+                        )))
+                    }
+                }
+            }
             let hidden = text.starts_with("!!");
             let Some(command) = text.strip_prefix(if hidden { "!!" } else { "!" }) else {
                 self.ui.on_event(AgentEvent::MessageAdded {
@@ -601,6 +637,9 @@ impl DefaultAgent {
                     content: text.clone(),
                 });
                 self.add_messages(vec![self.model.format_message("user", &text)]);
+                if self.conversation {
+                    self.sessions.request(&text, self.messages.len());
+                }
                 return Ok(());
             };
             let command = command.to_string();
@@ -677,6 +716,7 @@ impl DefaultAgent {
     }
 
     async fn finish_turn(&mut self, answer: &str) -> std::result::Result<(), AgentFlowError> {
+        self.record_answer(answer);
         if self.apply_steering().await? {
             self.ui.show_answer(answer);
             return Ok(());
@@ -1125,6 +1165,9 @@ impl DefaultAgent {
                     if !self.config.confirm_exit {
                         pending_err = Some(AgentFlowError::Submitted { messages });
                         break;
+                    }
+                    if self.conversation {
+                        self.record_answer(&submission);
                     }
                     let decision = self.ui.on_agent_wants_to_finish(&submission).await;
                     if self.ui.input_error().is_some() || ctrl_c_count() != self.ctrl_c_seen {
@@ -1700,6 +1743,69 @@ mod tests {
         fn serialize_info(&self) -> Value {
             json!({"env": "none"})
         }
+    }
+
+    #[test]
+    fn session_navigation_preserves_parent_system_tools_and_checkpoints() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut cfg = AgentConfig::from(&crate::config::AppConfig::builtin_mini().agent);
+        cfg.output_path = Some(temp.path().join("run.json"));
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Default::default())),
+        );
+        agent.enable_conversation();
+        agent.sessions.directory = Some(temp.path().join("sessions"));
+        agent.messages = vec![
+            Message::system("private system"),
+            Message::user("first"),
+            Message::assistant("tool"),
+            Message::user("tool result"),
+            Message::assistant("one"),
+        ];
+        agent.sessions.request("first", 2);
+        agent.record_answer("one");
+        agent
+            .messages
+            .extend([Message::user("second"), Message::assistant("two")]);
+        agent.sessions.request("second", 6);
+        agent.record_answer("two");
+        agent.save_checkpoint().unwrap();
+        let list = agent.session_command("/resume SeCond").unwrap();
+        let id = list
+            .split_whitespace()
+            .find(|s| s.starts_with('#') && s.len() == 13)
+            .unwrap();
+        let export = temp.path().join("export.md");
+        let command = format!("/export {}", export.display());
+        agent.session_command(&command).unwrap();
+        assert!(agent.session_command(&command).is_err());
+        let text = std::fs::read_to_string(export).unwrap();
+        assert!(text.contains("second"));
+        assert!(!text.contains("private system") && !text.contains("tool result"));
+        assert!(agent.session_command("/fork 0").is_err());
+        assert_eq!(agent.messages.len(), 7);
+        agent.session_command("/fork 1").unwrap();
+        assert_eq!(agent.messages.len(), 5);
+        assert_eq!(agent.messages[3].content_str(), "tool result");
+        assert_eq!(
+            Trajectory::recover_journal(&temp.path().join("run.jsonl"))
+                .unwrap()
+                .messages
+                .len(),
+            5
+        );
+        agent.session_command(&format!("/resume {id}")).unwrap();
+        assert_eq!(agent.messages.len(), 5);
+        assert_eq!(agent.messages[0].content_str(), "private system");
+        assert_eq!(agent.messages[4].content_str(), "two");
+        agent.session_command("/compact").unwrap();
+        assert_eq!(agent.messages.len(), 4);
+        assert!(agent.messages[1].content_str().contains("first"));
+        assert_eq!(agent.messages[3].content_str(), "two");
+        assert_eq!(agent.n_calls, 0);
     }
 
     struct NoopPicker;
