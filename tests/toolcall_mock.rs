@@ -403,3 +403,38 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
     assert!(output("install").contains("dpkg --audit"));
     assert!(!output("next").contains("dpkg"));
 }
+
+#[test]
+fn batch_observations_keep_shell_text_literal_and_report_failures() {
+    use bashcrab::config::AppConfig;
+    use bashcrab::model::{format_toolcall_observation_messages, Action, CommandOutput};
+
+    let action = Action {
+        command: "check".into(),
+        tool_call_id: Some("check".into()),
+        timeout: None,
+    };
+    let body = "failed at src/main.rs:10\n\tassert_eq!(s, \"⚡\");\n";
+    let output = CommandOutput {
+        returncode: -1,
+        output: body.into(),
+        exception_info: "deadline expired".into(),
+        ..Default::default()
+    };
+    let config = AppConfig::builtin_mini();
+    let messages = format_toolcall_observation_messages(
+        &[action],
+        &[output],
+        config.model.observation_template.as_deref().unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let request = messages[0].to_api_value();
+    let text = request["content"].as_str().unwrap();
+    assert!(text.contains(body), "{text}");
+    assert!(
+        text.contains("-1") && text.contains("deadline expired"),
+        "{text}"
+    );
+    assert_eq!(messages[0].extra.raw_output.as_deref(), Some(body));
+}
