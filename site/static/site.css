@@ -72,6 +72,7 @@ body.nav-open { overflow: hidden; }
 }
 .scrim { position: fixed; inset: 0; z-index: 2; background: rgb(0 0 0 / 35%); }
 main { min-width: 0; max-width: 42rem; width: 100%; padding: 32px 0; scroll-margin-top: 72px; }
+main :is(h2, h3)[id] { scroll-margin-top: calc(72px + env(safe-area-inset-top, 0px)); }
 h1, h2 { font-weight: 500; text-wrap: balance; }
 h1 { font-size: clamp(2.1rem, 6vw, 3.55rem); line-height: 1.06; letter-spacing: -.045em; margin: .65rem 0 1rem; }
 .lede { color: var(--soft); font-size: 1.16rem; margin: .8rem 0 1.1rem; }
@@ -171,6 +172,7 @@ table {
   margin: 1rem 0 1.5rem;
 }
 th, td {
+  overflow-wrap: anywhere;
   text-align: left;
   vertical-align: top;
   padding: .65rem .55rem;
