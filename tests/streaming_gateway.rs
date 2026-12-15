@@ -1,0 +1,207 @@
+//! Exercise the model boundary with local, synthetic OpenAI-compatible replies.
+use bashcrab::model::{build_model, CommandOutput, LitellmConfig, LitellmModel, ModelBuildOpts};
+use bashcrab::Model;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use wiremock::matchers::{body_partial_json, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn gateway(server: &MockServer, stream: Option<bool>) -> Arc<dyn Model> {
+    let mut opts = ModelBuildOpts {
+        model_name: Some("openai/deepseek/deepseek-v4.1-flash".into()),
+        base_url: Some(server.uri()),
+        api_key: Some("synthetic-only".into()),
+        model_kwargs: [
+            ("reasoning_effort".into(), json!("low")),
+            ("max_retries".into(), json!(0)),
+        ]
+        .into(),
+        max_retries: Some(1),
+        ..Default::default()
+    };
+    if let Some(stream) = stream {
+        opts.model_kwargs.insert("stream".into(), json!(stream));
+    }
+    build_model(opts).unwrap()
+}
+
+#[tokio::test]
+async fn reasoning_gateway_streams_one_complete_bash_action_and_keeps_usage() {
+    let server = MockServer::start().await;
+    let chunks = [
+        json!({"choices":[{"index":0,"delta":{"role":"assistant","reasoning":"Synthetic ","content":""}}]}),
+        json!({"choices":[{"index":0,"delta":{"reasoning":"plan.","content":"Checking "}}]}),
+        json!({"choices":[{"index":0,"delta":{"content":"now.","tool_calls":[{"index":0,"id":"call-a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"printf "}}]}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ready\"}"}}]},"finish_reason":"tool_calls"}]}),
+        json!({"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":20,"cost":0.007,"completion_tokens_details":{"reasoning_tokens":4},"prompt_tokens_details":{"cached_tokens":32}}}),
+    ];
+    let mut body = String::from(": keepalive\r\n\r\n");
+    for chunk in chunks {
+        body.push_str(&format!("data: {chunk}\r\n\r\n"));
+    }
+    body.push_str("data: [DONE]\r\n\r\n");
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(body_partial_json(
+            json!({"stream":true, "stream_options":{"include_usage":true}}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream; charset=utf-8"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let model = gateway(&server, None);
+    let first = model
+        .query(&[model.format_message("user", "Check readiness")])
+        .await
+        .unwrap();
+    let actions = first.extra.actions.as_ref().unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].command, "printf ready");
+    assert_eq!(actions[0].tool_call_id.as_deref(), Some("call-a"));
+    assert_eq!(first.rest["reasoning_content"], "Synthetic plan.");
+    assert_eq!(first.extra.cost, Some(0.007));
+    let usage = &first.extra.response.as_ref().unwrap()["usage"];
+    assert_eq!(usage["prompt_tokens_details"]["cached_tokens"], 32);
+    assert_eq!(usage["completion_tokens_details"]["reasoning_tokens"], 4);
+}
+
+#[tokio::test]
+async fn streamed_gateway_preserves_signed_reasoning_for_the_next_request() {
+    let server = MockServer::start().await;
+    let signed = json!({"type":"reasoning.encrypted","format":"future","index":1,"id":"id-1","data":"opaque","signature":"keep","future":{"preserve":true}});
+    let chunks = [
+        json!({"choices":[{"index":0,"delta":{"reasoning":"Synthetic ","reasoning_details":[{"index":0,"type":"reasoning.text","text":"Synthetic ","format":"unknown"}]}}]}),
+        json!({"choices":[{"index":0,"delta":{"reasoning":"plan.","reasoning_details":[{"index":0,"type":"reasoning.text","text":"plan.","format":"unknown"}, signed]}}]}),
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}}]},"finish_reason":"tool_calls"}]}),
+        json!({"choices":[],"usage":{"cost":0.01}}),
+    ];
+    let body = chunks
+        .iter()
+        .map(|c| format!("data: {c}\n\n"))
+        .collect::<String>()
+        + "data: [DONE]\n\n";
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .mount(&server)
+        .await;
+    let model = gateway(&server, None);
+    let mut history = vec![model.format_message("user", "Run a check")];
+    let first = model.query(&history).await.unwrap();
+    let obs = model
+        .format_observation_messages(
+            first.extra.actions.as_ref().unwrap(),
+            &[CommandOutput::default()],
+            &Default::default(),
+        )
+        .unwrap();
+    history.push(first);
+    history.extend(obs);
+    model.query(&history).await.unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let next: Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let assistant = &next["messages"][1];
+    assert_eq!(
+        assistant["reasoning_details"],
+        json!([{"index":0,"type":"reasoning.text","text":"Synthetic plan.","format":"unknown"},signed])
+    );
+    assert_eq!(assistant["reasoning_content"], "Synthetic plan.");
+}
+
+#[tokio::test]
+async fn failed_or_truncated_gateway_stream_never_releases_a_bash_call() {
+    for ending in [
+        "data: [DONE]\n\n",
+        "data: {\"choices\":[{\"index\":1,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"error\":{\"message\":\"stream failed\"},\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\"}]}\n\ndata: [DONE]\n\n",
+    ] {
+        let server = MockServer::start().await;
+        let call = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"printf nope\"}"}}]}}],"usage":{"cost":0.001}});
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(200)
+            .set_body_raw(format!("data: {call}\n\n{ending}"), "text/event-stream")).mount(&server).await;
+        let model = gateway(&server, None);
+        assert!(model.query(&[model.format_message("user","Check")]).await.is_err(), "accepted incomplete stream ending {ending}");
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_rejecting_auto_streaming_gets_json_on_the_next_attempt() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"stream":true})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error":{"type":"invalid_request_error","message":"stream_options is unsupported"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let reply: Value =
+        serde_json::from_str(include_str!("fixtures/openrouter_reasoning_reply.json")).unwrap();
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({"stream":false})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let model = LitellmModel::new(LitellmConfig {
+        model_name: "openai/reasoning-model".into(),
+        base_url: Some(server.uri()),
+        api_key: Some("synthetic-only".into()),
+        model_kwargs: [("reasoning_effort".into(), json!("low"))].into(),
+        max_retries: 2,
+        test_initial_backoff_ms: Some(5),
+        ..Default::default()
+    })
+    .unwrap();
+    for task in ["first", "next"] {
+        let reply = model
+            .query(&[model.format_message("user", task)])
+            .await
+            .unwrap();
+        assert_eq!(reply.extra.actions.unwrap()[0].command, "printf synthetic");
+    }
+}
+
+#[tokio::test]
+async fn explicit_json_mode_keeps_the_gateway_request_non_streaming() {
+    let server = MockServer::start().await;
+    let reply: Value =
+        serde_json::from_str(include_str!("fixtures/openrouter_reasoning_reply.json")).unwrap();
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            json!({"stream":false,"reasoning_effort":"low"}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let model = gateway(&server, Some(false));
+    let reply = model
+        .query(&[model.format_message("user", "check")])
+        .await
+        .unwrap();
+    assert_eq!(reply.extra.actions.unwrap()[0].command, "printf synthetic");
+}
+
+#[tokio::test]
+async fn streaming_carries_distinct_provider_reasoning_fields() {
+    let server = MockServer::start().await;
+    let event = json!({"choices":[{"index":0,"delta":{"reasoning":"provider trace","reasoning_content":"native trace","tool_calls":[{
+        "index":0,"id":"call-a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}
+    }]},"finish_reason":"tool_calls"}],"usage":{"cost":0.001}});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            format!("data: {event}\n\ndata: [DONE]\n\n"),
+            "text/event-stream",
+        ))
+        .mount(&server)
+        .await;
+    let model = gateway(&server, Some(true));
+    let reply = model
+        .query(&[model.format_message("user", "check")])
+        .await
+        .unwrap();
+    assert_eq!(reply.rest["reasoning_content"], "native trace");
+    assert_eq!(reply.rest["reasoning"], "provider trace");
+}

@@ -27,6 +27,7 @@ use crate::model::retry::{retry_model_request, retry_stop_after_attempt};
 use crate::model::toolcall::{
     bash_tool, format_toolcall_observation_messages, parse_toolcall_actions, ToolCallRef,
 };
+use crate::model::transport::SharedTransport;
 use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra, Model};
 use crate::template::strict_env;
 use async_trait::async_trait;
@@ -224,6 +225,7 @@ impl LitellmConfig {
 pub struct LitellmModel {
     config: LitellmConfig,
     client: tokio::sync::OnceCell<DefaultClient>,
+    transport: Arc<SharedTransport>,
     cost: Arc<Mutex<f64>>,
     n_calls: AtomicU64,
 }
@@ -285,9 +287,26 @@ impl LitellmModel {
             );
         }
         maybe_load_registry(config.litellm_model_registry.as_deref())?;
+        // A reasoning turn can outlive a gateway's idle timeout. Keep the
+        // connection active while collecting one complete reply before any action.
+        let stream_chat = config.api_style == ApiStyle::ChatCompletions
+            && native_provider_for_model(&config).as_deref() == Some("openai")
+            && config
+                .model_kwargs
+                .get("stream")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    config.base_url.is_some()
+                        && config
+                            .model_kwargs
+                            .get("reasoning_effort")
+                            .and_then(Value::as_str)
+                            .is_some_and(|effort| !matches!(effort, "" | "none"))
+                });
         Ok(Self {
             config,
             client: tokio::sync::OnceCell::new(),
+            transport: Arc::new(SharedTransport::new(stream_chat)),
             cost: Arc::new(Mutex::new(0.0)),
             n_calls: AtomicU64::new(0),
         })
@@ -296,7 +315,7 @@ impl LitellmModel {
     // Mini creates the SDK client on the first query, after agent setup.
     async fn client(&self) -> Result<&DefaultClient> {
         self.client
-            .get_or_try_init(|| async { build_liter_client(&self.config) })
+            .get_or_try_init(|| async { build_liter_client(&self.config, self.transport.clone()) })
             .await
     }
 
@@ -485,7 +504,26 @@ impl LitellmModel {
             .chat_raw(req)
             .await
             .map(|exchange| (exchange.data, exchange.raw_response))
-            .map_err(|e| map_liter_error(e, &self.config.model_name))
+            .map_err(|e| {
+                // Use the normal retry budget and remember a gateway's rejection.
+                // Never downgrade an explicitly requested streaming mode.
+                if let LiterLlmError::BadRequest {
+                    message,
+                    status: 400 | 422,
+                    ..
+                } = &e
+                {
+                    if !self.config.model_kwargs.contains_key("stream")
+                        && message
+                            .to_ascii_lowercase()
+                            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                            .any(|s| matches!(s, "stream" | "streaming" | "stream_options"))
+                    {
+                        self.transport.disable_streaming();
+                    }
+                }
+                map_liter_error(e, &self.config.model_name)
+            })
     }
 
     async fn responses_once(&self, input: Value) -> Result<(ResponseObject, Value)> {
@@ -794,7 +832,10 @@ impl LitellmModel {
     }
 }
 
-fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
+fn build_liter_client(
+    config: &LitellmConfig,
+    transport: Arc<SharedTransport>,
+) -> Result<DefaultClient> {
     let mut api_key = resolve_api_key(config);
     let custom_route = custom_provider_routing(config);
     let openrouter_override = matches!(custom_route, Some(CustomProviderRouting::OpenRouter));
@@ -870,9 +911,7 @@ fn build_liter_client(config: &LitellmConfig) -> Result<DefaultClient> {
     let builder = llm
         .into_client_builder()
         .map_err(|e| BashcrabError::Config(format!("liter-llm config: {e}")))?;
-    let config = builder
-        .http_transport(Arc::new(super::transport::SharedTransport::default()))
-        .build();
+    let config = builder.http_transport(transport).build();
     DefaultClient::new(config, hint.as_deref()).map_err(|e| match e {
         LiterLlmError::Authentication { message, .. } => BashcrabError::api(
             "AuthenticationError",
