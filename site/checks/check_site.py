@@ -44,7 +44,7 @@ for section in ROUTES:
             'git clone https://github.com/aliirz/bashcrab',
             'cargo install --path .',
             '1.89',
-            'bash tool call',
+            'The only tool is bash.',
         ):
             if phrase not in text:
                 errors.append(f'Overview missing: {phrase}')
