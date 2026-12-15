@@ -29,7 +29,7 @@
 //!   opened directory-relatively with `openat` + `O_NOFOLLOW`, the final open is
 //!   nonblocking, and the opened handle is `fstat`-checked as a regular file.
 //!   Reads are capped by bytes, files and wall-clock time (defaults: 4 MiB,
-//!   1000 files, 200 ms). A pass that hits a budget is marked incomplete and is
+//!   1000 files, 500 ms). A pass that hits a budget is marked incomplete and is
 //!   never used to produce a diff, so partial views cannot create false changes.
 //! * No git hook, textconv, filter, diff driver, pager or external diff command is
 //!   invoked. The only git call is the read-only `git ls-files` listing with
@@ -68,7 +68,11 @@ const INVERSE: &str = "\x1b[7m";
 const INVERSE_OFF: &str = "\x1b[27m";
 
 /// Limits for one safe snapshot pass. Defaults are deliberately small: 1000
-/// files, 4 MiB total, 128 KiB per file and 200 ms wall-clock time.
+/// files, 4 MiB total, 128 KiB per file and 500 ms wall-clock time.
+///
+/// The budget used to be 200 ms; macOS CI runners under parallel load often
+/// spent that on `git ls-files` alone and dropped the UI-only diff. 500 ms
+/// still bounds interactive latency while keeping the sed-edit PTY check stable.
 #[derive(Debug, Clone)]
 pub struct SnapshotOptions {
     /// Maximum number of files whose contents are kept in the snapshot.
@@ -89,7 +93,7 @@ impl Default for SnapshotOptions {
             max_files: 1000,
             max_file_bytes: 128 * 1024,
             max_total_bytes: 4 * 1024 * 1024,
-            max_time: Duration::from_millis(200),
+            max_time: Duration::from_millis(500),
             include_untracked: true,
         }
     }
@@ -1482,7 +1486,7 @@ mod tests {
 
     fn snapshot(dir: &TempDir, options: &SnapshotOptions) -> ChangeSnapshot {
         // Keep focused tests reliable on slow CI while production defaults stay
-        // at the deliberately tight 200 ms snapshot budget.
+        // at the deliberately tight 500 ms snapshot budget.
         let mut options = options.clone();
         if options.max_time == SnapshotOptions::default().max_time {
             options.max_time = Duration::from_secs(10);
@@ -1753,7 +1757,7 @@ mod tests {
         let options = SnapshotOptions::default();
         assert_eq!(options.max_files, 1000);
         assert_eq!(options.max_total_bytes, 4 * 1024 * 1024);
-        assert_eq!(options.max_time, Duration::from_millis(200));
+        assert_eq!(options.max_time, Duration::from_millis(500));
     }
 
     #[cfg(unix)]

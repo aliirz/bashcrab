@@ -251,7 +251,7 @@ fn fixture_with_messages_mode(
 }
 
 // These fixtures spawn full CLI processes. Concurrent PTYs can exhaust the
-// intentionally bounded 200 ms change-snapshot budget on macOS CI.
+// intentionally bounded change-snapshot budget on macOS CI.
 static PTY_FIXTURE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
@@ -551,7 +551,9 @@ fn sed_edit_shows_coloured_diff_and_sanitizes_file_contents() {
         .env("BASHCRAB_CONFIGURED", "true")
         .env("MSWEA_CONFIGURED", "true")
         .env("TERM", "xterm")
-        .env("PATH", "/usr/bin:/bin:/usr/local/bin")
+        // Include Homebrew so UI-only `git ls-files` snapshots find a real git
+        // on Apple Silicon runners (not only the /usr/bin stub).
+        .env("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
         .current_dir(home.path())
         .arg("-c")
         .arg(&config)

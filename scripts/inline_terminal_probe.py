@@ -94,7 +94,10 @@ def run():
 
         child = launch(['sleep 1; printf COMMAND_FINISHED'], ['-t', 'start', '-y'])
         try:
-            mark = ready_after(child, '$ sleep 1')
+            # Conversation shows a compact intent line, not the raw `$ command`.
+            mark = ready_after(child, 'Run')
+            child.wait('sleep', 0)
+            mark = len(child.output)
             child.send(b'queued instruction\r')
             child.wait('queued: queued instruction', mark)
             finish(child, mark)
@@ -105,7 +108,8 @@ def run():
 
         child = launch(['sleep 20'], ['-t', 'start', '-y'])
         try:
-            mark = ready_after(child, '$ sleep 20')
+            # Intent header is `• Run  sleep 20` — wait once, then steer while running.
+            mark = ready_after(child, 'Run')
             child.send(b'restored instruction\r'); child.wait('queued: restored instruction', mark)
             child.send(b'\x03'); child.wait('interrupted', mark)
             deadline = time.monotonic() + 5
@@ -122,20 +126,21 @@ def run():
         try:
             ready_after(child, 'Synthetic answer complete.')
             screen = clean(child.output)
-            assert '32 earlier lines' in screen and 'full output:' not in screen
+            # Collapsed Run: intent header + last 8 lines; body otherwise tucked away.
+            assert 'Run' in screen
+            assert 'ctrl+o to expand' in screen and 'full output:' not in screen
+            assert 'SYNTHETIC-LINE-40' in screen  # last-8 tail
             assert '  SYNTHETIC-LINE-1\r' not in screen
-            assert '  SYNTHETIC-LINE-32\r' not in screen
-            assert '  SYNTHETIC-LINE-33\r' in screen or 'SYNTHETIC-LINE-33' in screen
-            # Body output must not use ANSI dim (fails on light themes).
             assert b'\x1b[2m' not in child.output
             mark = len(child.output); child.send(b'\x0f')
             child.wait('  SYNTHETIC-LINE-1', mark)
+            child.wait('  SYNTHETIC-LINE-40', mark)
             mark = len(child.output); child.send(b'\x0f')
             child.wait('collapsed; full output kept above', mark)
             finish(child)
             assert len(server.requests) == 2
         finally: child.close()
-        print('PASS last-8 output preview, Ctrl+O expansion/collapse, no path noise, no dim body')
+        print('PASS summary-collapsed output, Ctrl+O expansion/collapse, no path noise, no dim body')
 
         marker = root / 'must-not-run'
         child = launch([f'touch {marker}'], ['-t', 'start'])

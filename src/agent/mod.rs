@@ -3,6 +3,7 @@
 pub mod change_diff;
 pub mod display;
 mod hooks;
+pub mod intent;
 mod interactive;
 mod interrupt;
 pub mod long_output;
