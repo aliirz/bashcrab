@@ -61,6 +61,10 @@ Ctrl+O opens the latest output. Use `/commands` to search earlier calls.
 
 [Change colours with `/theme`](@/terminal.md#change-colours) · [Search `/commands`](@/terminal.md#find-a-command) · [Read a diff with `/review`](@/terminal.md#review-a-diff)
 
+## Under the hood
+
+[Trace the agent loop](@/how-it-works.md#the-agent-loop) · [Explore the verification pipeline](@/how-it-works.md#the-verification-pipeline)
+
 ## Docs
 
 [Install](@/install.md) · [Interactive terminal](@/terminal.md) · [Unattended runs](@/run.md) · [Config](@/config.md) · [Cookbook](@/cookbook.md) · [Compare](@/compare.md)
