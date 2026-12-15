@@ -127,6 +127,10 @@ pub fn classify_command(command: &str) -> CommandIntent {
     let mut segments = Vec::new();
     for raw in split_shell_segments(trimmed) {
         let flat = flatten_ws(&raw);
+        let flat = flat
+            .strip_suffix(" 2>/dev/null")
+            .unwrap_or(&flat)
+            .to_owned();
         if flat.is_empty() {
             continue;
         }
@@ -394,6 +398,14 @@ fn has_file_redirect(flat: &str) -> bool {
             continue;
         }
         if b == b'>' {
+            if flat[..i].ends_with(" 2")
+                && flat[i + 1..]
+                    .strip_prefix("/dev/null")
+                    .is_some_and(|tail| tail.is_empty() || tail.starts_with([' ', '|', ';', '&']))
+            {
+                i += 1;
+                continue;
+            }
             // Skip `2>&1` / `>&2`.
             let prev = if i > 0 { bytes[i - 1] } else { b' ' };
             let next = bytes.get(i + 1).copied().unwrap_or(b' ');
@@ -829,6 +841,9 @@ mod tests {
 
     #[test]
     fn classifies_common_bash_intents() {
+        let quiet = classify_command("cat README.md 2>/dev/null | head -60");
+        assert!(quiet.is_exploring(), "{quiet:?}");
+        assert!(classify_command("cat README.md 2>/dev/null > result").is_write);
         let read = classify_command("cat src/lib.rs");
         assert_eq!(read.primary_kind(), IntentKind::Read);
         assert!(read.label().contains("Read"));

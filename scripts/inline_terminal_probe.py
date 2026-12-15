@@ -16,7 +16,10 @@ class Model(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append(request)
         command = self.server.commands.pop(0) if self.server.commands else None
-        if command:
+        if command == 'inline-fence-fixture':
+            time.sleep(.65)
+            message = {'role': 'assistant', 'content': 'Use fenced ```mswea_bash_command``` in text mode. Synthetic answer complete.'}
+        elif command:
             message = {'role': 'assistant', 'content': 'Checking the synthetic fixture.', 'tool_calls': [
                 {'id': str(len(self.server.requests)), 'type': 'function', 'function': {
                     'name': 'bash', 'arguments': json.dumps({'command': command})}}]}
@@ -76,6 +79,20 @@ def run():
                 assert server.requests[0]['messages'][1]['content'] == 'first\nsecond'
             finally: child.close()
         print('PASS quiet aliases, pasted multiline Enter, conversation, terminal restoration')
+
+        child = launch(['inline-fence-fixture'], ['-t', 'explain the repo'])
+        try:
+            child.wait('Waiting for model')
+            mark = ready_after(child, 'Use fenced')
+            child.send(b'/he\r')
+            child.wait('/help', mark)
+            child.send(b'\r')
+            ready_after(child, 'Enter send or steer', mark)
+            finish(child)
+            assert len(server.requests) == 1
+            assert 'model reply format error' not in clean(child.output)
+        finally: child.close()
+        print('PASS a documented action fence renders as prose, slash completion stays local')
 
         # User commands run without any model call. !! is never model input.
         child = launch(extra=['-t', '!printf PUBLIC_OUTPUT', '-y'])

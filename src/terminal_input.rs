@@ -305,6 +305,22 @@ impl Editor {
                 self.selection = 0;
                 return Some(choice.input());
             }
+            // A highlighted prefix is a local completion. Never accidentally
+            // send it as a question or turn a prefix into an approval switch.
+            if !self.approval
+                && !self.editing_command
+                && !self.dismissed
+                && self.text.starts_with('/')
+                && !self.text.contains(char::is_whitespace)
+                && !matches!(
+                    self.text.as_str(),
+                    "/h" | "/m" | "/c" | "/y" | "/u" | "/exit"
+                )
+                && !self.commands.iter().any(|(cmd, _)| *cmd == self.text)
+                && self.choose()
+            {
+                return None;
+            }
             if !self.dismissed && (self.navigated || self.text == "/") && self.choose() {
                 return None;
             }

@@ -520,11 +520,14 @@ impl PlainUi {
         if let Some(e) = &mut self.editor {
             e.yolo = self.yolo;
             e.status = status;
-            e.activity = format!(
-                "{} · {}s",
-                self.activity,
-                self.activity_started.elapsed().as_secs()
-            );
+            let elapsed = self.activity_started.elapsed();
+            let frames = if self.caps.unicode {
+                ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"]
+            } else {
+                ["|", "/", "-", "\\", "|", "/", "-", "\\"]
+            };
+            let frame = frames[(elapsed.as_millis() / 250 % 8) as usize];
+            e.activity = format!("{frame} {}s · {}", elapsed.as_secs(), self.activity);
             if !self.preview.is_empty() {
                 e.activity.push_str(&format!(" · {}", self.preview))
             }
@@ -1079,7 +1082,7 @@ impl UiSink for PlainUi {
                 }
             }
             AgentEvent::QueryStarted { step, cost } => {
-                self.activity = "Thinking".into();
+                self.activity = format!("Waiting for model · step {step} · Esc interrupt");
                 self.activity_started = Instant::now();
                 self.preview.clear();
                 self.stop_status();
@@ -1633,6 +1636,9 @@ impl UiSink for PlainUi {
                 self.status_line(),
             )
             .ok();
+            if let Some(e) = &mut self.editor {
+                workspace::configure(e, true);
+            }
             self.refresh();
         }
     }

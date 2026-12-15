@@ -238,3 +238,19 @@ fn raw_command_edits_keep_long_pastes_visible() {
     e.replace("@test".into());
     assert!(e.choices().is_empty());
 }
+
+#[test]
+fn slash_prefix_enter_completes_before_submitting() {
+    let mut e = editor("/he");
+    assert_eq!(press(&mut e, KeyCode::Enter), None);
+    assert_eq!(e.text, "/help");
+    assert_eq!(
+        press(&mut e, KeyCode::Enter),
+        Some(Input::Submit("/help".into()))
+    );
+    e.replace("/y".into());
+    assert_eq!(
+        press(&mut e, KeyCode::Enter),
+        Some(Input::Submit("/y".into()))
+    );
+}

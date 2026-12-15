@@ -1168,6 +1168,9 @@ impl DefaultAgent {
                         break;
                     }
                     if self.conversation {
+                        if submission.trim().is_empty() {
+                            self.ui.session_notice("The model finished without an answer. You can ask it to summarize the results.");
+                        }
                         self.record_answer(&submission);
                     }
                     let decision = self.ui.on_agent_wants_to_finish(&submission).await;

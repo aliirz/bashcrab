@@ -191,12 +191,32 @@ pub fn conversation_collapsed_output(
             ),
         ));
     }
+    let width = super::terminal_width().saturating_sub(4);
+    let mut clipped = false;
     for line in &all[start..end] {
+        let mut line = *line;
+        let short;
+        if line.width() > width {
+            let mut columns = 0;
+            let end = line
+                .char_indices()
+                .find(|(_, c)| {
+                    columns += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
+                    columns > width
+                })
+                .map_or(line.len(), |(idx, _)| idx);
+            short = format!("{}…", &line[..end]);
+            line = &short;
+            clipped = true;
+        }
         if failed && diagnostic(line) {
             lines.push(format!("  {}", paint(caps, ERROR, line)));
         } else {
             lines.push(format!("  {line}"));
         }
+    }
+    if clipped && start == 0 {
+        lines.push(secondary(caps, "  … ctrl+o to expand"));
     }
     if end < all.len() {
         lines.push(secondary(
