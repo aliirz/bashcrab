@@ -77,6 +77,7 @@ pub struct Editor {
     pub allow_edit: bool,
     /// Raw shell commands must stay visible even on multiline paste.
     pub editing_command: bool,
+    pub(crate) restoring: bool,
     pub follow_up: bool,
     images: Vec<(String, String)>,
     pub status: String,
@@ -136,6 +137,7 @@ impl Editor {
             yolo: status.contains("YOLO"),
             allow_edit: true,
             editing_command: false,
+            restoring: false,
             follow_up: false,
             images: Vec::new(),
             status,

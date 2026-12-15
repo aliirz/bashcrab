@@ -149,6 +149,8 @@ pub struct SnapshotStats {
 /// was absent from the worktree (for example, already deleted before the command).
 #[derive(Debug, Clone)]
 pub struct SnapshotEntry {
+    /// True only if display sanitization preserved every byte.
+    pub verbatim: bool,
     pub text: String,
     pub bytes: usize,
     pub existed: bool,
@@ -223,7 +225,7 @@ impl ChangeSnapshot {
                 remaining_total,
                 deadline,
             ) {
-                Ok(ReadOutcome::Text(text, bytes)) => {
+                Ok(ReadOutcome::Text(text, bytes, verbatim)) => {
                     snapshot.stats.bytes_read += bytes;
                     snapshot.entries.insert(
                         relative,
@@ -231,6 +233,7 @@ impl ChangeSnapshot {
                             text,
                             bytes,
                             existed: true,
+                            verbatim,
                         },
                     );
                 }
@@ -241,6 +244,7 @@ impl ChangeSnapshot {
                             text: String::new(),
                             bytes: 0,
                             existed: false,
+                            verbatim: false,
                         },
                     );
                 }
@@ -264,6 +268,7 @@ impl ChangeSnapshot {
                             text: String::new(),
                             bytes: 0,
                             existed: false,
+                            verbatim: false,
                         },
                     );
                 }
@@ -1202,7 +1207,7 @@ fn path_from_git_bytes(bytes: &[u8]) -> PathBuf {
 }
 
 enum ReadOutcome {
-    Text(String, usize),
+    Text(String, usize, bool),
     Absent,
     /// Skipped and the number of raw bytes consumed (binary and budget-bound
     /// skips still count against the snapshot byte budget).
@@ -1305,7 +1310,11 @@ fn read_snapshot_file(
     }
     let raw_len = bytes.len();
     match String::from_utf8(bytes) {
-        Ok(text) => Ok(ReadOutcome::Text(sanitize_terminal_text(&text), raw_len)),
+        Ok(text) => {
+            let clean = sanitize_terminal_text(&text);
+            let verbatim = clean == text;
+            Ok(ReadOutcome::Text(clean, raw_len, verbatim))
+        }
         Err(_) => Ok(ReadOutcome::Skipped(SkipReason::Binary, raw_len)),
     }
 }

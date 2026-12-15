@@ -8,6 +8,7 @@ mod interactive;
 mod interrupt;
 pub mod long_output;
 pub mod model_switch;
+mod revert;
 mod risk;
 mod screen_output;
 mod sessions;
@@ -1246,6 +1247,9 @@ impl DefaultAgent {
         let report = before.diff(&after, &DiffOptions::default());
         if report.is_empty() {
             return;
+        }
+        if self.conversation {
+            self.ui.capture_edits(&before, &after);
         }
         self.ui.on_event(AgentEvent::DiffAvailable {
             command: command.to_string(),

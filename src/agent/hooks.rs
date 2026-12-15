@@ -114,6 +114,7 @@ pub enum AgentEvent {
 #[async_trait]
 pub trait UiSink: Send {
     fn on_event(&mut self, event: AgentEvent);
+    fn capture_edits(&mut self, _before: &super::ChangeSnapshot, _after: &super::ChangeSnapshot) {}
 
     /// Display-only notice; full retry guidance remains in model history.
     fn on_format_error(&mut self, _count: u32, _limit: u32) {}
@@ -344,6 +345,7 @@ pub struct PlainUi {
     review: Review,
     follow: VecDeque<String>,
     activity: String,
+    activity_started: Instant,
     preview: String,
     location: String,
     usage: Option<u64>,
@@ -408,6 +410,7 @@ impl PlainUi {
             review: Review::default(),
             follow: VecDeque::new(),
             activity: String::new(),
+            activity_started: Instant::now(),
             preview: String::new(),
             location: String::new(),
             usage: None,
@@ -520,7 +523,7 @@ impl PlainUi {
             e.activity = format!(
                 "{} · {}s",
                 self.activity,
-                self.run_started.elapsed().as_secs()
+                self.activity_started.elapsed().as_secs()
             );
             if !self.preview.is_empty() {
                 e.activity.push_str(&format!(" · {}", self.preview))
@@ -606,12 +609,12 @@ impl PlainUi {
         editor.yolo = self.yolo;
         editor.allow_edit = self.allow_edit;
         editor.editing_command = self.editing_command;
+        let mut confirm_restore: Option<usize> = None;
         let mut paused = false;
         editor.approval = self.approval;
         editor.approval_shortcuts = self.approval_shortcuts;
         if !self.prompt_hint.is_empty() {
             editor.status = self.prompt_hint.clone();
-            let _ = editor.draw();
         }
         let _ = editor.draw();
         loop {
@@ -621,6 +624,47 @@ impl PlainUi {
             }
             match editor.poll(false) {
                 Ok(Some(crate::terminal_input::Input::Submit(text))) => match text.trim() {
+                    _ if self.editing_command => return Some(text),
+                    _ if confirm_restore.is_some() => {
+                        let id = confirm_restore.take().unwrap_or_default();
+                        let msg = if text.trim() == format!("restore {id}") {
+                            self.review.restore(id).unwrap_or_else(|err| err)
+                        } else {
+                            "Restore cancelled".into()
+                        };
+                        let _ = editor.clear();
+                        self.print_lines(&[workspace::one_line(&msg)]);
+                        editor.status = self.status_line();
+                        editor.approval = false;
+                        editor.restoring = false;
+                        let _ = editor.draw();
+                    }
+                    t if t.split_whitespace().next() == Some("/revert")
+                        && !self.editing_command =>
+                    {
+                        let _ = editor.clear();
+                        if self.approval {
+                            self.print_lines(&["Use /revert at the idle prompt.".into()]);
+                        } else if let Some((id, name)) = t
+                            .strip_prefix("/revert ")
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .and_then(|id| self.review.undo.label(id).map(|n| (id, n)))
+                        {
+                            self.print_lines(&[format!("Restore {name} to its contents before edit {id}? This replaces the file.")]);
+                            editor.status =
+                                format!("Type restore {id} to confirm · anything else cancels");
+                            editor.approval = true;
+                            editor.approval_shortcuts = false;
+                            editor.restoring = true;
+                            confirm_restore = Some(id);
+                        } else {
+                            self.print_lines(&[format!(
+                                "Use /revert ID to inspect and confirm an edit.\n{}",
+                                self.review.undo.list()
+                            )]);
+                        }
+                        let _ = editor.draw();
+                    }
                     "/quit" | "/exit" => {
                         self.input_error = Some("InteractiveExit");
                         return None;
@@ -629,11 +673,13 @@ impl PlainUi {
                         self.set_mode(InteractiveMode::Yolo);
                         editor.yolo = true;
                         editor.status = self.status_line();
+                        let _ = editor.draw();
                     }
                     "/confirm" | "/c" => {
                         self.set_mode(InteractiveMode::Confirm);
                         editor.yolo = false;
                         editor.status = self.status_line();
+                        let _ = editor.draw();
                     }
                     "/help" | "/h" => {
                         let _ = editor.clear();
@@ -668,7 +714,10 @@ impl PlainUi {
                         let name = text.trim_start_matches("/model ").trim();
                         self.selected_model = Some(name.into());
                         self.model_name = name.into();
+                        self.usage = None;
+                        self.effort = None;
                         editor.status = self.status_line();
+                        let _ = editor.draw();
                     }
                     "/output" => {
                         let mut v = self.output_view();
@@ -696,6 +745,14 @@ impl PlainUi {
                     _ => return Some(text),
                 },
                 Ok(Some(crate::terminal_input::Input::Cancel)) => {
+                    if confirm_restore.take().is_some() {
+                        editor.restoring = false;
+                        editor.approval = false;
+                        editor.status = self.status_line();
+                        editor.replace(String::new());
+                        let _ = editor.draw();
+                        continue;
+                    }
                     paused = true;
                     self.approval = false;
                     editor.status = self.status_line();
@@ -930,6 +987,10 @@ fn atty_stdin() -> bool {
 
 #[async_trait]
 impl UiSink for PlainUi {
+    fn capture_edits(&mut self, before: &super::ChangeSnapshot, after: &super::ChangeSnapshot) {
+        self.review.undo.capture(before, after);
+    }
+
     fn wants_live_output(&self) -> bool {
         self.caps.interactive && (self.conversation || self.spinner.is_some())
     }
@@ -1019,6 +1080,7 @@ impl UiSink for PlainUi {
             }
             AgentEvent::QueryStarted { step, cost } => {
                 self.activity = "Thinking".into();
+                self.activity_started = Instant::now();
                 self.preview.clear();
                 self.stop_status();
                 if self.conversation {
@@ -1062,6 +1124,7 @@ impl UiSink for PlainUi {
             AgentEvent::CommandExecuting { command, risk } => {
                 self.activity =
                     workspace::one_line(&super::intent::classify_command(&command).label());
+                self.activity_started = Instant::now();
                 self.preview.clear();
                 self.show_command(&command, Some(&risk));
                 // Long-running commands get the same transient status line as a
@@ -1093,7 +1156,8 @@ impl UiSink for PlainUi {
                 if self.conversation {
                     self.review
                         .record(&command, &output, returncode, timed_out, duration_ms);
-                    if !super::intent::classify_command(&command).is_exploring() {
+                    let intent = super::intent::classify_command(&command);
+                    if !intent.is_exploring() {
                         self.flush_explore_group()
                     }
                     self.output_file = if output.lines().count() > 2000 {
@@ -1111,13 +1175,11 @@ impl UiSink for PlainUi {
                         .collect::<Vec<_>>()
                         .join("\n");
 
-                    let intent = crate::agent::intent::classify_command(&command);
                     if intent.is_exploring() {
                         self.explore_group
                             .push((command, output.clone(), returncode, timed_out));
                         return;
                     }
-                    self.flush_explore_group();
                     self.expand_items = vec![(command.clone(), self.last_output.clone())];
                     self.print_lines(&display::conversation_collapsed_output(
                         &command,
@@ -1622,13 +1684,29 @@ impl UiSink for PlainUi {
                     if let Some(text) = self.steering.pop_back().or_else(|| self.follow.pop_back())
                     {
                         if let Some(e) = &mut self.editor {
-                            e.replace(text)
+                            let draft = e.draft();
+                            e.replace(if draft.is_empty() {
+                                text
+                            } else {
+                                format!("{text}\n{draft}")
+                            })
                         }
                         self.refresh();
                     }
                 }
                 Some(crate::terminal_input::Input::Expand) => {
-                    let mut v = self.output_view();
+                    let mut v = if self.explore_group.is_empty() {
+                        self.output_view()
+                    } else {
+                        Viewer::new(
+                            "Bash output",
+                            self.explore_group
+                                .iter()
+                                .map(|(c, o, _, _)| format!("$ {c}\n{o}"))
+                                .collect::<Vec<_>>()
+                                .join("\n\n"),
+                        )
+                    };
                     if let Some(e) = &mut self.editor {
                         let _ = v.draw(e);
                         self.viewer = Some(v);
@@ -1653,7 +1731,9 @@ impl UiSink for PlainUi {
         if let Some(next) = self.follow.pop_front() {
             return ConfirmDecision::Instruct(next);
         }
-        self.location = workspace::location();
+        if self.conversation {
+            self.location = workspace::location();
+        }
         loop {
             // D060
             if !self.conversation {
@@ -1862,6 +1942,10 @@ impl UiSink for PlainUi {
     }
 
     fn set_model_name(&mut self, name: &str) {
+        if !self.model_name.is_empty() && self.model_name != name {
+            self.usage = None;
+            self.effort = None;
+        }
         self.model_name = name.to_string();
     }
 }

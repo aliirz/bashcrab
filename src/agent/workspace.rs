@@ -25,6 +25,7 @@ pub fn configure(editor: &mut Editor, active: bool) {
     ]);
     if active {
         editor.commands.extend([
+            ("/revert", "List reversible file edits"),
             ("/review", "Inspect observed edits and checks"),
             ("/commands", "Search recent Bash calls"),
             ("/tree", "List conversation turns"),
@@ -38,7 +39,7 @@ pub fn configure(editor: &mut Editor, active: bool) {
 }
 
 pub const HELP: &str = "/model · /yolo · /confirm · /resume · /settings · /theme · /quit
-/review · /commands · /output · /context · /tree · /fork · /compact · /export · /copy
+/review · /revert · /commands · /output · /context · /tree · /fork · /compact · /export · /copy
 Enter send or steer · Ctrl+F follow-up · Alt+↑ recall · Esc interrupt · Ctrl+O output
 @ files · Ctrl+R history · Ctrl+G editor · Ctrl+J newline · !bash · !!private bash";
 
@@ -98,10 +99,15 @@ pub fn location() -> String {
             continue;
         }
         if let Some(head) = small_file(&git.join("HEAD")) {
-            let branch = head
-                .trim()
-                .strip_prefix("ref: refs/heads/")
-                .unwrap_or_else(|| head.get(..8).unwrap_or("detached"));
+            let branch = match head.trim().strip_prefix("ref: refs/heads/") {
+                Some(name) => name,
+                None if matches!(head.trim().len(), 40 | 64)
+                    && head.trim().bytes().all(|b| b.is_ascii_hexdigit()) =>
+                {
+                    &head.trim()[..8]
+                }
+                None => break,
+            };
             label.push_str(&format!("  ({branch})"));
         }
         break;
@@ -137,6 +143,7 @@ pub fn visible_text(text: &str) -> String {
 
 #[derive(Default)]
 pub(super) struct Review {
+    pub undo: super::revert::Undo,
     history: VecDeque<(String, String)>,
     files: BTreeMap<String, (usize, usize)>,
     diffs: VecDeque<String>,
@@ -202,6 +209,16 @@ impl Review {
             bounded(&body, 65536)
         ));
     }
+    pub fn restore(&mut self, id: usize) -> Result<String, String> {
+        let note = self.undo.restore(id)?;
+        self.revision += 1;
+        if self.diffs.len() >= 32 {
+            self.diffs.pop_front();
+            self.clipped = true;
+        }
+        self.diffs.push_back(note.clone());
+        Ok(note)
+    }
     pub fn summary(&self) -> String {
         let (mut a, mut d) = (0, 0);
         for (add, del) in self.files.values() {
@@ -211,7 +228,8 @@ impl Review {
         if self.files.is_empty() {
             return String::new();
         }
-        format!(" · {} files +{a} −{d}", self.files.len())
+        let n = self.files.len();
+        format!(" · {n} file{} +{a} −{d}", if n == 1 { "" } else { "s" })
     }
     pub fn view(&self, commands: bool) -> Viewer {
         if commands {
@@ -246,6 +264,19 @@ impl Review {
                 },
                 title
             ))
+        }
+        body.push_str(&format!(
+            "\n/revert ID · eligible file edits\n{}\n",
+            self.undo.list()
+        ));
+        if let Some(first) = self.files.keys().next() {
+            let more = self.files.len() - 1;
+            let suffix = match more {
+                0 => String::new(),
+                1 => " and one other file".into(),
+                n => format!(" and {n} other files"),
+            };
+            body.push_str(&format!("\nSuggested subject · Update {first}{suffix}\n"))
         }
         for diff in self.diffs.iter().rev() {
             body.push_str(&format!("\n{diff}\n"))
@@ -335,7 +366,9 @@ impl Viewer {
             return Ok(true);
         }
         let ev = event::read()?;
-        if let Event::Key(k) = ev {
+        if let Event::Resize(..) = ev {
+            e.handle(ev, false);
+        } else if let Event::Key(k) = ev {
             if k.kind == KeyEventKind::Release {
                 return Ok(true);
             }

@@ -202,6 +202,56 @@ def run():
             assert 'printf EDITED' in actions, saved
         finally: child.close()
         print('PASS editing executes and records the edited command')
+
+        child = launch(['sleep 1'], ['-t', 'start', '-y'])
+        try:
+            mark = ready_after(child, 'Run')
+            child.send(b'new task\x06')
+            child.wait('follow-up: new task', mark)
+            deadline = time.monotonic() + 10
+            while clean(child.output[mark:]).count('Synthetic answer complete.') < 2:
+                assert time.monotonic() < deadline, clean(child.output)
+                time.sleep(.02)
+            ready_after(child, 'Synthetic answer complete.', mark)
+            assert len(server.requests) == 3
+            assert 'new task' not in json.dumps(server.requests[1]['messages'])
+            assert server.requests[2]['messages'][-1]['content'] == 'new task'
+            finish(child)
+        finally: child.close()
+        print('PASS follow-up is visible and waits until the answer')
+
+        child = launch(extra=['-t', 'session fixture', '-y'])
+        try:
+            mark = ready_after(child, 'Synthetic answer complete.')
+            for command, notice in [
+                    ('/theme ocean', 'Theme · ocean'), ('/settings compact', 'compact footer'),
+                    ('/context', 'text characters'), ('/tree', 'Conversation #'),
+                    ('/resume fixture', 'Recent conversations'), ('/fork 1', 'Forked with active context')]:
+                child.send(command.encode() + b'\r')
+                mark = ready_after(child, notice, mark)
+            finish(child)
+            assert len(server.requests) == 1
+        finally: child.close()
+        print('PASS local navigation, footer and palette changes make no extra requests')
+
+        import subprocess
+        subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
+        source = root / 'example.txt'
+        source.write_text('    original?\n')
+        child = launch(['printf "changed" > example.txt'], ['-t', 'edit example', '-y'])
+        try:
+            mark = ready_after(child, 'Synthetic answer complete.')
+            assert source.read_text() == 'changed'
+            child.send(b'/revert 1\r')
+            child.wait('Type restore 1', mark)
+            assert source.read_text() == 'changed'
+            child.send(b'restore 1\r')
+            ready_after(child, 'Restored example.txt', mark)
+            assert source.read_text() == '    original?\n'
+            finish(child)
+            assert len(server.requests) == 2
+        finally: child.close()
+        print('PASS selective restore requires confirmation and preserves the pre-command bytes')
     server.shutdown()
 
 

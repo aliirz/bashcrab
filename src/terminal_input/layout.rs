@@ -63,6 +63,8 @@ impl Editor {
         if self.text.is_empty() {
             let hint = if self.editing_command {
                 "Enter edited Bash command"
+            } else if self.restoring {
+                "Type the confirmation below or Esc to cancel"
             } else if self.approval && self.approval_shortcuts {
                 "Reply to reject or choose below"
             } else if self.approval {
@@ -146,7 +148,9 @@ impl Editor {
                 &self.label(&format!("History  {query}")),
             ));
         }
-        let (title, style) = if self.approval {
+        let (title, style) = if self.restoring {
+            ("Restore file", "1;33")
+        } else if self.approval {
             if self.approval_shortcuts {
                 ("Approval", "33")
             } else {

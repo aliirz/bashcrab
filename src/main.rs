@@ -360,6 +360,12 @@ async fn run_cli() -> Result<()> {
         bashcrab::model_picker::ensure_openrouter_key()?;
     }
 
+    if conversation
+        && std::env::var("BASHCRAB_IMAGE_PASTE").as_deref() == Ok("1")
+        && config.model.multimodal_regex.is_none()
+    {
+        config.model.multimodal_regex = Some("default".into());
+    }
     let task = match &cli.command {
         Some(Commands::Run { task }) => task.clone(),
         Some(Commands::Config { .. }) => unreachable!("config handled earlier"),
@@ -392,7 +398,7 @@ async fn run_cli() -> Result<()> {
     validate_class_flags(None, None, cli.environment_class.as_deref())?;
     let env = build_env(&config).await?;
 
-    let mode = if cli.yolo {
+    let mode = if cli.yolo && !conversation {
         InteractiveMode::Yolo
     } else {
         // Default mode is confirm for both TUI and plain `run` (mini).
@@ -555,7 +561,7 @@ async fn read_multiline_task(
                     eprintln!("{}", workspace::HELP);
                     continue;
                 }
-                "/output" | "/review" | "/commands" => {
+                "/output" | "/review" | "/commands" | "/revert" => {
                     eprintln!("No commands yet.");
                     continue;
                 }
