@@ -6,6 +6,7 @@
 //! present a write as a read.
 
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// Intent of one shell segment after helpers are dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,7 +478,7 @@ fn classify_segment(flat: &str, cwd: Option<&str>, is_write: bool) -> Option<Seg
     if is_test_command(flat) {
         return Some(SegmentIntent {
             kind: IntentKind::Test,
-            target: test_target(flat),
+            target: truncate_chars(flat, PREVIEW_CHARS),
         });
     }
     if is_build_command(flat) {
@@ -486,17 +487,17 @@ fn classify_segment(flat: &str, cwd: Option<&str>, is_write: bool) -> Option<Seg
             target: build_target(flat),
         });
     }
-    if head == "git" {
-        let sub = flat.split_whitespace().nth(1).unwrap_or("git");
+    if head == "git" && !matches!(flat.split_whitespace().nth(1), Some("grep" | "ls-files")) {
+        let sub = flat.strip_prefix("git ").unwrap_or("");
         return Some(SegmentIntent {
             kind: IntentKind::Git,
-            target: sub.to_string(),
+            target: truncate_chars(sub, PREVIEW_CHARS),
         });
     }
 
     // List
     if matches!(head, "ls" | "find" | "tree" | "fd" | "du")
-        || (head == "rg" && flat.contains("--files"))
+        || (head == "rg" && token_in(flat, "--files"))
         || flat.starts_with("git ls-files")
     {
         if head == "find" && (flat.contains("-delete") || flat.contains("-exec")) {
@@ -507,7 +508,7 @@ fn classify_segment(flat: &str, cwd: Option<&str>, is_write: bool) -> Option<Seg
         }
         let dir = flat
             .split_whitespace()
-            .skip(1)
+            .skip(if head == "git" { 2 } else { 1 })
             .find(|t| looks_like_path(t) || (!t.starts_with('-') && *t != "-"))
             .map(short_path)
             .unwrap_or_else(|| cwd.unwrap_or(".").to_string());
@@ -519,18 +520,7 @@ fn classify_segment(flat: &str, cwd: Option<&str>, is_write: bool) -> Option<Seg
 
     // Search
     if matches!(head, "rg" | "grep" | "ag" | "ack") || flat.starts_with("git grep") {
-        let pat = search_pattern(flat).unwrap_or_default();
-        let path = flat
-            .split_whitespace()
-            .skip(1)
-            .find(|t| looks_like_path(t) && !t.starts_with('-'))
-            .map(short_path)
-            .unwrap_or_else(|| cwd.unwrap_or(".").to_string());
-        let target = if pat.is_empty() {
-            path
-        } else {
-            format!("\"{pat}\" in {path}")
-        };
+        let target = search_target(flat, cwd);
         return Some(SegmentIntent {
             kind: IntentKind::Search,
             target,
@@ -614,67 +604,60 @@ fn line_range_from_sed(flat: &str) -> Option<String> {
         let t = tok.trim_matches(|c| c == '\'' || c == '"');
         if let Some(rest) = t.strip_suffix('p') {
             if rest.contains(',') && rest.chars().all(|c| c.is_ascii_digit() || c == ',') {
-                return Some(rest.to_string());
+                return Some(rest.replace(',', "-"));
             }
         }
     }
     None
 }
 
-fn search_pattern(flat: &str) -> Option<String> {
-    let mut parts = flat.split_whitespace();
-    let head = parts.next()?;
-    if head == "git" {
-        parts.next()?; // grep
-    }
-    for tok in parts {
-        if tok.starts_with('-') {
-            continue;
+/// Prefer the original arguments over an invented pattern when the command
+/// uses filter options or several search roots. This is never used for approval.
+fn search_target(flat: &str, cwd: Option<&str>) -> String {
+    static ARG: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r#""[^"]*"|'[^']*'|[^ ]+"#).unwrap());
+    let args = flat
+        .strip_prefix("git grep ")
+        .or_else(|| flat.split_once(' ').map(|(_, args)| args))
+        .unwrap_or("");
+    let mut args_iter = ARG.find_iter(args).map(|m| m.as_str()).skip_while(|arg| {
+        matches!(
+            *arg,
+            "-n" | "-i" | "-ni" | "-in" | "-F" | "-r" | "-l" | "--"
+        )
+    });
+    if let Some(pattern) = args_iter.next() {
+        let path = args_iter.next().or(cwd).unwrap_or(".");
+        if !pattern.starts_with('-') && !path.starts_with('-') && args_iter.next().is_none() {
+            let pattern = pattern.trim_matches(['\'', '"']);
+            return format!(
+                "\"{}\" in {}",
+                truncate_chars(pattern, 32),
+                short_path(path)
+            );
         }
-        let t = tok.trim_matches(|c| c == '"' || c == '\'');
-        if looks_like_path(tok) {
-            continue;
-        }
-        return Some(truncate_chars(t, 32));
     }
-    None
+    truncate_chars(args, PREVIEW_CHARS)
 }
 
 fn is_test_command(flat: &str) -> bool {
     let head = first_token(flat).unwrap_or("");
+    if matches!(head, "python" | "python3")
+        && (flat.contains(" -m pytest") || flat.contains(" -m unittest"))
+    {
+        return true;
+    }
     matches!(
         head,
         "pytest" | "jest" | "vitest" | "cargo" | "npm" | "pnpm" | "yarn" | "go" | "make" | "tox"
-    ) && (flat.contains(" test")
-        || flat.ends_with(" test")
+    ) && (token_in(flat, "test")
         || flat.contains("pytest")
-        || flat.contains("cargo test")
-        || flat.contains("npm test")
-        || flat.contains("pnpm test")
-        || flat.contains("yarn test")
-        || flat.contains("go test")
+        || token_in(flat, "vitest")
+        || token_in(flat, "jest")
         || head == "pytest"
         || head == "jest"
         || head == "vitest"
         || flat.contains("unittest"))
-}
-
-fn test_target(flat: &str) -> String {
-    let head = first_token(flat).unwrap_or("test");
-    match head {
-        "cargo" => "cargo test".into(),
-        "pytest" => {
-            let path = flat
-                .split_whitespace()
-                .skip(1)
-                .find(|t| looks_like_path(t))
-                .map(short_path);
-            path.unwrap_or_else(|| "pytest".into())
-        }
-        "go" => "go test".into(),
-        "npm" | "pnpm" | "yarn" => format!("{head} test"),
-        _ => truncate_chars(flat, PREVIEW_CHARS),
-    }
 }
 
 fn is_build_command(flat: &str) -> bool {
@@ -761,43 +744,73 @@ fn looks_like_path(token: &str) -> bool {
         || t.starts_with("~/")
 }
 
-/// Pull a cargo/pytest/jest/go summary from the last lines of test output.
+/// Sum all Cargo test binaries, including the last (often empty) doctest suite.
+/// For other runners only trust recognizable final summaries.
 pub fn parse_test_summary(output: &str) -> Option<String> {
-    let tail: Vec<&str> = output.lines().rev().take(30).collect();
-    for line in tail {
-        let l = line.trim();
-        // cargo: `test result: ok. 318 passed; 0 failed; 0 ignored; …`
-        if let Some(rest) = l.strip_prefix("test result:") {
-            let passed = capture_count(rest, "passed")?;
-            let failed = capture_count(rest, "failed").unwrap_or(0);
-            return Some(format!("{passed} passed · {failed} failed"));
+    let mut suites = 0usize;
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut skipped = 0usize;
+    for summary in output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("test result: "))
+    {
+        suites += 1;
+        passed = passed.checked_add(capture_count(summary, "passed")?)?;
+        failed = failed.checked_add(capture_count(summary, "failed")?)?;
+        skipped = skipped.checked_add(capture_count(summary, "ignored").unwrap_or_default())?;
+    }
+    if suites > 0 {
+        let mut text = format!("{passed} passed · {failed} failed");
+        if skipped > 0 {
+            text.push_str(&format!(" · {skipped} ignored"));
         }
-        // pytest: `318 passed, 0 failed in 4.1s` / `======= 318 passed in 4.1s =======`
-        if l.contains("passed") && (l.contains("failed") || l.contains(" in ")) {
-            if let Some(passed) = capture_count(l, "passed") {
-                let failed = capture_count(l, "failed").unwrap_or(0);
-                return Some(format!("{passed} passed · {failed} failed"));
+        return Some(text);
+    }
+
+    for line in output.lines().rev().take(30) {
+        let line = line.trim().trim_matches('=').trim();
+        let pytest = line.starts_with(|c: char| c.is_ascii_digit()) && line.contains(" in ");
+        let js = line.starts_with("Tests:") || line.starts_with("Tests ");
+        if pytest || js {
+            let mut counts = Vec::new();
+            for word in [
+                "passed", "failed", "error", "skipped", "xfailed", "xpassed", "todo",
+            ] {
+                if let Some(n) = capture_count(line, word) {
+                    counts.push(format!(
+                        "{n} {word}{}",
+                        if word == "error" && n != 1 { "s" } else { "" }
+                    ));
+                }
+            }
+            if !counts.is_empty() {
+                return Some(counts.join(" · "));
             }
         }
-        // go test: `PASS` / `ok  …` or `FAIL`
-        if l.starts_with("ok  ") || l == "PASS" {
-            return Some("passed".into());
-        }
-        if l.starts_with("FAIL") {
-            return Some("failed".into());
-        }
-        // jest/vitest: `Tests: 318 passed, 0 failed`
-        if l.starts_with("Tests:") {
-            let passed = capture_count(l, "passed").unwrap_or(0);
-            let failed = capture_count(l, "failed").unwrap_or(0);
-            return Some(format!("{passed} passed · {failed} failed"));
-        }
     }
-    None
+    let last = output.lines().last()?.trim();
+    if last.starts_with("ok  ") || last.starts_with("ok\t") {
+        // Go prints one status per package. Never claim the whole run
+        // passed merely because its final package did.
+        let packages = output
+            .lines()
+            .filter(|s| s.starts_with("ok  ") || s.starts_with("ok\t"))
+            .count();
+        return Some(format!(
+            "{packages} package{} passed",
+            if packages == 1 { "" } else { "s" }
+        ));
+    }
+    match last {
+        "PASS" => Some("passed".into()),
+        "FAIL" => Some("failed".into()),
+        _ => None,
+    }
 }
 
 fn capture_count(line: &str, word: &str) -> Option<usize> {
-    // Match `318 passed` or `passed: 318` / `318 passed;`
+    // Match e.g. `318 passed;` and `1 error` / `2 errors`.
     let needle = format!(" {word}");
     if let Some(idx) = line.find(&needle) {
         let before = line[..idx].trim_end();
@@ -914,6 +927,41 @@ mod tests {
         let intent = classify_command(&long);
         assert!(intent.command_preview.chars().count() <= PREVIEW_CHARS);
         assert!(intent.command_preview.ends_with('…'));
+    }
+
+    #[test]
+    fn command_labels_preserve_quoted_patterns_and_scope() {
+        assert_eq!(
+            classify_command("rg -n 'a.b c' src").label(),
+            "Search  \"a.b c\" in src"
+        );
+        assert_eq!(
+            classify_command("git grep 'abc'").primary_kind(),
+            IntentKind::Search
+        );
+        assert_eq!(classify_command("git ls-files src").label(), "List  src");
+        assert_eq!(
+            classify_command("sed -n '5,10p' src/main.rs").label(),
+            "Read  src/main.rs:5-10"
+        );
+        assert_eq!(
+            classify_command("cargo test --lib").label(),
+            "Test  cargo test --lib"
+        );
+    }
+
+    #[test]
+    fn summary_counts_do_not_overflow_or_invent_a_pass() {
+        let hostile = format!(
+            "test result: ok. {} passed; 0 failed\ntest result: ok. 1 passed; 0 failed",
+            usize::MAX
+        );
+        assert_eq!(parse_test_summary(&hostile), None);
+        assert_eq!(
+            parse_test_summary("1 failed, 2 errors in 0.1s").as_deref(),
+            Some("1 failed · 2 errors")
+        );
+        assert_eq!(parse_test_summary("Tests: unknown"), None);
     }
 
     #[test]
