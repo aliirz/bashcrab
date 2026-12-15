@@ -176,8 +176,12 @@ impl Environment for DockerEnvironment {
         // Run the watchdog inside the container, so expiration kills the
         // command group rather than merely disconnecting docker exec.
         // GNU timeout is required in the image (coreutils).
-        cmd.arg(&id)
-            .args(["timeout", "--signal=KILL", &format!("{timeout_secs}s")]);
+        cmd.arg(&id).args([
+            "timeout",
+            "--signal=TERM",
+            "--kill-after=2s",
+            &format!("{timeout_secs}s"),
+        ]);
         for part in &self.config.interpreter {
             cmd.arg(part);
         }
@@ -204,7 +208,7 @@ impl Environment for DockerEnvironment {
                     }
                     combined.push_str(&err);
                 }
-                let timed_out = out.status.code() == Some(137);
+                let timed_out = matches!(out.status.code(), Some(124 | 137));
                 CommandOutput {
                     output: combined,
                     returncode: if timed_out {

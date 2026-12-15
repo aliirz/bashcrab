@@ -301,6 +301,14 @@ async fn run_with_timeout(
             partial_output: None,
         }),
         None | Some(Err(_)) => {
+            if !interrupted {
+                if let Some(id) = pid {
+                    let _ = killpg(Pid::from_raw(id as i32), Signal::SIGTERM);
+                }
+                // Give the whole group (including children after the shell exits)
+                // time to flush state before enforcing the deadline.
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
             if let Some(id) = pid {
                 let _ = killpg(Pid::from_raw(id as i32), Signal::SIGKILL);
             }
@@ -350,6 +358,24 @@ mod tests {
         let out = env.execute_command("sleep 30").await.unwrap();
         assert_eq!(out.returncode, -1);
         assert!(out.exception_info.contains("timed out") || out.exception_info.contains("Timeout"));
+    }
+
+    #[tokio::test]
+    async fn timeout_allows_term_cleanup_then_kills_stubborn_children() {
+        let env = LocalEnvironment::new(LocalEnvironmentConfig {
+            timeout: 1,
+            ..Default::default()
+        });
+        let output = env
+            .execute_command("trap 'echo TERM_CLEANUP; exit 0' TERM; while :; do sleep 1; done")
+            .await
+            .unwrap();
+        assert!(output.output.contains("TERM_CLEANUP"), "{}", output.output);
+        assert!(output.exception_info.contains("TimeoutExpired"));
+        let started = std::time::Instant::now();
+        let output = env.execute_command("trap '' TERM; sleep 30").await.unwrap();
+        assert!(output.exception_info.contains("TimeoutExpired"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[tokio::test]

@@ -1266,6 +1266,13 @@ impl DefaultAgent {
         }
         let mut repeat_note = None;
         for (action, output) in actions.iter().zip(outputs.iter()) {
+            if output.extra.get("exception_type").and_then(Value::as_str) == Some("TimeoutExpired")
+                && package_manager_command(&action.command)
+            {
+                if let Some(last) = obs.last_mut() {
+                    append_observation_note(last, "Package-manager command was cut off. Before continuing or submitting, run `dpkg --configure -a` with a sufficient timeout, check its exit status and `dpkg --audit`, and resolve any reported errors. An interrupted install can prevent the verifier from installing its tools even if your task files are correct.");
+                }
+            }
             if let Some(n) =
                 self.repeat_tracker
                     .record(&action.command, output.returncode, &output.output)
@@ -1469,6 +1476,15 @@ fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> St
         note.push_str("\nfinish, make sure the deliverable exists, then submit");
     }
     note
+}
+
+fn package_manager_command(command: &str) -> bool {
+    static PACKAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    PACKAGE
+        .get_or_init(|| {
+            regex::Regex::new(r"(?:^|[\s;&|])(?:/[\w./-]+/)?(?:apt-get|apt|dpkg)(?:\s|$)").unwrap()
+        })
+        .is_match(command)
 }
 
 fn append_observation_note(msg: &mut Message, note: &str) {
