@@ -466,22 +466,10 @@ impl PlainUi {
                 .as_ref()
                 .and_then(|p| std::fs::read_to_string(p).ok());
             let text = full.as_deref().unwrap_or(&self.last_output);
-            self.print_lines(
-                &text
-                    .lines()
-                    .map(|line| {
-                        format!(
-                            "  {}",
-                            display::paint(self.caps, "2", &display::sanitize_terminal_text(line))
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            );
-            self.print_lines(&[display::paint(self.caps, "2", "  (ctrl+o to collapse)")]);
+            self.print_lines(&display::conversation_expanded_output(text, self.caps));
         } else {
-            self.print_lines(&[display::paint(
+            self.print_lines(&[display::secondary(
                 self.caps,
-                "2",
                 "  (collapsed; full output kept above)",
             )]);
         }
@@ -520,7 +508,7 @@ impl PlainUi {
                     }
                     "/help" | "/h" => {
                         let _ = editor.clear();
-                        self.print_lines(&[display::paint(self.caps, "2", "/model · /yolo · /confirm · /output · /quit · !command · !!command (private)
+                        self.print_lines(&[display::secondary(self.caps, "/model · /yolo · /confirm · /output · /quit · !command · !!command (private)
 Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/interrupt")]);
                         let _ = editor.draw();
                     }
@@ -545,9 +533,8 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                     }
                     "/m" => {
                         let _ = editor.clear();
-                        self.print_lines(&[display::paint(
+                        self.print_lines(&[display::secondary(
                             self.caps,
-                            "2",
                             "Ctrl+J inserts a newline; Enter sends the message.",
                         )]);
                         let _ = editor.draw();
@@ -570,9 +557,8 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                     editor.approval = false;
                     editor.approval_shortcuts = false;
                     let _ = editor.clear();
-                    self.print_lines(&[display::paint(
+                    self.print_lines(&[display::secondary(
                         self.caps,
-                        "2",
                         "  rejected; type the next instruction",
                     )]);
                     editor.replace(String::new());
@@ -808,16 +794,15 @@ impl UiSink for PlainUi {
         } else {
             "asking the model to retry"
         };
-        self.print_lines(&[display::paint(
+        self.print_lines(&[display::secondary(
             self.caps,
-            "2",
             &format!("model reply format error ({counter}); {next}"),
         )]);
     }
 
     fn on_repeated_command(&mut self, note: &str) {
         self.stop_status();
-        self.print_lines(&[display::paint(self.caps, "2", note)]);
+        self.print_lines(&[display::secondary(self.caps, note)]);
     }
 
     fn on_event(&mut self, event: AgentEvent) {
@@ -834,11 +819,11 @@ impl UiSink for PlainUi {
                 self.risk_shown = false;
                 self.print_lines(&[format!(
                     "{} {task}",
-                    display::paint(
-                        self.caps,
-                        if self.conversation { "1" } else { "2" },
-                        if self.conversation { ">" } else { "task:" }
-                    )
+                    if self.conversation {
+                        display::paint(self.caps, "1", ">")
+                    } else {
+                        display::secondary(self.caps, "task:")
+                    }
                 )]);
             }
             AgentEvent::QueryStarted { step, cost } => {
@@ -876,14 +861,8 @@ impl UiSink for PlainUi {
                         if !text.is_empty() {
                             let mut lines =
                                 vec![String::new(), display::role_label(&role, self.caps)];
-                            if role == "system" {
-                                lines.extend(
-                                    text.lines()
-                                        .map(|line| display::paint(self.caps, "2", line)),
-                                );
-                            } else {
-                                lines.extend(text.lines().map(str::to_string));
-                            }
+                            // Body text uses the default foreground on every theme.
+                            lines.extend(text.lines().map(str::to_string));
                             self.print_lines(&lines);
                         }
                     }
@@ -940,40 +919,13 @@ impl UiSink for PlainUi {
                         .rev()
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let all: Vec<_> = output.lines().collect();
-                    let mut preview = Vec::new();
-                    if all.len() > 20 {
-                        preview.push(display::paint(
-                            self.caps,
-                            "2",
-                            &format!("… {} earlier lines · ctrl+o to expand", all.len() - 20),
-                        ));
-                    }
-                    preview.extend(all.iter().skip(all.len().saturating_sub(20)).map(|line| {
-                        format!(
-                            "  {}",
-                            display::paint(self.caps, "2", &display::sanitize_terminal_text(line))
-                        )
-                    }));
-                    if all.is_empty() {
-                        preview.push(display::paint(self.caps, "2", "  (no output)"));
-                    }
-                    if returncode != 0 || timed_out || duration_ms > 5000 {
-                        preview.push(display::paint(
-                            self.caps,
-                            "2",
-                            &format!(
-                                "  {} · {:.1}s",
-                                if timed_out {
-                                    "timed out".into()
-                                } else {
-                                    format!("exit {returncode}")
-                                },
-                                duration_ms as f64 / 1000.0
-                            ),
-                        ));
-                    }
-                    self.print_lines(&preview);
+                    self.print_lines(&display::conversation_collapsed_output(
+                        &output,
+                        returncode,
+                        duration_ms,
+                        timed_out,
+                        self.caps,
+                    ));
                     return;
                 }
                 let lines = output.lines().count();
@@ -1030,9 +982,8 @@ impl UiSink for PlainUi {
                 self.flush_pending_thought();
                 lines.push(String::new());
                 if self.conversation {
-                    self.print_lines(&[display::paint(
+                    self.print_lines(&[display::secondary(
                         self.caps,
-                        "2",
                         &format!(
                             "done · {steps} steps · {} · {elapsed}s · trajectory: {}",
                             display::format_cost(cost),
@@ -1439,9 +1390,8 @@ impl UiSink for PlainUi {
                     if let Some(editor) = &mut self.editor {
                         let _ = editor.clear();
                     }
-                    self.print_lines(&[display::paint(
+                    self.print_lines(&[display::secondary(
                         self.caps,
-                        "2",
                         &format!("queued: {}", display::sanitize_terminal_text(&text)),
                     )]);
                     self.steering.push_back(text);
@@ -1615,7 +1565,7 @@ impl UiSink for PlainUi {
                     format!("{queued}\n{}", self.draft)
                 };
             }
-            self.print_lines(&[display::paint(self.caps, "2", "  interrupted")]);
+            self.print_lines(&[display::secondary(self.caps, "  interrupted")]);
             return match self.read_conversation().await {
                 Some(text) => text,
                 None => {

@@ -50,9 +50,9 @@ Queue a note while a command runs.
 
 ### Folded output
 
-{{ figure(src="/img/long-output.png", term=true, width="2400", height="1308", alt="Verbose pytest output. bashcrab shows the last 20 lines under the line: 60 earlier lines, ctrl+o to expand.") }}
+{{ figure(src="/img/long-output.png", term=true, width="2400", height="1308", alt="Verbose pytest output. bashcrab shows the last 8 lines under the line: N earlier lines, ctrl+o to expand.") }}
 
-The last 20 lines. Ctrl+O shows the rest.
+The last 8 lines. Ctrl+O shows the rest.
 
 </div>
 </div>

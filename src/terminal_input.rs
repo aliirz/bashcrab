@@ -1,5 +1,5 @@
 //! Inline terminal editor shared by idle prompts and in-flight steering.
-use crate::agent::display::{paint, sanitize_terminal_text, DisplayCaps};
+use crate::agent::display::{sanitize_terminal_text, DisplayCaps};
 use crossterm::{
     event::{
         self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -144,9 +144,10 @@ impl Editor {
             cursor = (rows.len() - 1, col);
         }
         if self.text.is_empty() {
-            rows[0].push_str(&paint(
+            // Placeholder uses secondary grey (not ANSI dim) so it stays
+            // readable on light themes while still reading as a hint.
+            rows[0].push_str(&crate::agent::display::secondary(
                 self.caps,
-                "2",
                 &fit_width(
                     "Ask bashcrab to do something…",
                     self.width.saturating_sub(3),
@@ -173,9 +174,8 @@ impl Editor {
             self.status.clone()
         };
         if !status.is_empty() {
-            rows.push(paint(
+            rows.push(crate::agent::display::secondary(
                 self.caps,
-                "2",
                 &fit_width(
                     &sanitize_terminal_text(&status),
                     self.width.saturating_sub(1),

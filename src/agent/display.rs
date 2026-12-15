@@ -70,7 +70,6 @@ impl DisplayCaps {
 }
 
 const ACCENT: &str = "1;38;5;208";
-const THOUGHT: &str = "2";
 const COMMAND: &str = "1";
 const PROMPT: &str = "1;38;5;208";
 const GREEN: &str = "32";
@@ -78,8 +77,11 @@ const GREEN_BOLD: &str = "1;32";
 const CYAN: &str = "36";
 const RED: &str = "31";
 const YELLOW: &str = "33";
-const YELLOW_DIM: &str = "2;33";
-const MUTED: &str = "2";
+/// Yellow without ANSI dim — dim+colour is often unreadable on light themes.
+const YELLOW_SOFT: &str = "33";
+/// Secondary labels only. xterm grey 243 stays legible on light backgrounds;
+/// ANSI dim (`2`) often becomes faint grey-on-cream and fails contrast.
+pub const SECONDARY: &str = "38;5;243";
 
 /// Wrap `text` in an SGR style unless colour is disabled.
 pub fn paint(caps: DisplayCaps, code: &str, text: &str) -> String {
@@ -88,6 +90,12 @@ pub fn paint(caps: DisplayCaps, code: &str, text: &str) -> String {
     } else {
         text.to_string()
     }
+}
+
+/// Paint a small secondary label (hints, status). Honours [`DisplayCaps::color`]
+/// / `NO_COLOR`. Body text must not use this — use the default foreground.
+pub fn secondary(caps: DisplayCaps, text: &str) -> String {
+    paint(caps, SECONDARY, text)
 }
 
 pub fn format_clock(elapsed_secs: u64) -> String {
@@ -383,7 +391,7 @@ fn highlight_shell_line(line: &str, caps: DisplayCaps) -> String {
             ShellStyle::String => Some("32"),
             ShellStyle::Variable => Some("35"),
             ShellStyle::Operator => Some("1;33"),
-            ShellStyle::Comment => Some(THOUGHT),
+            ShellStyle::Comment => Some(SECONDARY),
         };
         match code {
             Some(code) => out.push_str(&paint(caps, code, span.text)),
@@ -393,11 +401,15 @@ fn highlight_shell_line(line: &str, caps: DisplayCaps) -> String {
     out
 }
 
-/// Dim, plain thought text (no code fence, no JSON).
+/// Agent thought text in the default foreground (no code fence, no JSON).
+///
+/// `caps` is kept so callers share one rendering entry point; body prose never
+/// forces dim/grey — that belongs only on secondary labels via [`secondary`].
 pub fn thought_lines(thought: &str, caps: DisplayCaps) -> Vec<String> {
+    let _ = caps;
     sanitize_terminal_text(thought)
         .lines()
-        .map(|line| paint(caps, THOUGHT, line))
+        .map(|line| line.to_string())
         .collect()
 }
 
@@ -411,7 +423,7 @@ pub fn markdown_lines(text: &str, caps: DisplayCaps) -> Vec<String> {
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") {
             in_fence = !in_fence;
-            out.push(paint(caps, MUTED, line));
+            out.push(secondary(caps, line));
             continue;
         }
         if in_fence {
@@ -486,7 +498,7 @@ pub fn command_lines(command: &str, caps: DisplayCaps) -> Vec<String> {
         if i == 0 {
             out.push(format!("{} {}", paint(caps, PROMPT, "$"), highlighted));
         } else {
-            out.push(format!("{} {}", paint(caps, MUTED, gutter), highlighted));
+            out.push(format!("{} {}", secondary(caps, gutter), highlighted));
         }
     }
     if out.is_empty() {
@@ -497,7 +509,10 @@ pub fn command_lines(command: &str, caps: DisplayCaps) -> Vec<String> {
 
 pub fn risk_line(summary: &str, caps: DisplayCaps) -> String {
     let summary = sanitize_terminal_text(summary).replace(['\n', '\r'], " ");
-    format!("  {}", paint(caps, YELLOW_DIM, &format!("risk: {summary}")))
+    format!(
+        "  {}",
+        paint(caps, YELLOW_SOFT, &format!("risk: {summary}"))
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -530,9 +545,8 @@ pub fn output_header(meta: OutputMeta, caps: DisplayCaps) -> String {
         format!("{glyph} {}", meta.returncode)
     };
     let status = paint(caps, code, &status);
-    let rest = paint(
+    let rest = secondary(
         caps,
-        MUTED,
         &format!(
             " · {} · {} line{}",
             format_duration(meta.duration_ms),
@@ -547,6 +561,11 @@ pub const PREVIEW_HEAD: usize = 5;
 pub const PREVIEW_TAIL: usize = 5;
 /// Shared body-line budget for unified diff previews in plain and `--tui` output.
 pub const DIFF_PREVIEW_LINES: usize = 30;
+/// Collapsed conversation preview: last N lines only.
+///
+/// 8 keeps the end of long output (pytest summary, error tails) scannable in a
+/// typical 24-row terminal without filling the screen. Ctrl+O still expands.
+pub const CONVERSATION_OUTPUT_TAIL: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
@@ -822,7 +841,7 @@ pub fn output_lines_with_location(
             let location = sanitize_terminal_text(location).replace(['\n', '\r'], " ");
             marker.push_str(&format!(" · full output: {location}"));
         }
-        out.push(format!("  {}", paint(caps, MUTED, &marker)));
+        out.push(format!("  {}", secondary(caps, &marker)));
         for line in &preview.lines[head_len..] {
             out.push(format_output_line(line, is_diff, caps));
         }
@@ -938,9 +957,8 @@ pub fn summary_line(
         if ok { GREEN_BOLD } else { RED },
         &format!("{glyph} {exit_status}"),
     );
-    let rest = paint(
+    let rest = secondary(
         caps,
-        MUTED,
         &format!(
             " · {steps} step{} · {} · {}",
             if steps == 1 { "" } else { "s" },
@@ -951,10 +969,64 @@ pub fn summary_line(
     match trajectory {
         Some(path) => format!(
             "{status}{rest}{}",
-            paint(caps, MUTED, &format!(" · trajectory: {path}"))
+            secondary(caps, &format!(" · trajectory: {path}"))
         ),
         None => format!("{status}{rest}"),
     }
+}
+
+/// Collapsed conversation-mode command output: default-foreground body lines,
+/// secondary-styled expand hint and meta. Full output stays in memory / screen
+/// storage; this is display-only and never enters a trajectory.
+pub fn conversation_collapsed_output(
+    output: &str,
+    returncode: i32,
+    duration_ms: u64,
+    timed_out: bool,
+    caps: DisplayCaps,
+) -> Vec<String> {
+    let all: Vec<_> = output.lines().collect();
+    let mut preview = Vec::new();
+    if all.len() > CONVERSATION_OUTPUT_TAIL {
+        preview.push(secondary(
+            caps,
+            &format!(
+                "… {} earlier lines · ctrl+o to expand",
+                all.len() - CONVERSATION_OUTPUT_TAIL
+            ),
+        ));
+    }
+    preview.extend(
+        all.iter()
+            .skip(all.len().saturating_sub(CONVERSATION_OUTPUT_TAIL))
+            .map(|line| format!("  {}", sanitize_terminal_text(line))),
+    );
+    if all.is_empty() {
+        preview.push(secondary(caps, "  (no output)"));
+    }
+    if returncode != 0 || timed_out || duration_ms > 5000 {
+        let status = if timed_out {
+            "timed out".to_string()
+        } else {
+            format!("exit {returncode}")
+        };
+        preview.push(secondary(
+            caps,
+            &format!("  {status} · {:.1}s", duration_ms as f64 / 1000.0),
+        ));
+    }
+    preview
+}
+
+/// Expanded conversation output body (default foreground) plus a secondary
+/// collapse hint.
+pub fn conversation_expanded_output(output: &str, caps: DisplayCaps) -> Vec<String> {
+    let mut lines: Vec<String> = output
+        .lines()
+        .map(|line| format!("  {}", sanitize_terminal_text(line)))
+        .collect();
+    lines.push(secondary(caps, "  (ctrl+o to collapse)"));
+    lines
 }
 
 #[cfg(test)]
@@ -976,6 +1048,64 @@ mod tests {
         assert!(!dumb.color && !dumb.unicode && !dumb.interactive);
         let piped = DisplayCaps::resolve(false, true, false, Some("xterm"));
         assert!(!piped.color && !piped.interactive);
+    }
+
+    #[test]
+    fn secondary_uses_portable_grey_not_ansi_dim() {
+        let painted = secondary(DisplayCaps::ansi(), "hint");
+        assert!(
+            painted.contains("\x1b[38;5;243m"),
+            "secondary must use xterm grey 243, got {painted:?}"
+        );
+        assert!(
+            !painted.contains("\x1b[2m"),
+            "ANSI dim fails on light themes: {painted:?}"
+        );
+        assert_eq!(secondary(DisplayCaps::plain(), "hint"), "hint");
+    }
+
+    #[test]
+    fn thought_and_conversation_output_use_default_foreground() {
+        let thought = thought_lines("plan the fix", DisplayCaps::ansi()).join("\n");
+        assert_eq!(thought, "plan the fix");
+        assert!(!thought.contains('\x1b'));
+
+        let output: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        let preview =
+            conversation_collapsed_output(&output, 0, 10, false, DisplayCaps::ansi()).join("\n");
+        assert!(preview.contains("… 12 earlier lines · ctrl+o to expand"));
+        assert!(preview.contains("\x1b[38;5;243m"));
+        assert!(!preview.contains("\x1b[2m"));
+        // Body lines keep the default foreground (no SGR wrapping the text).
+        let body: Vec<_> = preview
+            .lines()
+            .filter(|l| l.trim_start().starts_with("line "))
+            .collect();
+        assert_eq!(
+            body,
+            [
+                "  line 13",
+                "  line 14",
+                "  line 15",
+                "  line 16",
+                "  line 17",
+                "  line 18",
+                "  line 19",
+                "  line 20"
+            ]
+        );
+        assert!(body.iter().all(|l| !l.contains('\x1b')));
+
+        let plain =
+            conversation_collapsed_output(&output, 0, 10, false, DisplayCaps::plain()).join("\n");
+        assert!(!plain.contains('\x1b'));
+        assert!(plain.starts_with("… 12 earlier lines · ctrl+o to expand"));
+
+        let expanded = conversation_expanded_output("a\nb", DisplayCaps::ansi());
+        assert_eq!(expanded[0], "  a");
+        assert_eq!(expanded[1], "  b");
+        assert!(expanded[2].contains("(ctrl+o to collapse)"));
+        assert!(expanded[2].contains("\x1b[38;5;243m"));
     }
 
     #[test]
