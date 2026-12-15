@@ -268,6 +268,7 @@ fn default_config_retains_recommended_workflow() {
     assert!(tmpl.contains("reproduce"), "{tmpl}");
     assert!(tmpl.contains("Verify"), "{tmpl}");
     assert!(tmpl.contains("edge cases"), "{tmpl}");
+    assert!(tmpl.contains("explicit acceptance criteria"), "{tmpl}");
     assert!(
         tmpl.contains("COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"),
         "{tmpl}"

@@ -673,7 +673,8 @@ This workflow should be done step-by-step so that you can iterate on your change
 3. Edit the source code to resolve the issue
 4. Verify your fix works by running your script again
 5. Test edge cases to ensure your fix is robust
-6. Submit your changes and finish your work by issuing the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
+6. Before submitting, restate the task's explicit acceptance criteria (exact file paths, thresholds, and tool flags) and verify each one using the exact method the task specifies — never a proxy or different flags. Only then submit.
+7. Submit your changes and finish your work by issuing the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
    Do not combine it with any other command. <important>After this command, you cannot continue working on this task.</important>
 
 ## Important Rules
