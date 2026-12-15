@@ -103,6 +103,7 @@ pub struct DefaultAgent {
     pub n_calls: u64,
     pub n_consecutive_format_errors: u32,
     start: Instant,
+    half_time_nudge_sent: bool,
     low_time_nudge_sent: bool,
     repeat_tracker: RepeatCommandTracker,
     extra_template_vars: Map<String, Value>,
@@ -133,6 +134,7 @@ impl DefaultAgent {
             n_calls: 0,
             n_consecutive_format_errors: 0,
             start: Instant::now(),
+            half_time_nudge_sent: false,
             low_time_nudge_sent: false,
             repeat_tracker: RepeatCommandTracker::default(),
             extra_template_vars: Map::new(),
@@ -252,11 +254,11 @@ impl DefaultAgent {
 
     fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
         let cap = self.config.max_command_timeout.max(1);
-        let remaining = if self.config.wall_time_limit_seconds == 0 {
+        let limit = self.effective_wall_limit_seconds();
+        let remaining = if limit == 0 {
             cap
         } else {
-            self.config
-                .wall_time_limit_seconds
+            hard_stop_seconds(limit)
                 .saturating_sub(self.elapsed_secs())
                 .max(1)
                 .min(cap)
@@ -278,15 +280,23 @@ impl DefaultAgent {
     fn effective_time_budget_seconds(&self) -> u64 {
         if self.config.time_budget_seconds > 0 {
             self.config.time_budget_seconds
-        } else if let Some(env_budget) = std::env::var("BASHCRAB_TIME_BUDGET_SECONDS")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|&v| v > 0)
-        {
+        } else if let Some(env_budget) = budget_seconds_from_env() {
             env_budget
         } else {
             self.config.wall_time_limit_seconds
         }
+    }
+
+    fn effective_wall_limit_seconds(&self) -> u64 {
+        if self.config.wall_time_limit_seconds > 0 {
+            self.config.wall_time_limit_seconds
+        } else {
+            self.effective_time_budget_seconds()
+        }
+    }
+
+    fn should_send_half_time_nudge(&self, elapsed: u64, budget: u64) -> bool {
+        budget > 0 && !self.half_time_nudge_sent && elapsed.saturating_mul(2) >= budget
     }
 
     fn should_send_low_time_nudge(&self, elapsed: u64, budget: u64) -> bool {
@@ -294,7 +304,7 @@ impl DefaultAgent {
             return false;
         }
         let remaining = budget.saturating_sub(elapsed);
-        remaining.saturating_mul(5) < budget
+        remaining.saturating_mul(5) <= budget
     }
 
     fn take_time_budget_note(&mut self) -> Option<String> {
@@ -303,11 +313,15 @@ impl DefaultAgent {
             return None;
         }
         let elapsed = self.elapsed_secs();
-        let nudge = self.should_send_low_time_nudge(elapsed, budget);
-        if nudge {
+        let low = self.should_send_low_time_nudge(elapsed, budget);
+        let half = !low && self.should_send_half_time_nudge(elapsed, budget);
+        if low {
             self.low_time_nudge_sent = true;
+            self.half_time_nudge_sent = true;
+        } else if half {
+            self.half_time_nudge_sent = true;
         }
-        Some(format_time_budget_note(elapsed, budget, nudge))
+        Some(format_time_budget_milestone_note(elapsed, budget, half, low))
     }
 
     /// Merge extra Jinja template variables (e.g. ProgramBench `instance`).
@@ -774,9 +788,8 @@ impl DefaultAgent {
             break;
         }
 
-        if self.config.wall_time_limit_seconds > 0
-            && self.elapsed_secs() >= self.config.wall_time_limit_seconds
-        {
+        let limit = self.effective_wall_limit_seconds();
+        if limit > 0 && self.elapsed_secs() >= hard_stop_seconds(limit) {
             return Err(AgentFlowError::time_exceeded());
         }
 
@@ -1457,7 +1470,58 @@ fn format_budget_duration(secs: u64) -> String {
     }
 }
 
+fn budget_seconds_from_env() -> Option<u64> {
+    const KEYS: &[&str] = &[
+        "BASHCRAB_TIME_BUDGET_SECONDS",
+        "HARBOR_AGENT_TIMEOUT_SEC",
+        "HARBOR_AGENT_TIMEOUT",
+        "AGENT_TIMEOUT_SEC",
+        "AGENT_TIMEOUT",
+        "TB_AGENT_TIMEOUT",
+        "TASK_TIMEOUT_SEC",
+        "TIMEOUT_SECONDS",
+        "BASHCRAB_WALL_TIME_LIMIT_SECONDS",
+        "MSWEA_WALL_TIME_LIMIT_SECONDS",
+    ];
+    for key in KEYS {
+        if let Some(secs) = std::env::var(key)
+            .ok()
+            .and_then(|raw| parse_timeout_seconds(&raw))
+        {
+            return Some(secs);
+        }
+    }
+    None
+}
+
+fn parse_timeout_seconds(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim().trim_end_matches('s').trim();
+    let parsed = trimmed.parse::<f64>().ok()?;
+    if parsed.is_finite() && parsed > 0.0 {
+        Some(parsed.ceil() as u64)
+    } else {
+        None
+    }
+}
+
+fn hard_stop_seconds(limit: u64) -> u64 {
+    if limit >= 60 {
+        limit.saturating_sub((limit / 20).clamp(5, 30))
+    } else {
+        limit
+    }
+}
+
 fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> String {
+    format_time_budget_milestone_note(elapsed, budget, false, include_nudge)
+}
+
+fn format_time_budget_milestone_note(
+    elapsed: u64,
+    budget: u64,
+    half_nudge: bool,
+    low_nudge: bool,
+) -> String {
     let remaining = budget.saturating_sub(elapsed);
     let mut note = format!(
         "[elapsed {} of {} budget, {} remaining]",
@@ -1465,8 +1529,14 @@ fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> St
         format_budget_duration(budget),
         format_budget_duration(remaining)
     );
-    if include_nudge {
-        note.push_str("\nfinish, make sure the deliverable exists, then submit");
+    if low_nudge {
+        note.push_str(
+            "\n80% of time budget used; write a best-effort answer to the required path now before continuing, then finish, make sure the deliverable exists, then submit",
+        );
+    } else if half_nudge {
+        note.push_str(
+            "\nHalfway through your time budget; keep moving toward a working, verified deliverable.",
+        );
     }
     note
 }
@@ -2004,5 +2074,85 @@ mod tests {
         // Explicit time_budget_seconds takes precedence over wall_time_limit_seconds.
         agent.config.time_budget_seconds = 900;
         assert_eq!(agent.effective_time_budget_seconds(), 900);
+    }
+
+    #[test]
+    fn time_budget_50_and_80_milestones_and_hard_stop_margin() {
+        assert_eq!(parse_timeout_seconds("900"), Some(900));
+        assert_eq!(parse_timeout_seconds("900.5s"), Some(901));
+        assert_eq!(parse_timeout_seconds("0"), None);
+        assert_eq!(hard_stop_seconds(900), 870);
+        assert_eq!(hard_stop_seconds(120), 114);
+        assert_eq!(hard_stop_seconds(30), 30);
+
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 0,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            time_budget_seconds: 100,
+            max_command_timeout: 1800,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        // At 50% (50s elapsed of 100s), half-time nudge fires once.
+        agent.start = Instant::now() - std::time::Duration::from_secs(50);
+        let half_note = agent.take_time_budget_note().unwrap();
+        assert!(half_note.contains("Halfway through your time budget"), "{half_note}");
+        let after_half = agent.take_time_budget_note().unwrap();
+        assert!(!after_half.contains("Halfway"), "{after_half}");
+
+        // At 80% (80s elapsed of 100s), 80% best-effort answer nudge fires once.
+        agent.start = Instant::now() - std::time::Duration::from_secs(80);
+        let eighty_note = agent.take_time_budget_note().unwrap();
+        assert!(
+            eighty_note.contains("write a best-effort answer to the required path now"),
+            "{eighty_note}"
+        );
+        let after_eighty = agent.take_time_budget_note().unwrap();
+        assert!(!after_eighty.contains("80%"), "{after_eighty}");
+    }
+
+    #[tokio::test]
+    async fn time_budget_hard_stops_before_outer_timeout() {
+        let ui_state = Arc::new(std::sync::Mutex::new(UiState::default()));
+        let cfg = AgentConfig {
+            system_template: String::new(),
+            instance_template: String::new(),
+            step_limit: 5,
+            cost_limit: 0.0,
+            wall_time_limit_seconds: 0,
+            time_budget_seconds: 900,
+            max_command_timeout: 1800,
+            max_consecutive_format_errors: 3,
+            output_path: None,
+            mode: InteractiveMode::Yolo,
+            whitelist_actions: Vec::new(),
+            confirm_exit: false,
+        };
+        let mut agent = DefaultAgent::new(
+            Arc::new(NamedModel("openrouter/test".into())),
+            Arc::new(NoEnv),
+            cfg,
+            Box::new(TestUi(Arc::clone(&ui_state))),
+        );
+        // Simulate 870s elapsed (hard_stop_seconds(900) == 870).
+        agent.start = Instant::now() - std::time::Duration::from_secs(871);
+        let result = agent.run("long task").await.unwrap();
+        assert_eq!(
+            result.get("exit_status").map(String::as_str),
+            Some("TimeExceeded")
+        );
     }
 }
