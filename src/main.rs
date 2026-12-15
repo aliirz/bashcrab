@@ -407,6 +407,22 @@ async fn run_cli() -> Result<()> {
         // Confirm by default; yolo only with `-y` (or config mode=yolo).
         let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
             let mut p = PlainUi::yolo();
+            if conversation {
+                p.set_effort(
+                    config
+                        .model
+                        .model_kwargs
+                        .get("reasoning_effort")
+                        .or_else(|| {
+                            config
+                                .model
+                                .model_kwargs
+                                .get("reasoning")
+                                .and_then(|r| r.get("effort"))
+                        })
+                        .and_then(|v| v.as_str()),
+                );
+            }
             if interactive_agent {
                 p.enable_change_snapshots();
             }
@@ -417,6 +433,22 @@ async fn run_cli() -> Result<()> {
         } else {
             let mut p = PlainUi::confirm();
             p.mode = mode;
+            if conversation {
+                p.set_effort(
+                    config
+                        .model
+                        .model_kwargs
+                        .get("reasoning_effort")
+                        .or_else(|| {
+                            config
+                                .model
+                                .model_kwargs
+                                .get("reasoning")
+                                .and_then(|r| r.get("effort"))
+                        })
+                        .and_then(|v| v.as_str()),
+                );
+            }
             if interactive_agent {
                 p.enable_change_snapshots();
             }
@@ -472,17 +504,31 @@ async fn read_multiline_task(
             eprintln!("What do you want to do?");
         }
         let task = if conversation {
-            match bashcrab::terminal_input::prompt(
-                String::new(),
-                format!(
-                    "{} · {} · {} · Enter send · Ctrl+J newline",
-                    std::env::current_dir()?.display(),
-                    picked_model.as_deref().unwrap_or(model_name),
-                    mode
-                ),
-            )? {
-                Some(text) => text,
-                None => std::process::exit(0),
+            use bashcrab::{
+                agent::workspace,
+                terminal_input::{Editor, Input},
+            };
+            let model = picked_model.as_deref().unwrap_or(model_name);
+            let mut status = format!("{mode} · {model}");
+            if !workspace::compact() {
+                status.push_str(&format!(
+                    "\n{} · / commands · @ files",
+                    workspace::location()
+                ));
+            }
+            let mut editor = Editor::new(String::new(), status)?;
+            workspace::configure(&mut editor, false);
+            editor.yolo = mode == "yolo";
+            editor.draw()?;
+            loop {
+                match editor.poll(false)? {
+                    Some(Input::Submit(text)) => break text,
+                    Some(Input::Exit) => {
+                        drop(editor);
+                        std::process::exit(0)
+                    }
+                    _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+                }
             }
         } else {
             bashcrab::prompt_user::task_prompt(allow_model_picker)?
@@ -490,6 +536,11 @@ async fn read_multiline_task(
         .trim()
         .to_string();
         if conversation {
+            use bashcrab::agent::workspace;
+            if let Some(msg) = workspace::settings(&task) {
+                eprintln!("{msg}");
+                continue;
+            }
             match task.as_str() {
                 "/quit" | "/exit" => std::process::exit(0),
                 "/yolo" | "/y" => {
@@ -501,10 +552,13 @@ async fn read_multiline_task(
                     continue;
                 }
                 "/help" | "/h" => {
-                    eprintln!("/model · /yolo · /confirm · /output · /quit · !command · !!command (private)\nEnter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output");
+                    eprintln!("{}", workspace::HELP);
                     continue;
                 }
-                "/output" => continue,
+                "/output" | "/review" | "/commands" => {
+                    eprintln!("No commands yet.");
+                    continue;
+                }
                 text if text.starts_with("/model ") => {
                     *picked_model = Some(text[7..].trim().into());
                     continue;

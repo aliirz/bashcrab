@@ -11,6 +11,7 @@ pub mod model_switch;
 mod risk;
 mod screen_output;
 pub mod slash;
+pub mod workspace;
 
 pub use change_diff::{
     ChangeDiff, ChangeSnapshot, DiffOptions, DiffReport, RenderOptions as DiffRenderOptions,
@@ -840,6 +841,10 @@ impl DefaultAgent {
             }
         }
         let message = result?;
+        if self.conversation {
+            self.ui
+                .usage(message.extra.response.as_ref(), message.extra.cost);
+        }
         if let Some(c) = message.extra.cost {
             self.cost += c;
         }

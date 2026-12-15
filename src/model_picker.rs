@@ -119,9 +119,35 @@ fn parse_catalog(body: &[u8]) -> Result<Vec<CatalogModel>> {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .unwrap_or(id);
+        let mut name = name.to_string();
+        if let Some(ctx) = object
+            .get("context_length")
+            .and_then(|n| n.as_u64())
+            .filter(|n| *n > 0)
+        {
+            name.push_str(&format!(" · {ctx} ctx"))
+        }
+        if object
+            .get("architecture")
+            .and_then(|v| v.get("input_modalities"))
+            .and_then(|m| m.as_array())
+            .is_some_and(|a| a.iter().any(|v| v == "image"))
+        {
+            name.push_str(" · vision")
+        }
+        if object
+            .get("supported_parameters")
+            .and_then(|m| m.as_array())
+            .is_some_and(|a| {
+                a.iter()
+                    .any(|v| v == "reasoning" || v == "reasoning_effort")
+            })
+        {
+            name.push_str(" · reasoning")
+        }
         models.push(CatalogModel {
             id: id.to_string(),
-            name: name.to_string(),
+            name,
         });
     }
     Ok(models)
@@ -249,9 +275,14 @@ fn sanitize_display(input: &str) -> String {
 fn matches_query(model: &CatalogModel, query: &str) -> bool {
     let id = model.id.to_lowercase();
     let name = model.name.to_lowercase();
-    query
-        .split_whitespace()
-        .all(|token| id.contains(&token.to_lowercase()) || name.contains(&token.to_lowercase()))
+    query.split_whitespace().all(|token| {
+        let q = token.to_lowercase();
+        let fuzzy = |value: &str| {
+            let mut chars = value.chars();
+            q.chars().all(|needle| chars.any(|c| c == needle))
+        };
+        id.contains(&q) || name.contains(&q) || (q.len() >= 3 && (fuzzy(&id) || fuzzy(&name)))
+    })
 }
 
 fn filtered_indices(models: &[CatalogModel], query: &str) -> Vec<usize> {

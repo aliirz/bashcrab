@@ -134,9 +134,15 @@ def run():
             assert b'\x1b[2m' not in child.output
             mark = len(child.output); child.send(b'\x0f')
             child.wait('  SYNTHETIC-LINE-1', mark)
+            child.send(b'/SYNTHETIC-LINE-40\r')
             child.wait('  SYNTHETIC-LINE-40', mark)
             mark = len(child.output); child.send(b'\x0f')
-            child.wait('collapsed; full output kept above', mark)
+            child.wait('Ask bashcrab', mark)
+            child.send(b'/commands\r'); child.wait('Recent Bash calls', mark)
+            mark = len(child.output); child.send(b'\x1b'); child.wait('Ask bashcrab', mark)
+            mark = len(child.output)
+            child.send(b'/review\r'); child.wait('Session review', mark)
+            mark = len(child.output); child.send(b'\x1b'); child.wait('Ask bashcrab', mark)
             finish(child)
             assert len(server.requests) == 2
         finally: child.close()
