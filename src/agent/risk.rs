@@ -456,11 +456,27 @@ fn skip_flags<'a>(words: &'a [String], valued: &[&str]) -> &'a [String] {
             i += 1;
             break;
         }
-        i += if valued.contains(&words[i].as_str()) {
-            2
+        let flag = words[i].as_str();
+        let separate_value = if flag.starts_with("--") {
+            valued.contains(&flag)
         } else {
-            1
+            // In a short-option cluster, the first value-taking option consumes
+            // the rest of the word, or the next word if nothing follows it.
+            flag.char_indices()
+                .skip(1)
+                .find_map(|(offset, letter)| {
+                    valued
+                        .iter()
+                        .any(|option| {
+                            option.len() == 2
+                                && option.starts_with('-')
+                                && option.chars().nth(1) == Some(letter)
+                        })
+                        .then_some(offset + letter.len_utf8() == flag.len())
+                })
+                .unwrap_or(false)
         };
+        i += if separate_value { 2 } else { 1 };
     }
     &words[i.min(words.len())..]
 }
@@ -481,21 +497,47 @@ fn has_force(words: &[String]) -> bool {
             .any(|w| w == "--force" || w.starts_with("--force-"))
 }
 
-const SUDO_VALUED: &[&str] = &["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"];
+const SUDO_VALUED: &[&str] = &[
+    "-u",
+    "--user",
+    "-g",
+    "--group",
+    "-h",
+    "--host",
+    "-p",
+    "--prompt",
+    "-C",
+    "--close-from",
+    "-D",
+    "--chdir",
+    "-R",
+    "--chroot",
+    "-T",
+    "--command-timeout",
+    "-U",
+    "--other-user",
+];
 
 /// Strip assignments, shell keywords and wrapper commands in front of the command word.
 fn unwrap_command(mut words: &[String]) -> &[String] {
     while let Some((first, rest)) = words.split_first() {
         words = match first.rsplit('/').next().unwrap_or_default() {
             "{" | "!" | "if" | "then" | "else" | "elif" | "do" | "while" | "until" => rest,
-            "command" | "builtin" | "exec" | "nohup" | "time" | "setsid" => skip_flags(rest, &[]),
+            "command" | "builtin" | "nohup" | "time" | "setsid" | "busybox" => {
+                skip_flags(rest, &[])
+            }
+            "exec" => skip_flags(rest, &["-a"]),
             // `env -S` carries a whole command line. `classify` reads it.
-            "env" if !rest.iter().any(|w| w == "-S") => skip_flags(rest, &["-u", "-C"]),
-            "nice" => skip_flags(rest, &["-n"]),
-            "ionice" => skip_flags(rest, &["-c", "-n"]),
-            "stdbuf" => skip_flags(rest, &["-i", "-o", "-e"]),
+            "env" if !rest.iter().any(|w| w == "-S") => {
+                skip_flags(rest, &["-u", "--unset", "-C", "--chdir"])
+            }
+            "nice" => skip_flags(rest, &["-n", "--adjustment"]),
+            "ionice" => skip_flags(rest, &["-c", "--class", "-n", "--classdata"]),
+            "stdbuf" => skip_flags(rest, &["-i", "--input", "-o", "--output", "-e", "--error"]),
             "parallel" => skip_flags(rest, &["-j"]),
-            "timeout" => skip_flags(rest, &["-s", "-k"]).get(1..).unwrap_or_default(),
+            "timeout" => skip_flags(rest, &["-s", "--signal", "-k", "--kill-after"])
+                .get(1..)
+                .unwrap_or_default(),
             _ if is_assignment(first) => rest,
             _ => break,
         };
@@ -586,7 +628,10 @@ fn classify(words: &[String], kinds: &mut Vec<RiskKind>, depth: usize) {
             }
         }
         "xargs" => classify(
-            skip_flags(args, &["-I", "-n", "-P", "-L", "-d", "-s", "-E"]),
+            skip_flags(
+                args,
+                &["-I", "-n", "-P", "-L", "-d", "-s", "-E", "-a", "--arg-file"],
+            ),
             kinds,
             depth,
         ),
@@ -680,7 +725,13 @@ fn classify_git(words: &[String], kinds: &mut Vec<RiskKind>) {
             }
         }
         "rm" => kinds.push(Deletes),
-        "branch" if has_short(options, 'D') => kinds.push(GitForce),
+        "branch"
+            if has_short(options, 'D')
+                || ((has_short(options, 'd') || options.iter().any(|a| a == "--delete"))
+                    && has_force(options)) =>
+        {
+            kinds.push(GitForce)
+        }
         "stash" | "restore" | "merge" | "rebase" | "cherry-pick" | "revert" | "apply" | "am"
         | "commit" | "add" | "mv" | "init" => kinds.push(WritesFiles),
         // diff, log, status, show and anything unknown: no label.
@@ -804,6 +855,39 @@ mod tests {
         ("cat <<'EOF'\n$(rm -rf /)\nEOF", ""),
         ("cat <<'EOF' > f\nrm -rf /\nEOF", "writes files"),
         ("cat <<EOF | grep x\nrm -rf /\nEOF", ""),
+        // Review regressions: wrapper option values are not command words.
+        ("timeout --signal KILL 10 rm x", "deletes"),
+        ("timeout --kill-after 2 10 rm x", "deletes"),
+        ("nice --adjustment 5 rm x", "deletes"),
+        ("env --chdir /tmp rm x", "deletes"),
+        ("env --unset NAME rm x", "deletes"),
+        ("stdbuf --output L rm x", "deletes"),
+        ("stdbuf --error L rm x", "deletes"),
+        ("stdbuf --input 0 rm x", "deletes"),
+        ("ionice --class 3 rm x", "deletes"),
+        ("exec -a foo rm x", "deletes"),
+        ("exec -a rm echo harmless", ""),
+        ("env --unset rm echo harmless", ""),
+        ("timeout --signal=KILL --kill-after=2 10 rm x", "deletes"),
+        ("xargs -a list rm", "deletes"),
+        ("xargs --arg-file list rm", "deletes"),
+        ("xargs --arg-file=list rm", "deletes"),
+        ("xargs -alist rm", "deletes"),
+        ("xargs -a rm echo", ""),
+        ("git branch --delete --force old", "git force"),
+        ("git branch -d -f old", "git force"),
+        ("git branch -df old", "git force"),
+        ("git branch --delete -f old", "git force"),
+        ("git branch -d --force old", "git force"),
+        ("git branch -d -- -f", ""),
+        ("busybox rm -rf x", "deletes"),
+        ("busybox echo rm -rf x", ""),
+        ("sudo -Eu root rm x", "deletes, sudo"),
+        ("sudo --user root rm x", "deletes, sudo"),
+        ("sudo -Euroot rm x", "deletes, sudo"),
+        ("sudo --user=root rm x", "deletes, sudo"),
+        ("sudo -u rm echo harmless", "sudo"),
+        ("sudo --user rm echo harmless", "sudo"),
         // wrappers in front of the command word
         ("nice -n 5 rm -rf x", "deletes"),
         ("ionice -c 3 rm x", "deletes"),
