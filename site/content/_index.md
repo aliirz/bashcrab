@@ -52,10 +52,14 @@ Queue a note while a command runs.
 
 {{ figure(src="/img/long-output.png", term=true, width="2400", height="1308", alt="Verbose pytest output. bashcrab shows the last 8 lines under the line: N earlier lines, ctrl+o to expand.") }}
 
-The last 8 lines. Ctrl+O shows the rest.
+Ctrl+O opens the latest output. Use `/commands` to search earlier calls.
 
 </div>
 </div>
+
+## Try the terminal
+
+[Change colours with `/theme`](@/terminal.md#change-colours) · [Search `/commands`](@/terminal.md#find-a-command) · [Read a diff with `/review`](@/terminal.md#review-a-diff)
 
 ## Docs
 

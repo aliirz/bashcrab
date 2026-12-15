@@ -515,7 +515,12 @@ async fn read_multiline_task(
                 terminal_input::{Editor, Input},
             };
             let model = picked_model.as_deref().unwrap_or(model_name);
-            let mut status = format!("{mode} · {model}");
+            let brand = if bashcrab::agent::display::DisplayCaps::detect().unicode {
+                "🦀 bashcrab"
+            } else {
+                "bashcrab"
+            };
+            let mut status = format!("{brand} · {mode} · {model}");
             if !workspace::compact() {
                 status.push_str(&format!(
                     "\n{} · / commands · @ files",
@@ -544,7 +549,8 @@ async fn read_multiline_task(
         if conversation {
             use bashcrab::agent::workspace;
             if let Some(msg) = workspace::settings(&task) {
-                eprintln!("{msg}");
+                use bashcrab::agent::display::{accent, DisplayCaps};
+                eprintln!("{}", accent(DisplayCaps::detect(), &msg));
                 continue;
             }
             match task.as_str() {

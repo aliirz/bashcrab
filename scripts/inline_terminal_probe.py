@@ -73,6 +73,7 @@ def run():
         for alias in ([], ['--tui'], ['--no-tui']):
             child = launch(extra=alias)
             try:
+                child.wait('🦀 bashcrab')
                 child.wait('Ask bashcrab')
                 child.send(b'\x1b[200~first\nsecond\x1b[201~\r')
                 finish(child)
