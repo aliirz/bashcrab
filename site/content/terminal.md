@@ -5,34 +5,42 @@ description = "One inline editor, ordinary scrollback, and explicit command appr
 aliases = ["/ledger/"]
 +++
 
-Bashcrab starts quietly in one interactive mode. Enter sends; Shift+Enter, Alt+Enter, Ctrl+J or backslash followed by Enter inserts a newline. Pasted multiline text stays in the draft. Up/Down browse history and Ctrl+R searches it.
+Clips are real runs with `anthropic/claude-sonnet-5.5`. Model waits are shortened.
 
-The clips on this page are real runs with `anthropic/claude-sonnet-5.5` in a small Python project. Model waits are shortened. The terminal output is not changed.
+| Key | Action |
+|-----|--------|
+| Enter | Send |
+| Shift+Enter, Alt+Enter, Ctrl+J, `\` then Enter | New line |
+| Up / Down, Ctrl+R | History, search |
+| Ctrl+O | Expand or collapse the last output |
+| Alt+Up | Recall the last queued note |
+| Esc, Ctrl+C | Interrupt |
+| Ctrl+D | Exit from an empty editor |
+
+Slash commands: `/model`, `/yolo`, `/confirm`, `/quit`.
 
 ## Approve commands
 
-{{ video(name="approvals", width=1200, height=654, alt="bashcrab shows a command that adds tests and runs pytest. The user presses e, moves the cursor after pytest, types -x and presses Enter. bashcrab runs the edited command and 101 tests pass.", caption="Press `e` to edit the command. The edited command runs as you typed it.") }}
+{{ video(name="approvals", width=1200, height=654, alt="bashcrab shows a command that adds tests and runs pytest. The user presses e, moves the cursor after pytest, types -x and presses Enter. bashcrab runs the edited command and 101 tests pass.", caption="`e` edits the command. It runs as you typed it.") }}
 
-Read commands before approval. Enter runs, a reply rejects, `a` runs and enables yolo, and `e` edits one command; `a` and `e` act immediately from an empty editor. Once a draft contains text, `a` and `e` are ordinary characters; Enter submits the rejection. Edited commands are saved exactly as executed.
+Enter runs. Any text rejects. `a` runs and turns on yolo. `e` edits. `a` and `e` work from an empty editor only. Edited commands are saved as run.
 
 ## Destructive commands
 
-{{ video(name="destructive", width=1200, height=654, alt="In yolo mode, bashcrab stops before rm -rf build dist. Enter rejects the command. The model asks for confirmation. The user says yes, types y and presses Enter. bashcrab deletes the folders and runs the tests.", caption="Yolo mode runs most commands without approval. It still stops before `rm -rf`.") }}
+{{ video(name="destructive", width=1200, height=654, alt="In yolo mode, bashcrab stops before rm -rf build dist. Enter rejects the command. The model asks for confirmation. The user says yes, types y and presses Enter. bashcrab deletes the folders and runs the tests.", caption="Yolo mode still stops before a delete.") }}
 
-Destructive commands require typed `y` then Enter even in yolo. Enter or any other text rejects the command.
+Deletes, `sudo`, and force-pushes need a typed `y` and Enter, also in yolo. Enter or other text rejects.
 
-## Steer while the agent works
+## Steering
 
-{{ video(name="steering", width=1200, height=654, alt="bashcrab runs a slow lint script. The user types: only touch slug.py, leave the tests alone. bashcrab shows the note as queued. After the script ends, the agent fixes only slug.py.", caption="The note goes with the next model request. The last part of this clip plays at 2× speed.") }}
+{{ video(name="steering", width=1200, height=654, alt="bashcrab runs a slow lint script. The user types: only touch slug.py, leave the tests alone. bashcrab shows the note as queued. After the script ends, the agent fixes only slug.py.", caption="The note goes with the next model request. The end of this clip plays at 2× speed.") }}
 
-Type while the agent works and press Enter to queue steering for its next request. Alt+Up recalls the last queued message. Esc or Ctrl+C interrupts and restores queued input.
+Text sent while the agent works is queued for its next request.
 
-## Long output and shell commands
+## Output and shell
 
-{{ video(name="long-output", width=1200, height=654, alt="Verbose pytest output shows its last 20 lines. The user presses Ctrl+O and all lines show. Then the user runs !git diff --stat, and bashcrab prints the result at once.", caption="Ctrl+O expands the last output. `!git diff --stat` runs without a model call.") }}
+{{ video(name="long-output", width=1200, height=654, alt="Verbose pytest output shows its last 20 lines. The user presses Ctrl+O and all lines show. Then the user runs !git diff --stat, and bashcrab prints the result at once.", caption="`!git diff --stat` runs without a model call.") }}
 
-Long output shows its last 20 lines. Ctrl+O expands or collapses the most recent output. Run `!command` to share its output with the model, or `!!command` to keep the command and output out of model history; neither makes a model call. `/model`, `/yolo`, `/confirm`, and `/quit` are available.
+Output shows its last 20 lines. `!cmd` runs a command and adds its output to the conversation. `!!cmd` keeps both out. Neither calls the model.
 
-{{ figure(src="/img/long-output-expanded.png", term=true, width="2400", height="1308", alt="The expanded pytest output ends with 91 passed and the hint: ctrl+o to collapse. The answer from the model follows.", caption="After Ctrl+O, all lines of the output show.") }}
-
-A final answer returns to the editor with the same conversation; Ctrl+D exits an empty editor. Both old UI flags are hidden no-ops, and no command card uses the alternate screen. The separate trajectory inspector still uses its own full-screen viewer.
+{{ figure(src="/img/long-output-expanded.png", term=true, width="2400", height="1308", alt="The expanded pytest output ends with 91 passed and the hint: ctrl+o to collapse. The answer from the model follows.", caption="After Ctrl+O.") }}

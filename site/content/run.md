@@ -4,18 +4,7 @@ weight = 3
 description = "Use bashcrab run for plain output. Save a trajectory. Read exit codes."
 +++
 
-<p class="lede"><code>bashcrab run</code> is the non-interactive entry point. It always prints plain output.</p>
-
-Interactive tasks use the inline editor. Unattended execution uses plain line output. Pass `-y` to skip approval. Without `-y`, the agent asks before each command. Assistant replies show in scrollback before each approval. They stay after you finish.
-
-{{ figure(src="/img/run-example.png", alt="Terminal output of bashcrab run with two steps, a submission line that says tests passed, and a Submitted summary with trajectory path.", caption="Unattended plain output from a deterministic fixture (`bashcrab run -y`).", width="985", height="680") }}
-
-## An unattended run
-
-WARNING: `-y` lets the agent run commands without approval. Use a disposable checkout.
-
-1. Set up a model.
-2. Run the command below in a disposable checkout.
+<p class="lede"><code>bashcrab run</code> is the non-interactive entry point. Output is plain lines.</p>
 
 ```sh
 bashcrab run -t "Run the existing tests and report failures" \
@@ -23,7 +12,9 @@ bashcrab run -t "Run the existing tests and report failures" \
   -y --step-limit 12 --cost-limit 1 -o run.traj.json
 ```
 
-Common flags:
+{{ figure(src="/img/run-example.png", alt="Terminal output of bashcrab run with two steps, a submission line that says tests passed, and a Submitted summary with trajectory path.", caption="`bashcrab run -y` on a deterministic fixture.", width="985", height="680") }}
+
+WARNING: `-y` runs commands without approval. Use a disposable checkout.
 
 | Flag | Meaning |
 |------|---------|
@@ -32,48 +23,24 @@ Common flags:
 | `-c` | Config overlay |
 | `-o` | Trajectory path |
 | `-y` | Yolo (no approval) |
-| `-l` / `--cost-limit` | Cost limit |
+| `-l`, `--cost-limit` | Cost limit |
 | `--step-limit` | Step limit |
 | `--environment-class` | `local` or `docker` |
 
-Run `bashcrab --help` for the full list.
-
-Long output prints the first five lines and the last five lines. In a terminal, the run names a `full output:` path for the rest. Piped runs do not write that file. Set `NO_COLOR=1` to turn off colour.
+`bashcrab --help` lists the rest. Long output shows the first five and last five lines. In a terminal, a `full output:` path holds the rest. `NO_COLOR=1` turns off colour.
 
 ## Trajectories
 
-`-o` sets the path for the JSON trajectory. The format tag is `mini-swe-agent-1.1`. The mini inspector can read that format.
+`-o` writes a JSON trajectory with the format tag `mini-swe-agent-1.1`. The mini inspector reads it. The agent ends a run with `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. `bashcrab-extra inspect` opens a saved file. A sample is in `tests/fixtures/sample.traj.json`.
 
-WARNING: Check the file for private paths, file contents, and command output before you share it.
-
-Fixture excerpt from this repository (`tests/fixtures/sample.traj.json`):
-
-```json
-{
-  "info": {
-    "model_stats": { "instance_cost": 0.01, "api_calls": 2 },
-    "exit_status": "Submitted",
-    "submission": "ok"
-  },
-  "messages": [
-    { "role": "user", "content": "List files." },
-    {
-      "role": "assistant",
-      "content": "```mswea_bash_command\nls -la\n```"
-    }
-  ],
-  "trajectory_format": "mini-swe-agent-1.1"
-}
-```
-
-The completion sentinel is `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. Inspect a saved file with `bashcrab-extra inspect`.
+WARNING: Trajectories can hold private paths, file contents, and command output.
 
 ## Exit codes
 
 | Code | Meaning |
 |------|---------|
-| **0** | The run ended in the agent loop: submitted, step or cost limit, repeated format errors, or time limit. |
-| **1** | An uncaught error ended the process. |
-| **130** | Ctrl+C left the interrupt prompt. The trajectory is saved without an exit message. |
+| **0** | The agent loop ended: submitted, step or cost limit, repeated format errors, or time limit. |
+| **1** | An uncaught error. |
+| **130** | Ctrl+C at the interrupt prompt. |
 
-A limit or an interrupt still saves a trajectory. Read the file to see where the run stopped.
+A limit or an interrupt still saves the trajectory.
