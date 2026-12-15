@@ -1692,6 +1692,10 @@ fn is_trivial_closing_reply(text: &str) -> bool {
 }
 
 /// Keep emphasis while removing semantic colours in the inline conversation.
+///
+/// Bold stays bold. Secondary labels keep portable xterm grey 243. Everything
+/// else drops to the terminal default foreground — never ANSI dim, which fails
+/// contrast on light themes.
 fn monochrome(line: &str) -> String {
     let mut output = String::with_capacity(line.len());
     let mut rest = line;
@@ -1706,7 +1710,8 @@ fn monochrome(line: &str) -> String {
                 "" | "0" => "\x1b[0m",
                 "1" => "\x1b[1m",
                 value if value.starts_with("1;") => "\x1b[1m",
-                _ => "\x1b[2m",
+                "38;5;243" | "2" => "\x1b[38;5;243m",
+                _ => "",
             });
             rest = &tail[end + 1..];
         } else {
@@ -1721,6 +1726,30 @@ fn monochrome(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monochrome_keeps_bold_and_secondary_without_ansi_dim() {
+        let line = format!(
+            "{} {} {} {}",
+            display::paint(DisplayCaps::ansi(), "1;38;5;208", "$"),
+            display::paint(DisplayCaps::ansi(), "32", "ok"),
+            display::secondary(DisplayCaps::ansi(), "hint"),
+            display::paint(DisplayCaps::ansi(), "2", "legacy-dim"),
+        );
+        let rendered = monochrome(&line);
+        assert!(rendered.contains("\x1b[1m"), "{rendered:?}");
+        assert!(
+            rendered.contains("\x1b[38;5;243mhint\x1b[0m"),
+            "{rendered:?}"
+        );
+        assert!(
+            rendered.contains("\x1b[38;5;243mlegacy-dim\x1b[0m"),
+            "{rendered:?}"
+        );
+        assert!(!rendered.contains("\x1b[2m"), "{rendered:?}");
+        assert!(!rendered.contains("\x1b[32m"), "{rendered:?}");
+        assert!(rendered.contains("ok"), "{rendered:?}");
+    }
 
     #[test]
     fn change_snapshots_are_opt_in_for_visible_interactive_uis() {
