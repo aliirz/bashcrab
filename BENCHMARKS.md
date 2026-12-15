@@ -1,4 +1,10 @@
-# Benchmarks — bashcrab vs mini-swe-agent
+# Benchmarks
+
+For end-to-end task completion, see the [Harbor comparison of Bashcrab, Pi and
+mini-swe-agent](benchmarks/harbor/README.md). It measures verifier results
+on a fixed subset of Terminal-Bench 2.1 and DeepSWE.
+
+## Startup and mock-model overhead
 
 Same machine / VM, same wall clock window. Numbers below were collected on
 **2026-12-12** in the Cursor Cloud Agent VM used for this PR.
