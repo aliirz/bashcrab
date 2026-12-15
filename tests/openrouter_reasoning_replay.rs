@@ -64,7 +64,11 @@ async fn compatible_routes_preserve_reasoning_without_duplicate_response_payload
                 assistant["reasoning_details"], reply["choices"][0]["message"]["reasoning_details"],
                 "{name}"
             );
-            assert_eq!(assistant["reasoning"], "Synthetic prior plan.", "{name}");
+            if native_content {
+                assert_eq!(assistant["reasoning"], "Synthetic prior plan.", "{name}");
+            } else {
+                assert!(assistant.get("reasoning").is_none(), "{name}");
+            }
             if native_content {
                 assert_eq!(
                     assistant["reasoning_content"], "Native prior reasoning.",
@@ -174,4 +178,69 @@ async fn anthropic_thinking_replay_keeps_native_request_shape() {
         .unwrap()
         .iter()
         .any(|b| b["type"] == "tool_result" && b["tool_use_id"] == "tool_synthetic"));
+}
+
+#[tokio::test]
+async fn duplicated_plaintext_reasoning_is_replayed_once_without_trimming_history() {
+    for class in [None, Some("openrouter")] {
+        let server = MockServer::start().await;
+        let mut reply: Value =
+            serde_json::from_str(include_str!("fixtures/openrouter_reasoning_reply.json")).unwrap();
+        let text = "Synthetic identical prior reasoning.";
+        let msg = &mut reply["choices"][0]["message"];
+        msg["reasoning"] = json!(text);
+        msg["reasoning_content"] = json!(text);
+        msg["reasoning_details"] =
+            json!([{"type":"reasoning.text", "text":text, "format":"unknown", "index":0}]);
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let model = build_model(ModelBuildOpts {
+            model_name: Some("openai/deepseek/deepseek-v4.1-flash".into()),
+            model_class: class.map(str::to_owned),
+            base_url: Some(server.uri()),
+            api_key: Some("synthetic".into()),
+            cost_tracking: Some("ignore_errors".into()),
+            max_retries: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut history = vec![model.format_message("user", "synthetic task")];
+        for _ in 0..3 {
+            let message = model.query(&history).await.unwrap();
+            let observations = model
+                .format_observation_messages(
+                    message.extra.actions.as_ref().unwrap(),
+                    &[CommandOutput {
+                        output: "synthetic".into(),
+                        ..Default::default()
+                    }],
+                    &Default::default(),
+                )
+                .unwrap();
+            assert!(
+                message.rest.contains_key("reasoning_details"),
+                "saved audit data is unchanged"
+            );
+            history.push(message);
+            history.extend(observations);
+        }
+        let requests = server.received_requests().await.unwrap();
+        let third: Value = serde_json::from_slice(&requests[2].body).unwrap();
+        let assistants: Vec<_> = third["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["role"] == "assistant")
+            .collect();
+        assert_eq!(assistants.len(), 2);
+        for message in assistants {
+            assert_eq!(message["reasoning_content"], text);
+            assert!(message.get("reasoning").is_none());
+            assert!(message.get("reasoning_details").is_none());
+        }
+    }
 }

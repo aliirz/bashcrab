@@ -246,6 +246,54 @@ impl Message {
     }
 }
 
+/// Replay identical plaintext reasoning once. Keep signed, encrypted, unknown,
+/// or different reasoning blocks intact; never trim earlier turns from history.
+pub(crate) fn deduplicate_reasoning(message: &mut Value) {
+    if message["role"] != "assistant" {
+        return;
+    }
+    let Some(map) = message.as_object_mut() else {
+        return;
+    };
+    let text = map
+        .get("reasoning_content")
+        .and_then(Value::as_str)
+        .or_else(|| map.get("reasoning").and_then(Value::as_str))
+        .map(str::to_owned);
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return;
+    };
+    map.entry("reasoning_content")
+        .or_insert_with(|| Value::String(text.clone()));
+    if map.get("reasoning").and_then(Value::as_str) == Some(&text) {
+        map.remove("reasoning");
+    }
+    let redundant = map
+        .get("reasoning_details")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            !blocks.is_empty()
+                && blocks.iter().all(|block| {
+                    block["type"] == "reasoning.text"
+                        && block["format"] == "unknown"
+                        && block["text"].is_string()
+                        && block.as_object().is_some_and(|fields| {
+                            fields.keys().all(|key| {
+                                matches!(key.as_str(), "type" | "format" | "index" | "text")
+                            })
+                        })
+                })
+                && blocks
+                    .iter()
+                    .filter_map(|b| b["text"].as_str())
+                    .collect::<String>()
+                    == text
+        });
+    if redundant {
+        map.remove("reasoning_details");
+    }
+}
+
 fn tool_arguments_display_text(arguments: &Value) -> String {
     let parsed = arguments
         .as_str()
