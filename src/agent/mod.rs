@@ -1505,7 +1505,7 @@ fn parse_timeout_seconds(raw: &str) -> Option<u64> {
 }
 
 fn hard_stop_seconds(limit: u64) -> u64 {
-    if limit >= 60 {
+    if limit > 60 {
         limit.saturating_sub((limit / 20).clamp(5, 30))
     } else {
         limit
@@ -2110,7 +2110,10 @@ mod tests {
         // At 50% (50s elapsed of 100s), half-time nudge fires once.
         agent.start = Instant::now() - std::time::Duration::from_secs(50);
         let half_note = agent.take_time_budget_note().unwrap();
-        assert!(half_note.contains("Halfway through your time budget"), "{half_note}");
+        assert!(
+            half_note.contains("Halfway through your time budget"),
+            "{half_note}"
+        );
         let after_half = agent.take_time_budget_note().unwrap();
         assert!(!after_half.contains("Halfway"), "{after_half}");
 
@@ -2148,12 +2151,12 @@ mod tests {
             cfg,
             Box::new(TestUi(Arc::clone(&ui_state))),
         );
-        // Simulate 870s elapsed (hard_stop_seconds(900) == 870).
+        // Simulate 871s elapsed (hard_stop_seconds(900) == 870).
         agent.start = Instant::now() - std::time::Duration::from_secs(871);
-        let result = agent.run("long task").await.unwrap();
-        assert_eq!(
-            result.get("exit_status").map(String::as_str),
-            Some("TimeExceeded")
+        let err = agent.step().await.unwrap_err();
+        assert!(
+            matches!(err, AgentFlowError::TimeExceeded { .. }),
+            "expected TimeExceeded, got {err:?}"
         );
     }
 }
