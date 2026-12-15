@@ -263,8 +263,11 @@ pub(crate) fn deduplicate_reasoning(message: &mut Value) {
     let Some(text) = text.filter(|text| !text.is_empty()) else {
         return;
     };
-    map.entry("reasoning_content")
-        .or_insert_with(|| Value::String(text.clone()));
+    if map.get("reasoning_content").is_none_or(Value::is_null) {
+        map.insert("reasoning_content".into(), Value::String(text.clone()));
+    } else if !map["reasoning_content"].is_string() {
+        return;
+    }
     if map.get("reasoning").and_then(Value::as_str) == Some(&text) {
         map.remove("reasoning");
     }

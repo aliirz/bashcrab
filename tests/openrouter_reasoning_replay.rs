@@ -189,7 +189,12 @@ async fn duplicated_plaintext_reasoning_is_replayed_once_without_trimming_histor
         let text = "Synthetic identical prior reasoning.";
         let msg = &mut reply["choices"][0]["message"];
         msg["reasoning"] = json!(text);
-        msg["reasoning_content"] = json!(text);
+        // Some compatible gateways emit null alongside the reasoning alias.
+        msg["reasoning_content"] = if class.is_none() {
+            Value::Null
+        } else {
+            json!(text)
+        };
         msg["reasoning_details"] =
             json!([{"type":"reasoning.text", "text":text, "format":"unknown", "index":0}]);
         Mock::given(method("POST"))
