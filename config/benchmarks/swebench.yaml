@@ -34,6 +34,7 @@ agent:
     3. Edit the source code to resolve the issue
     4. Verify your fix works by running your script again
     5. Test edge cases to ensure your fix is robust
+    6. Before submitting, restate the task's explicit acceptance criteria (exact file paths, thresholds, and tool flags) and verify each one using the exact method the task specifies — never a proxy or different flags. Only then submit.
 
     ## Command Execution Rules
 
