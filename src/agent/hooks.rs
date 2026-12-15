@@ -171,6 +171,9 @@ pub trait UiSink: Send {
 
     fn set_conversation(&mut self, _enabled: bool) {}
     fn show_answer(&mut self, _answer: &str) {}
+    fn session_notice(&mut self, text: &str) {
+        eprintln!("{}", display::sanitize_terminal_text(text));
+    }
     fn begin_work(&mut self) {}
     fn end_work(&mut self) {}
     fn take_steering(&mut self) -> Vec<String> {
