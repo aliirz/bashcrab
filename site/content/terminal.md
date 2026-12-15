@@ -40,7 +40,7 @@ Use `/settings compact` for a one-line footer or `/settings full` to bring back 
 3. Inside the viewer, press **/**, type `git status` and press **Enter**. Press **n** for the next match. Use the arrow keys or Page Up and Page Down to scroll.
 4. Press **Esc** to return to the prompt. If you are typing a search, the first Esc cancels the search.
 
-Opening this view never reruns a command. Type the search **inside** the viewer. For example, run `/commands` first, then search for `pytest` with **/**. It keeps the latest 64 calls and up to 64 KiB of recent text per call. If you see **No commands yet**, run a command or ask Bashcrab to inspect the project first. For the most recent output, `/output` also opens the Ctrl+O viewer.
+Opening this view never reruns a command. Type the search **inside** the viewer. For example, run `/commands` first, then search for `pytest` with **/**. The viewer keeps the latest 64 calls and up to 64 KiB of recent text per call. If you see **No commands yet**, run a command or ask Bashcrab to inspect the project first. For the most recent output, `/output` also opens the Ctrl+O viewer.
 
 ## Review a diff
 
