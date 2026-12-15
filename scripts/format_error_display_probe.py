@@ -38,7 +38,9 @@ with tempfile.TemporaryDirectory() as tmp:
                 try:
                     screen = child.done()
                     assert 'model reply format error (1/3); asking the model to retry' in screen, screen
-                    assert '\x1b[2m' in screen, screen
+                    # Secondary label style (xterm grey 243), not ANSI dim — dim fails on light themes.
+                    assert '\x1b[38;5;243m' in screen, screen
+                    assert '\x1b[2m' not in screen, screen
                     assert 'Every response MUST' not in screen and 'general guidance' not in screen, screen
                     clean = re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', screen)
                     headers = list(re.finditer(r'── step (\d+) · \$(\d+\.\d+) ·', clean))
@@ -61,6 +63,6 @@ with tempfile.TemporaryDirectory() as tmp:
                     if errors == 3:
                         assert 'model reply format error (3/3); stopping' in screen, screen
                     child.assert_restored()
-                    print(f'PASS {frontend} {errors} errors: per-call headers/costs, dim notice, exact retry bytes, unchanged exit')
+                    print(f'PASS {frontend} {errors} errors: per-call headers/costs, secondary notice, exact retry bytes, unchanged exit')
                 finally: child.close()
     finally: server.shutdown()

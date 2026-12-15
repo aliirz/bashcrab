@@ -39,8 +39,8 @@ Text sent while the agent works is queued for its next request.
 
 ## Output and shell
 
-{{ video(name="long-output", width=1200, height=654, alt="Verbose pytest output shows its last 20 lines. The user presses Ctrl+O and all lines show. Then the user runs !git diff --stat, and bashcrab prints the result at once.", caption="`!git diff --stat` runs without a model call.") }}
+{{ video(name="long-output", width=1200, height=654, alt="Verbose pytest output shows its last 8 lines. The user presses Ctrl+O and all lines show. Then the user runs !git diff --stat, and bashcrab prints the result at once.", caption="`!git diff --stat` runs without a model call.") }}
 
-Output shows its last 20 lines. `!cmd` runs a command and adds its output to the conversation. `!!cmd` keeps both out. Neither calls the model.
+Output shows its last 8 lines. `!cmd` runs a command and adds its output to the conversation. `!!cmd` keeps both out. Neither calls the model.
 
 {{ figure(src="/img/long-output-expanded.png", term=true, width="2400", height="1308", alt="The expanded pytest output ends with 91 passed and the hint: ctrl+o to collapse. The answer from the model follows.", caption="After Ctrl+O.") }}

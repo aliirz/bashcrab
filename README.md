@@ -84,7 +84,7 @@ Assistant replies appear in ordinary scrollback. The final answer returns to the
 
 Local interactive runs show command progress and a unified diff of small text-file edits in the current Git worktree. The diff compares files immediately before and after the approved command, not against `HEAD`, so prior local edits do not appear as new changes. Bashcrab skips incomplete snapshots, symlinks, binary files and sensitive paths; it does not inspect the host repo for container or remote commands.
 
-Interactive command output shows the last 20 lines; Ctrl+O expands it. Piped runs do not write a separate screen-output file. Set `NO_COLOR=1` to disable colour.
+Interactive command output shows the last 8 lines; Ctrl+O expands it. Body text uses the terminal default foreground so light and dark themes stay readable. Piped runs do not write a separate screen-output file. Set `NO_COLOR=1` to disable colour.
 
 ## Config
 
@@ -170,7 +170,7 @@ Commands appear in scrollback before approval. Enter runs, a reply rejects, `a` 
 
 While a request or command runs, Enter queues steering for the next model call. Alt+Up recalls the last queued message. Esc/Ctrl+C interrupts and restores pending input. `!command` runs bash and includes its output in the conversation; `!!command` keeps both the command and its output out of model context. These commands do not make model calls. `/model`, `/yolo`, `/confirm` and `/quit` remain available.
 
-Long output shows its last 20 lines. Ctrl+O expands or collapses the latest output. The status line is transient; benchmark configs, pipes and `run` retain their existing line interface.
+Long output shows its last 8 lines. Ctrl+O expands or collapses the latest output. The status line is transient; benchmark configs, pipes and `run` retain their existing line interface.
 
 ## Comparison with mini-swe-agent
 

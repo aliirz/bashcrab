@@ -196,7 +196,7 @@ impl DefaultAgent {
         if let Some(summary) = context.summary() {
             eprintln!(
                 "{}",
-                display::paint(caps, "2", &display::sanitize_terminal_text(&summary))
+                display::secondary(caps, &display::sanitize_terminal_text(&summary))
             );
         }
         self.project_context = context.render();

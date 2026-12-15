@@ -122,8 +122,12 @@ def run():
         try:
             ready_after(child, 'Synthetic answer complete.')
             screen = clean(child.output)
-            assert '20 earlier lines' in screen and 'full output:' not in screen
+            assert '32 earlier lines' in screen and 'full output:' not in screen
             assert '  SYNTHETIC-LINE-1\r' not in screen
+            assert '  SYNTHETIC-LINE-32\r' not in screen
+            assert '  SYNTHETIC-LINE-33\r' in screen or 'SYNTHETIC-LINE-33' in screen
+            # Body output must not use ANSI dim (fails on light themes).
+            assert b'\x1b[2m' not in child.output
             mark = len(child.output); child.send(b'\x0f')
             child.wait('  SYNTHETIC-LINE-1', mark)
             mark = len(child.output); child.send(b'\x0f')
@@ -131,7 +135,7 @@ def run():
             finish(child)
             assert len(server.requests) == 2
         finally: child.close()
-        print('PASS last-20 output preview, Ctrl+O expansion/collapse, no path noise')
+        print('PASS last-8 output preview, Ctrl+O expansion/collapse, no path noise, no dim body')
 
         marker = root / 'must-not-run'
         child = launch([f'touch {marker}'], ['-t', 'start'])
