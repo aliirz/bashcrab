@@ -316,6 +316,9 @@ impl LitellmModel {
         let mut prepared = Vec::new();
         for m in messages.iter().filter(|m| m.role != "exit") {
             let mut obj = m.to_api_value();
+            if self.uses_openai_shaped_history() {
+                crate::model::deduplicate_reasoning(&mut obj);
+            }
             if !self.config.multimodal_regex.is_empty() {
                 obj = expand_multimodal_content(obj, &self.config.multimodal_regex)
                     .map_err(BashcrabError::Model)?;
