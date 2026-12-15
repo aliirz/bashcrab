@@ -42,7 +42,7 @@ pub use slash::{
 use crate::config::AgentSection;
 use crate::env::Environment;
 use crate::error::{AgentFlowError, BashcrabError, Result};
-use crate::model::{Action, Message, MessageContent, MessageExtra, Model};
+use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra, Model};
 use crate::template::strict_env;
 use crate::trajectory::Trajectory;
 use regex::Regex;
@@ -1159,6 +1159,21 @@ impl DefaultAgent {
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
                     self.emit_change_diff(&command, snapshot_before, snapshot_after);
+                    // A submit queued in the same turn cannot have taken the
+                    // installer timeout into account. Return the observations
+                    // first, without running any privileged repair ourselves.
+                    if actions
+                        .iter()
+                        .zip(&outputs)
+                        .any(|(action, output)| interrupted_package_command(action, output))
+                    {
+                        outputs.push(CommandOutput {
+                            returncode: -1,
+                            output: "Submission deferred. Check the interrupted installation, then submit in a separate call.".into(),
+                            ..Default::default()
+                        });
+                        break;
+                    }
                     let submission = messages
                         .first()
                         .and_then(|m| m.extra.submission.clone())
@@ -1314,7 +1329,7 @@ impl DefaultAgent {
     fn add_observation_messages(
         &mut self,
         actions: &[crate::model::Action],
-        outputs: &[crate::model::CommandOutput],
+        outputs: &[CommandOutput],
     ) -> std::result::Result<(), AgentFlowError> {
         // Let each model formatter decide how to represent unexecuted actions:
         // tool-call models pad them; text models emit only completed outputs.
@@ -1334,9 +1349,7 @@ impl DefaultAgent {
                 append_observation_note(message, &note);
                 message.extra.raw_output = Some(output.output.clone());
             }
-            if output.extra.get("exception_type").and_then(Value::as_str) == Some("TimeoutExpired")
-                && package_manager_command(&action.command)
-            {
+            if interrupted_package_command(action, output) {
                 append_observation_note(message, "Package-manager command was cut off. Wait for any running installer to release the lock. Never delete lock files. Check `dpkg --audit` before submitting. If interrupted, run `dpkg --configure -a` with a sufficient timeout, then verify the audit is clean.");
             }
         }
@@ -1600,13 +1613,16 @@ fn format_time_budget_milestone_note(
     note
 }
 
-fn package_manager_command(command: &str) -> bool {
+fn interrupted_package_command(action: &Action, output: &CommandOutput) -> bool {
+    if output.extra.get("exception_type").and_then(Value::as_str) != Some("TimeoutExpired") {
+        return false;
+    }
     static PACKAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PACKAGE
         .get_or_init(|| {
             regex::Regex::new(r"(?:^|[\s;&|])(?:/[\w./-]+/)?(?:apt-get|apt|dpkg)(?:\s|$)").unwrap()
         })
-        .is_match(command)
+        .is_match(&action.command)
 }
 
 fn append_observation_note(msg: &mut Message, note: &str) {

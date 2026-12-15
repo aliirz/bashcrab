@@ -367,7 +367,8 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"",
-                "tool_calls":[action("install",command.as_str()),action("next","echo next")]}}],
+                "tool_calls":[action("install",command.as_str()),action("next","echo next"),
+                    action("early","echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo premature")]}}],
             "usage":{"cost":0.001}
         })))
         .up_to_n_times(1)
@@ -375,7 +376,7 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
         .await;
     Mock::given(method("POST"))
         .respond_with(toolcall_response(
-            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo checked",
             "submit",
             0.001,
         ))
@@ -386,11 +387,13 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
         local_env(dir.path()),
         agent_config(None),
     );
-    agent
+    let result = agent
         .run("exercise package timeout recovery")
         .await
         .unwrap();
+    assert_eq!(result["submission"].trim(), "checked");
     let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
     let next: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
     let messages = next["messages"].as_array().unwrap();
     let output = |id: &str| {
@@ -401,7 +404,9 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
     assert!(output("install").contains("unpacking"));
     assert!(output("install").contains("dpkg --configure -a"));
     assert!(output("install").contains("dpkg --audit"));
+    assert!(output("next").contains("next"));
     assert!(!output("next").contains("dpkg"));
+    assert!(output("early").contains("Submission deferred"));
 }
 
 #[test]
