@@ -13,7 +13,9 @@ use std::{
     time::Duration,
 };
 use unicode_width::UnicodeWidthChar;
-const COMMANDS: &[&str] = &["/model", "/yolo", "/confirm", "/help", "/output", "/quit"];
+mod external;
+mod layout;
+mod picker;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
@@ -23,6 +25,30 @@ pub enum Input {
     Expand,
     RecallQueued,
     Cancel,
+}
+
+#[derive(Clone, Copy)]
+enum Approval {
+    Run,
+    Edit,
+    Reject,
+}
+
+impl Approval {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Run => "Run once",
+            Self::Edit => "Edit command",
+            Self::Reject => "Reject with feedback",
+        }
+    }
+    fn input(self) -> Input {
+        match self {
+            Self::Run => Input::Submit(String::new()),
+            Self::Edit => Input::Submit("e".into()),
+            Self::Reject => Input::Cancel,
+        }
+    }
 }
 
 pub struct Editor {
@@ -37,8 +63,23 @@ pub struct Editor {
     scratch: String,
     search: Option<String>,
     search_original: String,
-    completion_prefix: Option<String>,
-    completion_index: usize,
+    selection: usize,
+    navigated: bool,
+    dismissed: bool,
+    paths: std::cell::OnceCell<Vec<String>>,
+    fold: Option<std::ops::Range<usize>>,
+    notice: Option<String>,
+    pub overlay: Vec<String>,
+    pub commands: Vec<(&'static str, &'static str)>,
+    pub activity: String,
+    pub pending: Vec<String>,
+    pub yolo: bool,
+    pub allow_edit: bool,
+    /// Raw shell commands must stay visible even on multiline paste.
+    pub editing_command: bool,
+    pub(crate) restoring: bool,
+    pub follow_up: bool,
+    images: Vec<(String, String)>,
     pub status: String,
     pub approval: bool,
     pub approval_shortcuts: bool,
@@ -61,9 +102,9 @@ impl Editor {
 
     fn state(text: String, status: String) -> Self {
         let (width, height) = crossterm::terminal::size().unwrap_or((80, 24));
-        Self {
-            cursor: text.len(),
-            text,
+        let mut editor = Self {
+            cursor: 0,
+            text: String::new(),
             rows: 0,
             cursor_row: 0,
             width: if width == 0 {
@@ -83,14 +124,30 @@ impl Editor {
             scratch: String::new(),
             search: None,
             search_original: String::new(),
-            completion_prefix: None,
-            completion_index: 0,
+            selection: 0,
+            navigated: false,
+            dismissed: false,
+            paths: Default::default(),
+            fold: None,
+            notice: None,
+            overlay: Vec::new(),
+            commands: picker::COMMANDS.to_vec(),
+            activity: String::new(),
+            pending: Vec::new(),
+            yolo: status.contains("YOLO"),
+            allow_edit: true,
+            editing_command: false,
+            restoring: false,
+            follow_up: false,
+            images: Vec::new(),
             status,
             approval: false,
             approval_shortcuts: false,
             caps: DisplayCaps::detect(),
             active: false,
-        }
+        };
+        editor.replace(text);
+        editor
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
@@ -119,83 +176,29 @@ impl Editor {
 
     pub fn draw(&mut self) -> io::Result<()> {
         self.clear()?;
-        let safe = sanitize_terminal_text(&self.text);
-        let mut rows = vec![String::from("> ")];
-        let mut col = 2;
-        let mut cursor = (0, 2);
-        for (i, c) in safe.char_indices() {
-            if i == self.cursor {
-                cursor = (rows.len() - 1, col);
-            }
-            if c == '\n' {
-                rows.push(String::from("· "));
-                col = 2;
-                continue;
-            }
-            let width = c.width().unwrap_or(0);
-            if col + width >= self.width {
-                rows.push(String::from("· "));
-                col = 2;
-            }
-            rows.last_mut().unwrap().push(c);
-            col += width;
-        }
-        if self.cursor >= safe.len() {
-            cursor = (rows.len() - 1, col);
-        }
-        if self.text.is_empty() {
-            // Placeholder uses secondary grey (not ANSI dim) so it stays
-            // readable on light themes while still reading as a hint.
-            rows[0].push_str(&crate::agent::display::secondary(
-                self.caps,
-                &fit_width(
-                    "Ask bashcrab to do something…",
-                    self.width.saturating_sub(3),
-                ),
-            ));
-        }
-        let visible = self.height.saturating_sub(2).max(1);
-        if rows.len() > visible {
-            let first = cursor.0.saturating_sub(visible - 1);
-            rows = rows.into_iter().skip(first).take(visible).collect();
-            cursor.0 -= first;
-        }
-        let status = if self.text.starts_with('/') && !self.text.contains(char::is_whitespace) {
-            let prefix = self.completion_prefix.as_deref().unwrap_or(&self.text);
-            COMMANDS
-                .iter()
-                .filter(|command| command.starts_with(prefix))
-                .copied()
-                .collect::<Vec<_>>()
-                .join(" · ")
-        } else if let Some(query) = &self.search {
-            format!("history: {query}")
-        } else {
-            self.status.clone()
-        };
-        if !status.is_empty() {
-            rows.push(crate::agent::display::secondary(
-                self.caps,
-                &fit_width(
-                    &sanitize_terminal_text(&status),
-                    self.width.saturating_sub(1),
-                ),
-            ));
-        }
+        let (rows, cursor) = self.layout();
         let mut out = io::stderr();
         write!(out, "{}", rows.join("\r\n"))?;
         if rows.len() - 1 > cursor.0 {
             write!(out, "\x1b[{}A", rows.len() - 1 - cursor.0)?;
         }
-        write!(out, "\r\x1b[{}C", cursor.1)?;
+        write!(out, "\r")?;
+        if cursor.1 > 0 {
+            write!(out, "\x1b[{}C", cursor.1)?;
+        }
         self.rows = rows.len();
         self.cursor_row = cursor.0;
         out.flush()
     }
 
     pub fn replace(&mut self, text: String) {
-        self.text = text;
+        self.selection = 0;
+        self.navigated = false;
+        self.dismissed = false;
+        self.fold = None;
+        self.text = self.fold_images(text);
         self.cursor = self.text.len();
+        self.images.retain(|(marker, _)| self.text.contains(marker));
     }
 
     fn insert(&mut self, text: &str) {
@@ -222,7 +225,7 @@ impl Editor {
 
     fn history_move(&mut self, up: bool) {
         if self.history_index.is_none() {
-            self.scratch = self.text.clone();
+            self.scratch = self.draft();
         }
         let next = if up {
             Some(
@@ -247,7 +250,24 @@ impl Editor {
 
     pub fn handle(&mut self, event: Event, working: bool) -> Option<Input> {
         match event {
-            Event::Paste(text) => self.insert(&text),
+            Event::Paste(text) => {
+                self.selection = 0;
+                self.dismissed = true;
+                if let Some(query) = &mut self.search {
+                    query.push_str(&sanitize_terminal_text(&text));
+                    self.preview_history();
+                } else {
+                    let start = self.cursor;
+                    self.insert(&text);
+                    if !self.approval
+                        && !self.editing_command
+                        && !self.text.trim_start().starts_with(['!', '/'])
+                        && (text.lines().count() > 6 || text.len() > 1024)
+                    {
+                        self.fold = Some(start..self.cursor);
+                    }
+                }
+            }
             Event::Resize(width, height) => {
                 self.width = (width as usize).max(8);
                 self.height = (height as usize).max(3);
@@ -261,36 +281,62 @@ impl Editor {
     fn key(&mut self, key: KeyEvent, working: bool) -> Option<Input> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
-        if let Some(query) = &mut self.search {
-            match key.code {
-                KeyCode::Esc => {
-                    self.search = None;
-                    self.replace(self.search_original.clone());
-                    return None;
-                }
-                KeyCode::Enter => {
-                    self.search = None;
-                    return None;
-                }
-                KeyCode::Backspace => {
-                    query.pop();
-                }
-                KeyCode::Char(c) if !ctrl => query.push(c),
-                _ => {}
-            }
-            let query = self.search.as_ref().unwrap();
-            if let Some(text) = self.history.iter().rev().find(|s| s.contains(query)) {
-                self.text = text.clone();
-                self.cursor = self.text.len();
-            }
+        self.notice = None;
+        self.follow_up = false;
+        if self.search.is_some() {
+            self.search_key(key);
             return None;
         }
-        if !matches!(key.code, KeyCode::Tab | KeyCode::Up | KeyCode::Down) {
-            self.completion_prefix = None;
+        if matches!(key.code, KeyCode::Up | KeyCode::Down) && !alt {
+            let count = if self.approving() {
+                self.approvals().len()
+            } else {
+                self.choices().len()
+            };
+            if count > 0 {
+                self.navigated = true;
+                self.step_selection(key.code == KeyCode::Up, count);
+                return None;
+            }
+        }
+        if key.code == KeyCode::Enter && key.modifiers.is_empty() {
+            if self.approving() {
+                let choice = self.approvals().get(self.selection).copied()?;
+                self.selection = 0;
+                return Some(choice.input());
+            }
+            // A highlighted prefix is a local completion. Never accidentally
+            // send it as a question or turn a prefix into an approval switch.
+            if !self.approval
+                && !self.editing_command
+                && !self.dismissed
+                && self.text.starts_with('/')
+                && !self.text.contains(char::is_whitespace)
+                && !matches!(
+                    self.text.as_str(),
+                    "/h" | "/m" | "/c" | "/y" | "/u" | "/exit"
+                )
+                && !self.commands.iter().any(|(cmd, _)| *cmd == self.text)
+                && self.choose()
+            {
+                return None;
+            }
+            if !self.dismissed && (self.navigated || self.text == "/") && self.choose() {
+                return None;
+            }
+        }
+        if key.code != KeyCode::Tab {
+            self.navigated = false;
+            self.selection = 0;
+            self.dismissed = false;
+        }
+        if !matches!(key.code, KeyCode::Char(_) if !ctrl) {
+            self.fold = None;
         }
         match key.code {
             KeyCode::Char(c @ ('a' | 'e'))
                 if self.approval_shortcuts
+                    && (c != 'e' || self.allow_edit)
                     && !working
                     && self.text.is_empty()
                     && key.modifiers.is_empty() =>
@@ -316,13 +362,27 @@ impl Editor {
                     Input::Exit
                 })
             }
+            KeyCode::Char('f') if ctrl && working && !self.approval => {
+                self.follow_up = true;
+                return self.submit();
+            }
+            KeyCode::Char('v')
+                if ctrl
+                    && !self.approval
+                    && !self.editing_command
+                    && !self.text.trim_start().starts_with(['!', '/'])
+                    && std::env::var("BASHCRAB_IMAGE_PASTE").as_deref() == Ok("1") =>
+            {
+                self.paste_image();
+            }
             KeyCode::Char('o') if ctrl => return Some(Input::Expand),
             KeyCode::Char('r') if ctrl => {
                 self.search_original = self.text.clone();
                 self.search = Some(String::new());
+                self.preview_history();
             }
             KeyCode::Up if alt => return Some(Input::RecallQueued),
-            KeyCode::Up | KeyCode::Down if self.text.starts_with('/') => self.complete(),
+
             KeyCode::Enter
                 if key
                     .modifiers
@@ -338,9 +398,7 @@ impl Editor {
                 self.insert("\n");
             }
             KeyCode::Enter => {
-                let text = std::mem::take(&mut self.text);
-                self.cursor = 0;
-                return Some(Input::Submit(text));
+                return self.submit();
             }
             KeyCode::Left => self.cursor = self.previous(),
             KeyCode::Right => self.cursor = self.next(),
@@ -382,8 +440,9 @@ impl Editor {
             KeyCode::Char('w') if ctrl => {
                 let before = self.text[..self.cursor].trim_end();
                 let i = before
-                    .rfind(char::is_whitespace)
-                    .map(|i| i + 1)
+                    .rmatch_indices(char::is_whitespace)
+                    .next()
+                    .map(|(i, c)| i + c.len())
                     .unwrap_or(0);
                 self.text.replace_range(i..self.cursor, "");
                 self.cursor = i;
@@ -407,25 +466,84 @@ impl Editor {
         None
     }
 
-    fn complete(&mut self) {
-        if self.text.starts_with('/') {
-            if self.completion_prefix.is_none() {
-                self.completion_prefix = Some(self.text.clone());
-                self.completion_index = 0;
-            }
-            let matches: Vec<_> = COMMANDS
+    fn submit(&mut self) -> Option<Input> {
+        if (self.editing_command || self.text.trim_start().starts_with(['!', '/']))
+            && self
+                .images
                 .iter()
-                .filter(|c| c.starts_with(self.completion_prefix.as_deref().unwrap()))
-                .collect();
-            if !matches.is_empty() {
-                self.replace(matches[self.completion_index % matches.len()].to_string());
-                self.completion_index += 1;
+                .any(|(marker, _)| self.text.contains(marker))
+        {
+            self.notice = Some("Remove PNG attachments before running a command".into());
+            return None;
+        }
+        let text = self.draft();
+        self.replace(String::new());
+        Some(Input::Submit(text))
+    }
+
+    fn approving(&self) -> bool {
+        self.approval && self.approval_shortcuts && self.text.is_empty() && self.search.is_none()
+    }
+
+    fn approvals(&self) -> &'static [Approval] {
+        use Approval::*;
+        if self.allow_edit {
+            &[Run, Edit, Reject]
+        } else {
+            &[Run, Reject]
+        }
+    }
+
+    fn preview_history(&mut self) {
+        self.text = self
+            .choices()
+            .get(self.selection)
+            .map(|choice| choice.value.clone())
+            .unwrap_or_else(|| self.search_original.clone());
+        self.cursor = self.text.len();
+    }
+
+    fn search_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let count = self.choices().len();
+        let query = self.search.as_mut().unwrap();
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('c') if ctrl || key.code == KeyCode::Esc => {
+                self.search = None;
+                self.replace(self.search_original.clone());
+                return;
             }
-        } else if self.text.starts_with('!') {
+            KeyCode::Enter | KeyCode::Tab => {
+                self.search = None;
+                self.selection = 0;
+                return;
+            }
+            KeyCode::Backspace => {
+                query.pop();
+                self.selection = 0;
+            }
+            KeyCode::Char(c) if !ctrl => {
+                query.push(c);
+                self.selection = 0;
+            }
+            KeyCode::Up => self.step_selection(true, count),
+            KeyCode::Down => self.step_selection(false, count),
+            KeyCode::Char('r') if ctrl => self.step_selection(false, count),
+            _ => {}
+        }
+        self.preview_history();
+    }
+
+    fn complete(&mut self) {
+        if !self.text.starts_with('!') {
+            self.dismissed = false;
+            self.choose();
+        } else {
             let start = self
                 .text
-                .rfind(char::is_whitespace)
-                .map(|i| i + 1)
+                .rmatch_indices(char::is_whitespace)
+                .next()
+                .map(|(i, c)| i + c.len())
                 .unwrap_or(self.text.len());
             let word = &self.text[start..];
             let path = std::path::Path::new(word);
@@ -448,8 +566,11 @@ impl Editor {
                         dir.join(name)
                     };
                     let suffix = if found[0].path().is_dir() { "/" } else { "" };
-                    self.text
-                        .replace_range(start.., &format!("{}{suffix}", path.display()));
+                    let value = format!("{}{suffix}", path.display());
+                    if sanitize_terminal_text(&value) != value || value.contains('\n') {
+                        return;
+                    }
+                    self.text.replace_range(start.., &value);
                     self.cursor = self.text.len();
                 }
             }
@@ -460,9 +581,25 @@ impl Editor {
         if !event::poll(Duration::ZERO)? {
             return Ok(None);
         }
-        let result = self.handle(event::read()?, working);
+        let ev = event::read()?;
+        if !working
+            && !self.approval
+            && self.search.is_none()
+            && matches!(ev,Event::Key(key) if key.kind!=KeyEventKind::Release && key.code==KeyCode::Char('g') && key.modifiers.contains(KeyModifiers::CONTROL))
+        {
+            self.open_external()?;
+            self.draw()?;
+            return Ok(None);
+        }
+        let result = self.handle(ev, working);
         if let Some(Input::Submit(text)) = &result {
-            crate::prompt_user::record_history(text);
+            if !self.approval
+                && !self.editing_command
+                && !text.trim_start().starts_with("!!")
+                && !text.contains("<MSWEA_MULTIMODAL_CONTENT>")
+            {
+                crate::prompt_user::record_history(text);
+            }
         }
         self.draw()?;
         Ok(result)
@@ -501,96 +638,4 @@ fn fit_width(text: &str, width: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn key(code: KeyCode, mods: KeyModifiers) -> Event {
-        Event::Key(KeyEvent::new(code, mods))
-    }
-    #[test]
-    fn approval_shortcuts_only_apply_to_empty_drafts() {
-        let mut e = Editor::state(String::new(), String::new());
-        e.approval_shortcuts = true;
-        for c in ['a', 'e'] {
-            assert_eq!(
-                e.handle(key(KeyCode::Char(c), KeyModifiers::NONE), false),
-                Some(Input::Submit(c.to_string()))
-            );
-        }
-        e.handle(Event::Paste("add a test".into()), false);
-        e.handle(key(KeyCode::Char('e'), KeyModifiers::NONE), false);
-        assert_eq!(
-            e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false),
-            Some(Input::Submit("add a teste".into()))
-        );
-        e.approval_shortcuts = false;
-        assert_eq!(
-            e.handle(key(KeyCode::Char('y'), KeyModifiers::NONE), false),
-            None
-        );
-        assert_eq!(
-            e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false),
-            Some(Input::Submit("y".into()))
-        );
-    }
-
-    #[test]
-    fn width_and_editing_preserve_utf8_and_terminal_controls_are_removed() {
-        assert_eq!(fit_width("猫ab", 3), "猫a");
-        let mut e = Editor::state("café猫".into(), String::new());
-        e.handle(key(KeyCode::Backspace, KeyModifiers::NONE), false);
-        assert_eq!(e.text, "café");
-        e.handle(key(KeyCode::Char('a'), KeyModifiers::CONTROL), false);
-        e.handle(Event::Paste("first\n".into()), false);
-        assert_eq!(e.text, "first\ncafé");
-        e.approval = true;
-        assert_eq!(
-            e.handle(key(KeyCode::Esc, KeyModifiers::NONE), false),
-            Some(Input::Cancel)
-        );
-        e.history = vec!["old question".into()];
-        e.replace(String::new());
-        e.handle(key(KeyCode::Up, KeyModifiers::NONE), false);
-        assert_eq!(e.text, "old question");
-        e.replace("/conf".into());
-        e.handle(key(KeyCode::Tab, KeyModifiers::NONE), false);
-        assert_eq!(e.text, "/confirm");
-        e.replace("draft".into());
-        e.handle(key(KeyCode::Char('r'), KeyModifiers::CONTROL), false);
-        e.handle(key(KeyCode::Char('o'), KeyModifiers::NONE), false);
-        assert_eq!(e.text, "old question");
-        e.handle(key(KeyCode::Esc, KeyModifiers::NONE), false);
-        assert_eq!(e.text, "draft");
-    }
-
-    #[test]
-    fn submit_newlines_paste_clear_and_exit() {
-        let mut e = Editor::state(String::new(), String::new());
-        e.handle(Event::Paste("first\nsecond\nthird".into()), false);
-        assert_eq!(e.text, "first\nsecond\nthird");
-        assert_eq!(
-            e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false),
-            Some(Input::Submit("first\nsecond\nthird".into()))
-        );
-        for (code, mods) in [
-            (KeyCode::Enter, KeyModifiers::SHIFT),
-            (KeyCode::Enter, KeyModifiers::ALT),
-            (KeyCode::Char('j'), KeyModifiers::CONTROL),
-        ] {
-            assert_eq!(e.handle(key(code, mods), false), None);
-        }
-        assert_eq!(e.text, "\n\n\n");
-        e.replace("line\\".into());
-        e.handle(key(KeyCode::Enter, KeyModifiers::NONE), false);
-        assert_eq!(e.text, "line\n");
-        e.handle(key(KeyCode::Char('c'), KeyModifiers::CONTROL), false);
-        assert!(e.text.is_empty());
-        assert_eq!(
-            e.handle(key(KeyCode::Char('d'), KeyModifiers::CONTROL), false),
-            Some(Input::Exit)
-        );
-        assert_eq!(
-            e.handle(key(KeyCode::Esc, KeyModifiers::NONE), true),
-            Some(Input::Interrupt)
-        );
-    }
-}
+mod tests;

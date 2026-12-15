@@ -46,7 +46,14 @@ pub(super) fn reply(error: &AgentFlowError) -> Option<Message> {
         return None;
     };
     let text = message.content_str();
-    if text.trim().is_empty() || text.contains("```mswea_bash_command") {
+    // An inline, closed reference to the fence name is documentation, not
+    // an attempted action. Keep rejecting actual and unfinished action blocks.
+    if text.trim().is_empty()
+        || text
+            .split("```mswea_bash_command")
+            .skip(1)
+            .any(|tail| !tail.starts_with("```"))
+    {
         return None;
     }
     if let Some(MessageContent::Blocks(blocks)) = &message.content {
@@ -86,6 +93,20 @@ mod tests {
         assert!(message.extra.response.unwrap()["choices"][0]
             .get("message")
             .is_none());
+    }
+
+    #[test]
+    fn documentation_can_name_the_fence_inline() {
+        let text = "Use fenced ```mswea_bash_command``` in text mode.";
+        let answer = reply(&error(json!(text), "stop", Value::Null)).unwrap();
+        assert_eq!(answer.content_str(), text);
+        assert!(answer.extra.actions.unwrap().is_empty());
+        assert!(reply(&error(
+            json!(format!("{text}\n```mswea_bash_command\necho x\n```")),
+            "stop",
+            Value::Null
+        ))
+        .is_none());
     }
 
     #[test]

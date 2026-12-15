@@ -5,6 +5,62 @@
 //! primitives without going through [`crate::agent::PlainUi`].
 
 use std::io::IsTerminal;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+mod markdown;
+mod results;
+pub use results::{conversation_collapsed_output, conversation_intent_header};
+
+pub const THEMES: &[&str] = &["default", "ocean", "ember", "mono"];
+static THEME: AtomicUsize = AtomicUsize::new(0);
+
+/// Switch the active terminal's palette. Existing scrollback is immutable.
+pub fn set_theme(name: &str) -> bool {
+    let Some(index) = THEMES
+        .iter()
+        .position(|t| t.eq_ignore_ascii_case(name.trim()))
+    else {
+        return false;
+    };
+    THEME.store(index, Ordering::Relaxed);
+    true
+}
+
+pub fn theme() -> &'static str {
+    THEMES[THEME.load(Ordering::Relaxed)]
+}
+
+fn theme_code<'a>(name: &str, code: &'a str) -> Option<&'a str> {
+    // Preserve safety colours. Never interpolate arbitrary user-provided SGR.
+    match (name, code) {
+        ("mono", _) => None,
+        ("ocean", ACCENT) => Some("36"),
+        ("ocean", CYAN) => Some("34"),
+        ("ember", ACCENT) => Some("38;5;166"),
+        ("ember", CYAN) => Some("35"),
+        _ => Some(code),
+    }
+}
+
+pub fn accent(caps: DisplayCaps, text: &str) -> String {
+    paint(caps, ACCENT, text)
+}
+
+pub fn user_lines(text: &str, caps: DisplayCaps) -> Vec<String> {
+    sanitize_terminal_text(text)
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            let mark = match (caps.unicode, i == 0) {
+                (true, true) => "›",
+                (true, false) => "│",
+                (false, true) => ">",
+                (false, false) => "|",
+            };
+            format!("{} {}", accent(caps, mark), paint(caps, "1", line))
+        })
+        .collect()
+}
 
 /// Terminal capabilities used by the plain renderer.
 ///
@@ -91,7 +147,7 @@ const PROMPT_LEGACY: &str = "1;38;5;208";
 
 /// Wrap `text` in an SGR style unless colour is disabled.
 pub fn paint(caps: DisplayCaps, code: &str, text: &str) -> String {
-    if caps.color && !text.is_empty() {
+    if let Some(code) = theme_code(theme(), code).filter(|_| caps.color && !text.is_empty()) {
         format!("\x1b[{code}m{text}\x1b[0m")
     } else {
         text.to_string()
@@ -424,74 +480,7 @@ pub fn thought_lines(thought: &str, caps: DisplayCaps) -> Vec<String> {
 /// Render Markdown prose for terminal display (headings, bullets, bold, inline
 /// code, and fenced code blocks), preserving visible text when colour is off.
 pub fn markdown_lines(text: &str, caps: DisplayCaps) -> Vec<String> {
-    let clean = sanitize_terminal_text(text);
-    let mut out = Vec::new();
-    let mut in_fence = false;
-    for line in clean.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_fence = !in_fence;
-            out.push(secondary(caps, line));
-            continue;
-        }
-        if in_fence {
-            out.push(paint(caps, CYAN, line));
-            continue;
-        }
-        if trimmed.starts_with('#') && trimmed.trim_start_matches('#').starts_with(' ') {
-            out.push(paint(caps, "1", line));
-            continue;
-        }
-        let indent_len = line.len() - trimmed.len();
-        let indent = &line[..indent_len];
-        if let Some(rest) = trimmed
-            .strip_prefix("- ")
-            .or_else(|| trimmed.strip_prefix("* "))
-        {
-            let marker = if caps.unicode { "•" } else { "-" };
-            out.push(format!(
-                "{indent}{} {}",
-                paint(caps, CYAN, marker),
-                render_inline_markdown(rest, caps)
-            ));
-        } else {
-            out.push(render_inline_markdown(line, caps));
-        }
-    }
-    out
-}
-
-fn render_inline_markdown(line: &str, caps: DisplayCaps) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("**") {
-            if let Some(end) = after.find("**") {
-                out.push_str(&paint(caps, "1", &after[..end]));
-                rest = &after[end + 2..];
-                continue;
-            }
-        }
-        if let Some(after) = rest.strip_prefix('`') {
-            if let Some(end) = after.find('`') {
-                out.push_str(&paint(caps, CYAN, &after[..end]));
-                rest = &after[end + 1..];
-                continue;
-            }
-        }
-        let next_special = rest.find(['*', '`']).unwrap_or(rest.len());
-        if next_special == 0 {
-            let mut chars = rest.chars();
-            if let Some(ch) = chars.next() {
-                out.push(ch);
-            }
-            rest = chars.as_str();
-        } else {
-            out.push_str(&rest[..next_special]);
-            rest = &rest[next_special..];
-        }
-    }
-    out
+    markdown::render(&sanitize_terminal_text(text), caps, terminal_width())
 }
 
 /// A command is shown exactly once, before any approval prompt, with a gutter
@@ -1004,46 +993,6 @@ pub fn conversation_intent_line(command: &str, caps: DisplayCaps) -> String {
     conversation_intent_header(command, Some(0), false, None, caps)
 }
 
-/// Full header with exit meta / test summary when known.
-pub fn conversation_intent_header(
-    command: &str,
-    returncode: Option<i32>,
-    timed_out: bool,
-    output: Option<&str>,
-    caps: DisplayCaps,
-) -> String {
-    let intent = crate::agent::intent::classify_command(command);
-    let glyph = conversation_glyph(returncode, timed_out, caps);
-    let label = paint_intent_label(&intent.label(), caps);
-    let mut meta = String::new();
-    if let Some(code) = returncode {
-        if timed_out {
-            meta.push_str(&format!("  {}", secondary(caps, "timeout")));
-        } else if code != 0 {
-            meta.push_str(&format!(
-                "  {}",
-                paint(caps, ERROR, &format!("exit {code}"))
-            ));
-        }
-        if let Some(out) = output {
-            if intent.primary_kind() == crate::agent::intent::IntentKind::Test {
-                if let Some(summary) = crate::agent::intent::parse_test_summary(out) {
-                    meta.push_str(&format!("  {}", secondary(caps, &summary)));
-                }
-            } else if intent.primary_kind().is_exploring() {
-                let n = out.lines().count();
-                if n > 0 {
-                    meta.push_str(&format!(
-                        "  {}",
-                        secondary(caps, &format!("{n} line{}", if n == 1 { "" } else { "s" }))
-                    ));
-                }
-            }
-        }
-    }
-    format!("{glyph} {label}{meta}")
-}
-
 fn paint_intent_label(label: &str, caps: DisplayCaps) -> String {
     // Bold verb, accent target: "Read  path" / "Run  … · List  …"
     let mut parts = Vec::new();
@@ -1077,67 +1026,6 @@ pub fn conversation_preview_tail(
     }
 }
 
-/// Collapsed step body under the intent header (research P0-4).
-pub fn conversation_collapsed_output(
-    command: &str,
-    output: &str,
-    returncode: i32,
-    duration_ms: u64,
-    timed_out: bool,
-    caps: DisplayCaps,
-) -> Vec<String> {
-    let intent = crate::agent::intent::classify_command(command);
-    let mut lines = vec![conversation_intent_header(
-        command,
-        Some(returncode),
-        timed_out,
-        Some(output),
-        caps,
-    )];
-    let kind = intent.primary_kind();
-    // Edit: diff comes from DiffAvailable, not command stdout.
-    if kind == crate::agent::intent::IntentKind::Edit && returncode == 0 && !timed_out {
-        lines.push(secondary(
-            caps,
-            &format!("  {} · ctrl+o raw command", format_duration(duration_ms)),
-        ));
-        return lines;
-    }
-    let tail = conversation_preview_tail(kind, returncode, timed_out);
-    if tail == 0 {
-        lines.push(secondary(
-            caps,
-            &format!(
-                "  {} · ctrl+o raw command + output",
-                format_duration(duration_ms)
-            ),
-        ));
-        return lines;
-    }
-    let all: Vec<&str> = output.lines().collect();
-    let shown = tail.min(all.len());
-    let omitted = all.len().saturating_sub(shown);
-    if omitted > 0 {
-        lines.push(secondary(
-            caps,
-            &format!(
-                "  … {omitted} earlier line{} · {} · ctrl+o to expand",
-                if omitted == 1 { "" } else { "s" },
-                format_duration(duration_ms)
-            ),
-        ));
-    } else {
-        lines.push(secondary(
-            caps,
-            &format!("  {} · ctrl+o to expand", format_duration(duration_ms)),
-        ));
-    }
-    for line in &all[all.len().saturating_sub(shown)..] {
-        lines.push(format!("  {}", sanitize_terminal_text(line)));
-    }
-    lines
-}
-
 /// One line inside an Explored tree (`└ Search …` / `  Read …`).
 pub fn conversation_explored_child(
     command: &str,
@@ -1145,7 +1033,6 @@ pub fn conversation_explored_child(
     first: bool,
     caps: DisplayCaps,
 ) -> String {
-    let intent = crate::agent::intent::classify_command(command);
     let branch = if first {
         if caps.unicode {
             "└"
@@ -1155,32 +1042,14 @@ pub fn conversation_explored_child(
     } else {
         " "
     };
-    let mut label = intent.label();
-    if let Some(summary) = match intent.primary_kind() {
-        crate::agent::intent::IntentKind::Search => {
-            let n = output.lines().filter(|l| !l.is_empty()).count();
-            Some(format!("{n} match{}", if n == 1 { "" } else { "es" }))
-        }
-        crate::agent::intent::IntentKind::List => {
-            let n = output.lines().filter(|l| !l.is_empty()).count();
-            Some(format!("{n} entr{}", if n == 1 { "y" } else { "ies" }))
-        }
-        crate::agent::intent::IntentKind::Read => {
-            let n = output.lines().count();
-            if n > 0 {
-                Some(format!("{n} lines"))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    } {
-        label = format!("{label} · {summary}");
-    }
+    let label = crate::agent::intent::classify_command(command).label();
+    let n = output.lines().count();
+    let count = format!("{n} line{}", if n == 1 { "" } else { "s" });
     format!(
-        "  {} {}",
+        "  {} {}  {}",
         secondary(caps, branch),
-        paint_intent_label(&label, caps)
+        paint_intent_label(&sanitize_terminal_text(&label).replace('\n', " "), caps),
+        secondary(caps, &count)
     )
 }
 
@@ -1200,15 +1069,64 @@ pub fn conversation_explored_block(
         ));
         return lines;
     }
-    let failed = items.iter().any(|(_, _, code, timed)| *timed || *code != 0);
-    let glyph = conversation_glyph(Some(if failed { 1 } else { 0 }), false, caps);
-    let title = paint(caps, "1", "Explored");
-    let mut lines = vec![String::new(), format!("{glyph} {title}")];
-    for (i, (cmd, out, _, _)) in items.iter().enumerate() {
-        lines.push(conversation_explored_child(cmd, out, i == 0, caps));
+    let mut lines = vec![String::new()];
+    // A failed read must never disappear into a successful group.
+    if items.iter().any(|(_, _, code, timed)| *timed || *code != 0) {
+        for (cmd, out, code, timed) in items {
+            lines.extend(conversation_collapsed_output(
+                cmd, out, *code, 0, *timed, caps,
+            ));
+        }
+        return lines;
     }
-    lines.push(secondary(caps, "  ctrl+o lists every command"));
+    let glyph = conversation_glyph(Some(0), false, caps);
+    let title = paint(caps, "1", "Explored");
+    if items.len() > 3 {
+        let mut counts = [0; 3];
+        for (cmd, _, _, _) in items {
+            use crate::agent::intent::IntentKind::*;
+            for segment in crate::agent::intent::classify_command(cmd).segments {
+                match segment.kind {
+                    Read => counts[0] += 1,
+                    Search => counts[1] += 1,
+                    List => counts[2] += 1,
+                    _ => {}
+                }
+            }
+        }
+        let summary = counts
+            .into_iter()
+            .zip([
+                ("read", "reads"),
+                ("search", "searches"),
+                ("listing", "listings"),
+            ])
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, (one, many))| format!("{n} {}", if n == 1 { one } else { many }))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        lines.push(format!("{glyph} {title}  {}", secondary(caps, &summary)));
+    } else {
+        lines.push(format!("{glyph} {title}"));
+        for (i, (cmd, out, _, _)) in items.iter().enumerate() {
+            lines.push(conversation_explored_child(cmd, out, i == 0, caps));
+        }
+    }
     lines
+}
+
+fn expanded_body(command: &str, output: &str, caps: DisplayCaps) -> Vec<String> {
+    let intent = crate::agent::intent::classify_command(command);
+    let lang = intent
+        .segments
+        .first()
+        .filter(|seg| seg.kind == crate::agent::intent::IntentKind::Read)
+        .and_then(|seg| seg.target.split(':').next()?.rsplit_once('.'))
+        .map_or("", |(_, ext)| ext);
+    sanitize_terminal_text(output)
+        .lines()
+        .map(|line| format!("  {}", markdown::code_line(line, lang, caps)))
+        .collect()
 }
 
 /// Expanded conversation view: full `$ command`, then output, then collapse hint.
@@ -1218,11 +1136,7 @@ pub fn conversation_expanded_output(command: &str, output: &str, caps: DisplayCa
     if output.is_empty() {
         lines.push(secondary(caps, "  (no output)"));
     } else {
-        lines.extend(
-            output
-                .lines()
-                .map(|line| format!("  {}", sanitize_terminal_text(line))),
-        );
+        lines.extend(expanded_body(command, output, caps));
     }
     lines.push(secondary(caps, "  (ctrl+o to collapse)"));
     lines
@@ -1242,11 +1156,7 @@ pub fn conversation_expanded_explored(
         if output.is_empty() {
             lines.push(secondary(caps, "  (no output)"));
         } else {
-            lines.extend(
-                output
-                    .lines()
-                    .map(|line| format!("  {}", sanitize_terminal_text(line))),
-            );
+            lines.extend(expanded_body(command, output, caps));
         }
     }
     lines.push(secondary(caps, "  (ctrl+o to collapse)"));
@@ -1262,50 +1172,53 @@ pub fn conversation_edit_diff_lines(
     report: &crate::agent::change_diff::DiffReport,
     caps: DisplayCaps,
 ) -> Vec<String> {
-    let max_files = 3usize;
+    use crate::agent::change_diff::{ChangeKind, DiffReport, RenderOptions};
+    const MAX_FILES: usize = 3;
     let mut out = vec![String::new()];
-    for (i, file) in report.files.iter().enumerate() {
-        if i >= max_files {
-            let more = report.files.len() - max_files;
-            out.push(secondary(
-                caps,
-                &format!("  +{more} file{}", if more == 1 { "" } else { "s" }),
-            ));
-            break;
-        }
-        out.push(format!(
-            "{} {}  {}  +{} −{}",
-            conversation_glyph(Some(0), false, caps),
-            paint(caps, "1", "Edit"),
-            paint(caps, ACCENT, &file.path),
-            file.added_lines,
-            file.removed_lines,
-        ));
-    }
-    let mut clipped = report.clone();
-    if clipped.files.len() > max_files {
-        clipped.files.truncate(max_files);
-    }
-    let body = clipped.render(&crate::agent::change_diff::RenderOptions {
-        color: caps.color,
+    let options = RenderOptions {
+        color: caps.color && theme() != "mono",
         ascii: !caps.unicode,
         max_lines_per_file: 12,
-    });
-    if !body.trim().is_empty() {
-        // Skip duplicate path headers from FileDiff::render_into — keep hunks.
-        for line in body.lines() {
-            let trimmed = line.trim_start();
-            let is_path_header = report.files.iter().any(|f| {
-                trimmed.starts_with(&f.path)
-                    && (trimmed.contains(" +")
-                        || trimmed.contains("(new)")
-                        || trimmed.contains("(deleted)"))
-            });
-            if is_path_header {
-                continue;
-            }
-            out.push(line.to_string());
+    };
+    for file in report.files.iter().take(MAX_FILES) {
+        let verb = match file.kind {
+            ChangeKind::Added => "Add",
+            ChangeKind::Deleted => "Delete",
+            ChangeKind::Modified => "Edit",
+        };
+        out.push(format!(
+            "{} {}  {}  +{} {}{}{}",
+            conversation_glyph(Some(0), false, caps),
+            paint(caps, "1", verb),
+            accent(caps, &sanitize_terminal_text(&file.path).replace('\n', "?")),
+            file.added_lines,
+            if caps.unicode { "−" } else { "-" },
+            file.removed_lines,
+            if file.truncated { " (partial)" } else { "" }
+        ));
+        // Replace only the generated first line. Never inspect diff text for header markers.
+        let body = DiffReport {
+            files: vec![file.clone()],
+            ..DiffReport::default()
         }
+        .render(&options);
+        // The shared legacy renderer dims hunk headers and context. Use our
+        // theme-readable secondary colour in the conversation only.
+        out.extend(
+            body.lines()
+                .skip(1)
+                .map(|line| line.replace("\x1b[2m", "\x1b[38;5;243m")),
+        );
+    }
+    if report.files.len() > MAX_FILES {
+        let more = report.files.len() - MAX_FILES;
+        out.push(secondary(
+            caps,
+            &format!("  +{more} file{}", if more == 1 { "" } else { "s" }),
+        ));
+    }
+    if report.truncated {
+        out.push(secondary(caps, "  partial worktree diff"));
     }
     out
 }
@@ -1329,6 +1242,51 @@ mod tests {
         assert!(!dumb.color && !dumb.unicode && !dumb.interactive);
         let piped = DisplayCaps::resolve(false, true, false, Some("xterm"));
         assert!(!piped.color && !piped.interactive);
+    }
+
+    #[test]
+    fn theme_tokens_and_user_text_are_safe() {
+        assert_eq!(theme_code("default", ACCENT), Some("35"));
+        assert_eq!(theme_code("ocean", ACCENT), Some("36"));
+        assert_eq!(theme_code("ember", RED), Some(RED));
+        assert_eq!(theme_code("mono", "1"), None);
+        assert!(!set_theme("unknown"));
+        assert_eq!(
+            user_lines("hello\n\x1b[2Jworld", DisplayCaps::plain()),
+            ["> hello", "| world"]
+        );
+    }
+
+    #[test]
+    fn diff_headers_are_adjacent_to_their_own_hunks() {
+        use crate::agent::change_diff::{
+            ChangeKind, DiffLine, DiffLineKind, DiffReport, DiffSegment, FileDiff,
+        };
+        let mut report = DiffReport::default();
+        for (path, hunk) in [("one.rs", "first"), ("two.rs", "second")] {
+            report.files.push(FileDiff {
+                path: path.into(),
+                kind: ChangeKind::Modified,
+                added_lines: 1,
+                removed_lines: 1,
+                truncated: false,
+                lines: vec![DiffLine {
+                    kind: DiffLineKind::Hunk,
+                    old_lineno: None,
+                    new_lineno: None,
+                    segments: vec![DiffSegment {
+                        text: hunk.into(),
+                        changed: false,
+                    }],
+                }],
+            });
+        }
+        let view = conversation_edit_diff_lines(&report, DisplayCaps::ansi()).join("\n");
+        assert!(!view.contains("\x1b[2m"));
+        let plain = sanitize_terminal_text(&view);
+        assert_eq!(plain.matches("one.rs").count(), 1);
+        assert!(plain.find("first").unwrap() < plain.find("two.rs").unwrap());
+        assert!(plain.ends_with("second"));
     }
 
     #[test]
@@ -1366,7 +1324,7 @@ mod tests {
             DisplayCaps::ansi(),
         )
         .join("\n");
-        assert!(preview.contains("ctrl+o"));
+        assert_eq!(preview.lines().count(), 1);
         assert!(preview.contains("20 line"));
         assert!(
             !preview.contains("line 13"),
@@ -1638,7 +1596,7 @@ mod tests {
         assert!(ansi.contains("\x1b[1m# Summary\x1b[0m"));
         assert!(ansi.contains("\x1b[1mbug\x1b[0m"));
         assert!(ansi.contains("\x1b[36mmain.rs\x1b[0m"));
-        assert!(ansi.contains("\x1b[36mlet x = 1;\x1b[0m"));
+        assert!(ansi.contains("\x1b[35mlet\x1b[0m x = \x1b[33m1\x1b[0m;"));
         let plain = markdown_lines(md, DisplayCaps::plain()).join("\n");
         assert!(!plain.contains("\x1b["));
         assert!(plain.contains("Fixed bug in main.rs"));

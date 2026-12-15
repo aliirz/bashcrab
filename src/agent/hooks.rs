@@ -1,5 +1,6 @@
 //! UI-agnostic hooks so the agent core never depends on ratatui / stdin details.
 
+use super::workspace::{self, Review, Viewer};
 use crate::agent::change_diff::{DiffReport, RenderOptions as DiffRenderOptions};
 use crate::agent::display::{self, DisplayCaps};
 use crate::agent::risk::RiskAssessment;
@@ -113,6 +114,7 @@ pub enum AgentEvent {
 #[async_trait]
 pub trait UiSink: Send {
     fn on_event(&mut self, event: AgentEvent);
+    fn capture_edits(&mut self, _before: &super::ChangeSnapshot, _after: &super::ChangeSnapshot) {}
 
     /// Display-only notice; full retry guidance remains in model history.
     fn on_format_error(&mut self, _count: u32, _limit: u32) {}
@@ -126,6 +128,7 @@ pub trait UiSink: Send {
         false
     }
 
+    fn usage(&mut self, _response: Option<&serde_json::Value>, _cost: Option<f64>) {}
     fn on_step(&mut self, _next_call: u64, _cost: f64) {}
 
     async fn confirm_command(
@@ -171,6 +174,9 @@ pub trait UiSink: Send {
 
     fn set_conversation(&mut self, _enabled: bool) {}
     fn show_answer(&mut self, _answer: &str) {}
+    fn session_notice(&mut self, text: &str) {
+        eprintln!("{}", display::sanitize_terminal_text(text));
+    }
     fn begin_work(&mut self) {}
     fn end_work(&mut self) {}
     fn take_steering(&mut self) -> Vec<String> {
@@ -335,12 +341,23 @@ pub struct PlainUi {
     explore_group: Vec<(String, String, i32, bool)>,
     /// Last finished block for Ctrl+O: one command, or every command in an Explored group.
     expand_items: Vec<(String, String)>,
-    output_expanded: bool,
+    viewer: Option<Viewer>,
+    review: Review,
+    follow: VecDeque<String>,
+    activity: String,
+    activity_started: Instant,
+    preview: String,
+    location: String,
+    usage: Option<u64>,
+    known_cost: bool,
+    effort: Option<String>,
+    allow_edit: bool,
+    editing_command: bool,
     output_file: Option<PathBuf>,
     approval: bool,
     approval_shortcuts: bool,
     prompt_hint: String,
-    work_label: &'static str,
+
     status_updated: Instant,
 }
 
@@ -389,12 +406,23 @@ impl PlainUi {
             last_command: None,
             explore_group: Vec::new(),
             expand_items: Vec::new(),
-            output_expanded: false,
+            viewer: None,
+            review: Review::default(),
+            follow: VecDeque::new(),
+            activity: String::new(),
+            activity_started: Instant::now(),
+            preview: String::new(),
+            location: String::new(),
+            usage: None,
+            known_cost: true,
+            effort: None,
+            allow_edit: true,
+            editing_command: false,
             output_file: None,
             approval: false,
             approval_shortcuts: false,
             prompt_hint: String::new(),
-            work_label: "thinking",
+
             status_updated: Instant::now(),
         }
     }
@@ -447,25 +475,75 @@ impl PlainUi {
         self.change_snapshots = true;
     }
 
+    pub fn set_effort(&mut self, effort: Option<&str>) {
+        self.effort = effort.map(workspace::one_line)
+    }
     fn status_line(&self) -> String {
-        // P1 footer (compact): model · mode · step · cost · elapsed.
-        // Context % / token tallies need usage wired through events — follow-up.
-        let model = self
-            .model_name
-            .rsplit('/')
-            .next()
-            .unwrap_or(&self.model_name);
-        let mode = if self.mode == InteractiveMode::Yolo {
-            display::paint(self.caps, "1", "YOLO")
+        let model = self.model_name.rsplit('/').next().unwrap_or_default();
+        let mode = if self.yolo {
+            "YOLO"
         } else {
-            self.mode.as_str().to_lowercase().to_string()
+            self.mode.as_str()
         };
+        let mut primary = format!("{mode} · {model}");
+        if let Some(e) = &self.effort {
+            primary.push_str(&format!(" · {e}"))
+        }
+        if let Some(n) = self.usage {
+            let limit = std::env::var("BASHCRAB_CONTEXT_WINDOW")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|&v| v > 0);
+            let info = limit.map_or_else(
+                || format!("{n} tokens"),
+                |c| format!("{:.0}% ctx", n as f64 * 100. / c as f64),
+            );
+            primary.push_str(&format!(" · {info}"));
+        }
+        if self.known_cost && self.n_calls > 0 {
+            primary.push_str(&format!(" · {}", display::format_cost(self.cost)))
+        }
+        if workspace::compact() || display::terminal_width() < 45 {
+            return primary;
+        }
         format!(
-            "{model} · {mode} · step {} · {} · {}",
+            "{primary}\n{}{} · step {} · {}",
+            self.location,
+            self.review.summary(),
             self.n_calls,
-            display::format_cost(self.cost),
             display::format_clock(self.run_started.elapsed().as_secs())
         )
+    }
+
+    fn refresh(&mut self) {
+        let status = self.status_line();
+        if let Some(e) = &mut self.editor {
+            e.yolo = self.yolo;
+            e.status = status;
+            let elapsed = self.activity_started.elapsed();
+            let frames = if self.caps.unicode {
+                ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧"]
+            } else {
+                ["|", "/", "-", "\\", "|", "/", "-", "\\"]
+            };
+            let frame = frames[(elapsed.as_millis() / 250 % 8) as usize];
+            e.activity = format!("{frame} {}s · {}", elapsed.as_secs(), self.activity);
+            if !self.preview.is_empty() {
+                e.activity.push_str(&format!(" · {}", self.preview))
+            }
+            e.pending = self
+                .steering
+                .iter()
+                .map(|s| format!("queued: {}", workspace::visible_text(s)))
+                .chain(
+                    self.follow
+                        .iter()
+                        .map(|s| format!("follow-up: {}", workspace::visible_text(s))),
+                )
+                .collect();
+            let _ = e.draw();
+        }
+        self.status_updated = Instant::now();
     }
 
     fn flush_explore_group(&mut self) {
@@ -486,42 +564,41 @@ impl PlainUi {
         self.print_lines(&display::conversation_explored_block(&items, self.caps));
     }
 
-    fn toggle_output(&mut self) {
-        if let Some(editor) = &mut self.editor {
-            let _ = editor.clear();
-        }
-        self.output_expanded = !self.output_expanded;
-        if self.output_expanded {
-            if self.expand_items.len() > 1 {
-                self.print_lines(&display::conversation_expanded_explored(
-                    &self.expand_items,
-                    self.caps,
-                ));
-            } else {
-                let full = self
-                    .output_file
-                    .as_ref()
-                    .and_then(|p| std::fs::read_to_string(p).ok());
-                let text = full.as_deref().unwrap_or(&self.last_output);
-                let command = self
-                    .expand_items
-                    .first()
-                    .map(|(c, _)| c.as_str())
-                    .or(self.last_command.as_deref())
-                    .unwrap_or("");
-                self.print_lines(&display::conversation_expanded_output(
-                    command, text, self.caps,
-                ));
-            }
+    fn output_view(&self) -> Viewer {
+        let text = if self.expand_items.len() > 1 {
+            self.expand_items
+                .iter()
+                .map(|(c, o)| format!("$ {c}\n{o}"))
+                .collect::<Vec<_>>()
+                .join("\n\n")
         } else {
-            self.print_lines(&[display::secondary(
-                self.caps,
-                "  (collapsed; full output kept above)",
-            )]);
+            let full = self
+                .output_file
+                .as_ref()
+                .and_then(|p| std::fs::read_to_string(p).ok());
+            let cmd = self
+                .expand_items
+                .first()
+                .map(|p| p.0.as_str())
+                .unwrap_or_default();
+            if cmd.is_empty() {
+                String::new()
+            } else {
+                format!("$ {cmd}\n{}", full.as_deref().unwrap_or(&self.last_output))
+            }
+        };
+        Viewer::new("Bash output", text)
+    }
+    fn inspect(&mut self, editor: &mut crate::terminal_input::Editor) -> bool {
+        if let Some(v) = &mut self.viewer {
+            if !v.poll(editor).unwrap_or(false) {
+                self.viewer = None;
+                editor.overlay.clear();
+                let _ = editor.draw();
+            }
+            return true;
         }
-        if let Some(editor) = &mut self.editor {
-            let _ = editor.draw();
-        }
+        false
     }
 
     async fn read_conversation(&mut self) -> Option<String> {
@@ -531,34 +608,101 @@ impl PlainUi {
         let mut editor =
             crate::terminal_input::Editor::new(std::mem::take(&mut self.draft), self.status_line())
                 .ok()?;
+        workspace::configure(&mut editor, true);
+        editor.yolo = self.yolo;
+        editor.allow_edit = self.allow_edit;
+        editor.editing_command = self.editing_command;
+        let mut confirm_restore: Option<usize> = None;
         let mut paused = false;
         editor.approval = self.approval;
         editor.approval_shortcuts = self.approval_shortcuts;
         if !self.prompt_hint.is_empty() {
             editor.status = self.prompt_hint.clone();
-            let _ = editor.draw();
         }
+        let _ = editor.draw();
         loop {
+            if self.inspect(&mut editor) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
             match editor.poll(false) {
                 Ok(Some(crate::terminal_input::Input::Submit(text))) => match text.trim() {
+                    _ if self.editing_command => return Some(text),
+                    _ if confirm_restore.is_some() => {
+                        let id = confirm_restore.take().unwrap_or_default();
+                        let msg = if text.trim() == format!("restore {id}") {
+                            self.review.restore(id).unwrap_or_else(|err| err)
+                        } else {
+                            "Restore cancelled".into()
+                        };
+                        let _ = editor.clear();
+                        self.print_lines(&[workspace::one_line(&msg)]);
+                        editor.status = self.status_line();
+                        editor.approval = false;
+                        editor.restoring = false;
+                        let _ = editor.draw();
+                    }
+                    t if t.split_whitespace().next() == Some("/revert")
+                        && !self.editing_command =>
+                    {
+                        let _ = editor.clear();
+                        if self.approval {
+                            self.print_lines(&["Use /revert at the idle prompt.".into()]);
+                        } else if let Some((id, name)) = t
+                            .strip_prefix("/revert ")
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .and_then(|id| self.review.undo.label(id).map(|n| (id, n)))
+                        {
+                            self.print_lines(&[format!("Restore {name} to its contents before edit {id}? This replaces the file.")]);
+                            editor.status =
+                                format!("Type restore {id} to confirm · anything else cancels");
+                            editor.approval = true;
+                            editor.approval_shortcuts = false;
+                            editor.restoring = true;
+                            confirm_restore = Some(id);
+                        } else {
+                            self.print_lines(&[format!(
+                                "Use /revert ID to inspect and confirm an edit.\n{}",
+                                self.review.undo.list()
+                            )]);
+                        }
+                        let _ = editor.draw();
+                    }
                     "/quit" | "/exit" => {
                         self.input_error = Some("InteractiveExit");
                         return None;
                     }
                     "/yolo" | "/y" => {
                         self.set_mode(InteractiveMode::Yolo);
+                        editor.yolo = true;
                         editor.status = self.status_line();
+                        let _ = editor.draw();
                     }
                     "/confirm" | "/c" => {
                         self.set_mode(InteractiveMode::Confirm);
+                        editor.yolo = false;
                         editor.status = self.status_line();
+                        let _ = editor.draw();
                     }
                     "/help" | "/h" => {
                         let _ = editor.clear();
-                        self.print_lines(&[display::secondary(self.caps, "/model · /yolo · /confirm · /output · /quit · !command · !!command (private)
-Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/interrupt")]);
+                        self.print_lines(&[workspace::HELP.into()]);
                         let _ = editor.draw();
                     }
+                    "/review" | "/commands" => {
+                        let mut v = self.review.view(text.trim() == "/commands");
+                        let _ = v.draw(&mut editor);
+                        self.viewer = Some(v);
+                    }
+                    t if matches!(t.split_whitespace().next(), Some("/settings" | "/theme")) => {
+                        let _ = editor.clear();
+                        if let Some(msg) = workspace::settings(t) {
+                            self.print_lines(&[display::accent(self.caps, &msg)])
+                        }
+                        editor.status = self.status_line();
+                        let _ = editor.draw();
+                    }
+                    "/model" if self.approval => return Some(text),
                     "/model" => {
                         let _ = editor.clear();
                         drop(editor);
@@ -566,17 +710,22 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                         editor =
                             crate::terminal_input::Editor::new(String::new(), self.status_line())
                                 .ok()?;
+                        workspace::configure(&mut editor, true);
+                        editor.yolo = self.yolo;
                     }
                     text if text.starts_with("/model ") => {
                         let name = text.trim_start_matches("/model ").trim();
                         self.selected_model = Some(name.into());
                         self.model_name = name.into();
+                        self.usage = None;
+                        self.effort = None;
                         editor.status = self.status_line();
+                        let _ = editor.draw();
                     }
                     "/output" => {
-                        let _ = editor.clear();
-                        self.toggle_output();
-                        let _ = editor.draw();
+                        let mut v = self.output_view();
+                        let _ = v.draw(&mut editor);
+                        self.viewer = Some(v);
                     }
                     "/m" => {
                         let _ = editor.clear();
@@ -599,8 +748,17 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                     _ => return Some(text),
                 },
                 Ok(Some(crate::terminal_input::Input::Cancel)) => {
+                    if confirm_restore.take().is_some() {
+                        editor.restoring = false;
+                        editor.approval = false;
+                        editor.status = self.status_line();
+                        editor.replace(String::new());
+                        let _ = editor.draw();
+                        continue;
+                    }
                     paused = true;
                     self.approval = false;
+                    editor.status = self.status_line();
                     editor.approval = false;
                     editor.approval_shortcuts = false;
                     let _ = editor.clear();
@@ -616,9 +774,9 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                     return None;
                 }
                 Ok(Some(crate::terminal_input::Input::Expand)) => {
-                    let _ = editor.clear();
-                    self.toggle_output();
-                    let _ = editor.draw();
+                    let mut v = self.output_view();
+                    let _ = v.draw(&mut editor);
+                    self.viewer = Some(v);
                 }
                 Err(_) => return None,
                 _ => {}
@@ -661,6 +819,7 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
     fn flush_pending_thought(&mut self) {
         if let Some(thought) = self.pending_thought.take().filter(|t| !t.is_empty()) {
             if self.conversation {
+                self.flush_explore_group();
                 let mut lines = vec![String::new()];
                 lines.extend(display::markdown_lines(&thought, self.caps));
                 self.print_lines(&lines);
@@ -675,6 +834,7 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
     pub fn show_pending_submission(&mut self, submission: &str) {
         self.stop_status();
         if self.conversation {
+            self.flush_explore_group();
             self.pending_thought = None;
             if !self.answer_shown && !submission.trim().is_empty() {
                 self.print_lines(&display::markdown_lines(submission, self.caps));
@@ -741,14 +901,7 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                 }
             } else {
                 self.flush_explore_group();
-                // Running header (`• Run …`); finish reprints with ✓/✗ + body.
-                if !self.shown_commands.contains(command) {
-                    self.print_lines(&[
-                        String::new(),
-                        display::conversation_intent_header(command, None, false, None, self.caps),
-                    ]);
-                    self.shown_commands.insert(command.to_string());
-                }
+                self.shown_commands.insert(command.to_string());
             }
         } else if !self.shown_commands.contains(command) {
             // Plain mode: do not insert here. Duplicate actions in one step each
@@ -790,11 +943,8 @@ Enter send · Ctrl+J newline · Ctrl+R history · Ctrl+O output · Esc clear/int
                 ]);
             }
             self.print_lines(&display::command_lines(command, self.caps));
-            if self.conversation {
-                self.print_lines(&[display::secondary(
-                    self.caps,
-                    "  enter run · e edit · esc reject",
-                )]);
+            if self.conversation && !risk.kinds.is_empty() {
+                self.print_lines(&[display::risk_line(&risk.summary, self.caps)])
             }
             self.shown_commands.insert(command.clone());
             self.last_command = Some(command.clone());
@@ -840,15 +990,27 @@ fn atty_stdin() -> bool {
 
 #[async_trait]
 impl UiSink for PlainUi {
+    fn capture_edits(&mut self, before: &super::ChangeSnapshot, after: &super::ChangeSnapshot) {
+        self.review.undo.capture(before, after);
+    }
+
     fn wants_live_output(&self) -> bool {
         self.caps.interactive && (self.conversation || self.spinner.is_some())
     }
 
+    fn usage(&mut self, response: Option<&serde_json::Value>, cost: Option<f64>) {
+        self.known_cost &= cost.is_some();
+        self.usage = response
+            .and_then(|r| r.get("usage"))
+            .and_then(|u| {
+                u.get("total_tokens")
+                    .or_else(|| u.get("prompt_tokens"))
+                    .or_else(|| u.get("input_tokens"))
+            })
+            .and_then(|n| n.as_u64());
+    }
     fn on_step(&mut self, next_call: u64, cost: f64) {
         self.stop_status();
-        if self.conversation {
-            self.flush_explore_group();
-        }
         self.n_calls = next_call;
         self.cost = cost;
         self.show_submission = true;
@@ -907,20 +1069,24 @@ impl UiSink for PlainUi {
                 self.pending_thought = None;
                 self.shown_commands.clear();
                 self.risk_shown = false;
-                self.print_lines(&[format!(
-                    "{} {task}",
-                    if self.conversation {
-                        display::paint(self.caps, "1", ">")
-                    } else {
+                if self.conversation {
+                    self.print_lines(&display::user_lines(
+                        &workspace::visible_text(&task),
+                        self.caps,
+                    ));
+                } else {
+                    self.print_lines(&[format!(
+                        "{} {task}",
                         display::secondary(self.caps, "task:")
-                    }
-                )]);
+                    )]);
+                }
             }
             AgentEvent::QueryStarted { step, cost } => {
-                self.work_label = "thinking";
+                self.activity = format!("Waiting for model · step {step} · Esc interrupt");
+                self.activity_started = Instant::now();
+                self.preview.clear();
                 self.stop_status();
                 if self.conversation {
-                    self.flush_explore_group();
                     self.answer_shown = false;
                 }
                 self.n_calls = step;
@@ -942,11 +1108,10 @@ impl UiSink for PlainUi {
                     // as raw JSON here.
                     "tool" | "exit" => {}
                     "system" | "user" if self.conversation => {}
-                    "input" if self.conversation => self.print_lines(&[display::paint(
+                    "input" if self.conversation => self.print_lines(&display::user_lines(
+                        &workspace::visible_text(&content),
                         self.caps,
-                        "1",
-                        &format!("> {}", display::sanitize_terminal_text(&content)),
-                    )]),
+                    )),
                     _ => {
                         let text = content.trim_end();
                         if !text.is_empty() {
@@ -960,7 +1125,10 @@ impl UiSink for PlainUi {
                 }
             }
             AgentEvent::CommandExecuting { command, risk } => {
-                self.work_label = "running";
+                self.activity =
+                    workspace::one_line(&super::intent::classify_command(&command).label());
+                self.activity_started = Instant::now();
+                self.preview.clear();
                 self.show_command(&command, Some(&risk));
                 // Long-running commands get the same transient status line as a
                 // model wait; CommandFinished erases it.
@@ -970,14 +1138,7 @@ impl UiSink for PlainUi {
             }
             AgentEvent::CommandOutputLine { line, .. } => {
                 if self.conversation {
-                    let status = format!(
-                        "{} · running · {}",
-                        self.status_line(),
-                        display::sanitize_terminal_text(&line)
-                    );
-                    if let Some(editor) = &mut self.editor {
-                        editor.status = status;
-                    }
+                    self.preview = workspace::one_line(&line);
                 }
                 if let Some(spinner) = &self.spinner {
                     let line = display::sanitize_terminal_text(&line).replace(['\n', '\r'], " ");
@@ -987,6 +1148,7 @@ impl UiSink for PlainUi {
                 }
             }
             AgentEvent::CommandFinished {
+                command,
                 returncode,
                 output,
                 duration_ms,
@@ -995,7 +1157,12 @@ impl UiSink for PlainUi {
             } => {
                 self.stop_status();
                 if self.conversation {
-                    self.output_expanded = false;
+                    self.review
+                        .record(&command, &output, returncode, timed_out, duration_ms);
+                    let intent = super::intent::classify_command(&command);
+                    if !intent.is_exploring() {
+                        self.flush_explore_group()
+                    }
                     self.output_file = if output.lines().count() > 2000 {
                         self.screen_outputs.save(&output).ok()
                     } else {
@@ -1010,14 +1177,12 @@ impl UiSink for PlainUi {
                         .rev()
                         .collect::<Vec<_>>()
                         .join("\n");
-                    let command = self.last_command.clone().unwrap_or_default();
-                    let intent = crate::agent::intent::classify_command(&command);
+
                     if intent.is_exploring() {
                         self.explore_group
                             .push((command, output.clone(), returncode, timed_out));
                         return;
                     }
-                    self.flush_explore_group();
                     self.expand_items = vec![(command.clone(), self.last_output.clone())];
                     self.print_lines(&display::conversation_collapsed_output(
                         &command,
@@ -1051,11 +1216,12 @@ impl UiSink for PlainUi {
                     location.as_deref(),
                 ));
             }
-            AgentEvent::DiffAvailable { report, .. } => {
+            AgentEvent::DiffAvailable { command, report } => {
                 self.stop_status();
                 if !report.is_empty() {
                     if self.conversation {
                         self.flush_explore_group();
+                        self.review.change(&command, &report);
                         // UI-only worktree diff; never enters the trajectory.
                         self.print_lines(&display::conversation_edit_diff_lines(
                             &report, self.caps,
@@ -1153,6 +1319,7 @@ impl UiSink for PlainUi {
                 } else {
                     "enter run · reply rejects · a run all · e edit · ?+enter keys".into()
                 };
+                self.allow_edit = commands.len() == 1;
                 self.approval = true;
                 self.approval_shortcuts = !risk.requires_typed_confirm;
                 self.prompt_hint = hint;
@@ -1189,7 +1356,10 @@ impl UiSink for PlainUi {
                     "a" => ConfirmDecision::RunAndYolo,
                     "e" if commands.len() == 1 => {
                         self.draft = commands[0].clone();
-                        let Some(edited) = self.read_conversation().await else {
+                        self.editing_command = true;
+                        let result = self.read_conversation().await;
+                        self.editing_command = false;
+                        let Some(edited) = result else {
                             return ConfirmDecision::Quit;
                         };
                         let edited_risk = crate::agent::risk::assess_risk(&edited);
@@ -1466,12 +1636,17 @@ impl UiSink for PlainUi {
                 self.status_line(),
             )
             .ok();
+            if let Some(e) = &mut self.editor {
+                workspace::configure(e, true);
+            }
+            self.refresh();
         }
     }
 
     fn end_work(&mut self) {
-        if let Some(mut editor) = self.editor.take() {
-            self.draft = std::mem::take(&mut editor.text);
+        self.viewer = None;
+        if let Some(editor) = self.editor.take() {
+            self.draft = editor.draft();
         }
     }
 
@@ -1481,13 +1656,16 @@ impl UiSink for PlainUi {
 
     async fn working_input(&mut self) {
         loop {
-            if self.status_updated.elapsed() >= Duration::from_millis(250) {
-                let status = format!("{} · {}", self.status_line(), self.work_label);
-                if let Some(editor) = &mut self.editor {
-                    editor.status = status;
-                    let _ = editor.draw();
+            if self.viewer.is_some() {
+                if let Some(mut e) = self.editor.take() {
+                    self.inspect(&mut e);
+                    self.editor = Some(e);
                 }
-                self.status_updated = Instant::now();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
+            }
+            if self.status_updated.elapsed() >= Duration::from_millis(250) {
+                self.refresh()
             }
             let input = match &mut self.editor {
                 Some(editor) => editor.poll(true).ok().flatten(),
@@ -1501,28 +1679,44 @@ impl UiSink for PlainUi {
                     return;
                 }
                 Some(crate::terminal_input::Input::Submit(text)) if !text.trim().is_empty() => {
-                    if let Some(editor) = &mut self.editor {
-                        let _ = editor.clear();
+                    if self.editor.as_ref().is_some_and(|e| e.follow_up) {
+                        self.follow.push_back(text)
+                    } else {
+                        self.steering.push_back(text)
                     }
-                    self.print_lines(&[display::secondary(
-                        self.caps,
-                        &format!("queued: {}", display::sanitize_terminal_text(&text)),
-                    )]);
-                    self.steering.push_back(text);
-                    if let Some(editor) = &mut self.editor {
-                        let _ = editor.draw();
-                    }
+                    self.refresh();
                 }
                 Some(crate::terminal_input::Input::RecallQueued) => {
-                    if let Some(text) = self.steering.pop_back() {
-                        if let Some(editor) = &mut self.editor {
-                            editor.replace(text);
-                            let _ = editor.draw();
+                    if let Some(text) = self.steering.pop_back().or_else(|| self.follow.pop_back())
+                    {
+                        if let Some(e) = &mut self.editor {
+                            let draft = e.draft();
+                            e.replace(if draft.is_empty() {
+                                text
+                            } else {
+                                format!("{text}\n{draft}")
+                            })
                         }
+                        self.refresh();
                     }
                 }
                 Some(crate::terminal_input::Input::Expand) => {
-                    self.toggle_output();
+                    let mut v = if self.explore_group.is_empty() {
+                        self.output_view()
+                    } else {
+                        Viewer::new(
+                            "Bash output",
+                            self.explore_group
+                                .iter()
+                                .map(|(c, o, _, _)| format!("$ {c}\n{o}"))
+                                .collect::<Vec<_>>()
+                                .join("\n\n"),
+                        )
+                    };
+                    if let Some(e) = &mut self.editor {
+                        let _ = v.draw(e);
+                        self.viewer = Some(v);
+                    }
                 }
                 _ => {}
             }
@@ -1532,11 +1726,20 @@ impl UiSink for PlainUi {
 
     fn set_conversation(&mut self, enabled: bool) {
         self.conversation = enabled;
+        if enabled {
+            self.location = workspace::location()
+        }
     }
 
     async fn on_agent_wants_to_finish(&mut self, submission: &str) -> ConfirmDecision {
         // mini `_check_for_new_task_or_submit` with slash handling.
         self.show_pending_submission(submission);
+        if let Some(next) = self.follow.pop_front() {
+            return ConfirmDecision::Instruct(next);
+        }
+        if self.conversation {
+            self.location = workspace::location();
+        }
         loop {
             // D060
             if !self.conversation {
@@ -1671,6 +1874,7 @@ impl UiSink for PlainUi {
     async fn prompt_interrupt_comment(&mut self) -> String {
         if self.conversation {
             self.end_work();
+            self.steering.append(&mut self.follow);
             if !self.steering.is_empty() {
                 let queued = self.steering.drain(..).collect::<Vec<_>>().join("\n");
                 self.draft = if self.draft.is_empty() {
@@ -1744,6 +1948,10 @@ impl UiSink for PlainUi {
     }
 
     fn set_model_name(&mut self, name: &str) {
+        if !self.model_name.is_empty() && self.model_name != name {
+            self.usage = None;
+            self.effort = None;
+        }
         self.model_name = name.to_string();
     }
 }

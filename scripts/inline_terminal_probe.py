@@ -16,7 +16,10 @@ class Model(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.server.requests.append(request)
         command = self.server.commands.pop(0) if self.server.commands else None
-        if command:
+        if command == 'inline-fence-fixture':
+            time.sleep(.65)
+            message = {'role': 'assistant', 'content': 'Use fenced ```mswea_bash_command``` in text mode. Synthetic answer complete.'}
+        elif command:
             message = {'role': 'assistant', 'content': 'Checking the synthetic fixture.', 'tool_calls': [
                 {'id': str(len(self.server.requests)), 'type': 'function', 'function': {
                     'name': 'bash', 'arguments': json.dumps({'command': command})}}]}
@@ -77,6 +80,20 @@ def run():
             finally: child.close()
         print('PASS quiet aliases, pasted multiline Enter, conversation, terminal restoration')
 
+        child = launch(['inline-fence-fixture'], ['-t', 'explain the repo'])
+        try:
+            child.wait('Waiting for model')
+            mark = ready_after(child, 'Use fenced')
+            child.send(b'/he\r')
+            child.wait('/help', mark)
+            child.send(b'\r')
+            ready_after(child, 'Enter send or steer', mark)
+            finish(child)
+            assert len(server.requests) == 1
+            assert 'model reply format error' not in clean(child.output)
+        finally: child.close()
+        print('PASS a documented action fence renders as prose, slash completion stays local')
+
         # User commands run without any model call. !! is never model input.
         child = launch(extra=['-t', '!printf PUBLIC_OUTPUT', '-y'])
         try:
@@ -134,9 +151,15 @@ def run():
             assert b'\x1b[2m' not in child.output
             mark = len(child.output); child.send(b'\x0f')
             child.wait('  SYNTHETIC-LINE-1', mark)
+            child.send(b'/SYNTHETIC-LINE-40\r')
             child.wait('  SYNTHETIC-LINE-40', mark)
             mark = len(child.output); child.send(b'\x0f')
-            child.wait('collapsed; full output kept above', mark)
+            child.wait('Ask bashcrab', mark)
+            child.send(b'/commands\r'); child.wait('Recent Bash calls', mark)
+            mark = len(child.output); child.send(b'\x1b'); child.wait('Ask bashcrab', mark)
+            mark = len(child.output)
+            child.send(b'/review\r'); child.wait('Session review', mark)
+            mark = len(child.output); child.send(b'\x1b'); child.wait('Ask bashcrab', mark)
             finish(child)
             assert len(server.requests) == 2
         finally: child.close()
@@ -196,6 +219,56 @@ def run():
             assert 'printf EDITED' in actions, saved
         finally: child.close()
         print('PASS editing executes and records the edited command')
+
+        child = launch(['sleep 1'], ['-t', 'start', '-y'])
+        try:
+            mark = ready_after(child, 'Run')
+            child.send(b'new task\x06')
+            child.wait('follow-up: new task', mark)
+            deadline = time.monotonic() + 10
+            while clean(child.output[mark:]).count('Synthetic answer complete.') < 2:
+                assert time.monotonic() < deadline, clean(child.output)
+                time.sleep(.02)
+            ready_after(child, 'Synthetic answer complete.', mark)
+            assert len(server.requests) == 3
+            assert 'new task' not in json.dumps(server.requests[1]['messages'])
+            assert server.requests[2]['messages'][-1]['content'] == 'new task'
+            finish(child)
+        finally: child.close()
+        print('PASS follow-up is visible and waits until the answer')
+
+        child = launch(extra=['-t', 'session fixture', '-y'])
+        try:
+            mark = ready_after(child, 'Synthetic answer complete.')
+            for command, notice in [
+                    ('/theme ocean', 'Theme · ocean'), ('/settings compact', 'compact footer'),
+                    ('/context', 'text characters'), ('/tree', 'Conversation #'),
+                    ('/resume fixture', 'Recent conversations'), ('/fork 1', 'Forked with active context')]:
+                child.send(command.encode() + b'\r')
+                mark = ready_after(child, notice, mark)
+            finish(child)
+            assert len(server.requests) == 1
+        finally: child.close()
+        print('PASS local navigation, footer and palette changes make no extra requests')
+
+        import subprocess
+        subprocess.run(['git', 'init', '-q'], cwd=root, env=env, check=True)
+        source = root / 'example.txt'
+        source.write_text('    original?\n')
+        child = launch(['printf "changed" > example.txt'], ['-t', 'edit example', '-y'])
+        try:
+            mark = ready_after(child, 'Synthetic answer complete.')
+            assert source.read_text() == 'changed'
+            child.send(b'/revert 1\r')
+            child.wait('Type restore 1', mark)
+            assert source.read_text() == 'changed'
+            child.send(b'restore 1\r')
+            ready_after(child, 'Restored example.txt', mark)
+            assert source.read_text() == '    original?\n'
+            finish(child)
+            assert len(server.requests) == 2
+        finally: child.close()
+        print('PASS selective restore requires confirmation and preserves the pre-command bytes')
     server.shutdown()
 
 
