@@ -273,4 +273,15 @@ fn default_config_retains_recommended_workflow() {
         tmpl.contains("COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"),
         "{tmpl}"
     );
+
+    let mini_yaml = bashcrab::config::builtin_config_yaml("mini").expect("builtin mini");
+    let mini_cfg = AppConfig::from_yaml_str(mini_yaml).expect("parse mini.yaml");
+    assert!(
+        mini_cfg
+            .agent
+            .instance_template
+            .contains("explicit acceptance criteria"),
+        "{}",
+        mini_cfg.agent.instance_template
+    );
 }
