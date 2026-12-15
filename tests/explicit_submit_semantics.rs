@@ -274,8 +274,7 @@ fn default_config_retains_recommended_workflow() {
         "{tmpl}"
     );
 
-    let mini_yaml = bashcrab::config::builtin_config_yaml("mini").expect("builtin mini");
-    let mini_cfg = AppConfig::from_yaml_str(mini_yaml).expect("parse mini.yaml");
+    let mini_cfg = AppConfig::builtin_mini();
     assert!(
         mini_cfg
             .agent
