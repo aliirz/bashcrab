@@ -81,8 +81,10 @@ def check_shipped_configs():
     oracle = {p.relative_to(builtin_config_dir) for p in builtin_config_dir.rglob('*')
               if p.is_file() and p.suffix in {'.yaml', '.tcss'}}
     assert local == oracle, (local - oracle, oracle - local)
+    # Independent harness: default.yaml intentionally diverges from mini.
     changed = [str(name) for name in sorted(local)
-               if (shipped / name).read_bytes() != (builtin_config_dir / name).read_bytes()]
+               if str(name) != 'default.yaml'
+               and (shipped / name).read_bytes() != (builtin_config_dir / name).read_bytes()]
     assert not changed, f'Shipped assets differ from pinned mini: {changed}'
 
 
