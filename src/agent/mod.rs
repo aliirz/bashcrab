@@ -1512,6 +1512,7 @@ fn hard_stop_seconds(limit: u64) -> u64 {
     }
 }
 
+#[cfg(test)]
 fn format_time_budget_note(elapsed: u64, budget: u64, include_nudge: bool) -> String {
     format_time_budget_milestone_note(elapsed, budget, false, include_nudge)
 }
