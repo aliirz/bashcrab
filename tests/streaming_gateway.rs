@@ -205,3 +205,33 @@ async fn streaming_carries_distinct_provider_reasoning_fields() {
     assert_eq!(reply.rest["reasoning_content"], "native trace");
     assert_eq!(reply.rest["reasoning"], "provider trace");
 }
+
+#[tokio::test]
+async fn a_gateway_can_split_one_event_across_data_lines() {
+    let server = MockServer::start().await;
+    let event = json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+        "index":0,"id":"call-a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"printf 🦀\"}"}
+    }]},"finish_reason":"tool_calls"}],"usage":{"cost":0.007}});
+    let data = serde_json::to_string_pretty(&event).unwrap();
+    let mut body = String::from(": heartbeat\r\n\r\nevent: message\r\n");
+    for line in data.lines() {
+        body.push_str(&format!("data: {line}\r\n"));
+    }
+    body.push_str("\r\ndata: [DONE]\r\n\r\n");
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream; charset=utf-8"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let model = gateway(&server, None);
+    let reply = model
+        .query(&[model.format_message("user", "check")])
+        .await
+        .unwrap();
+    let actions = reply.extra.actions.unwrap();
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].command, "printf 🦀");
+    assert_eq!(reply.extra.cost, Some(0.007));
+}

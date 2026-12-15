@@ -85,6 +85,17 @@ struct Reply {
 }
 
 impl Reply {
+    // SSE dispatches an event at a blank line. Multiple data fields belong
+    // to the same JSON value, even if they arrived in different HTTP chunks.
+    fn event(&mut self, data: &[u8]) -> Result<bool, TransportError> {
+        match data.trim_ascii() {
+            b"[DONE]" => return Ok(true),
+            b"" => (),
+            data => self.push(data)?,
+        }
+        Ok(false)
+    }
+
     fn push(&mut self, data: &[u8]) -> Result<(), TransportError> {
         let mut event: Value = serde_json::from_slice(data).map_err(invalid_json)?;
         if !event["error"].is_null() {
@@ -154,29 +165,43 @@ pub(super) async fn collect(
         ..Reply::default()
     };
     let mut line = Vec::new();
+    let mut event = Vec::new();
+    let mut after_cr = false;
     // Bound both a single unterminated event and the accumulated reply.
     let mut remaining = 64 * 1024 * 1024usize;
     while let Some(chunk) = response.chunk().await.map_err(super::transport_error)? {
         remaining = remaining
             .checked_sub(chunk.len())
             .ok_or_else(|| TransportError::failed("chat stream exceeded 64 MiB"))?;
-        for part in chunk.split_inclusive(|b| *b == b'\n') {
-            line.extend_from_slice(part);
-            if line.len() > 1024 * 1024 {
-                return Err(TransportError::failed("chat event exceeded 1 MiB"));
-            }
-            if !part.ends_with(b"\n") {
+        for &byte in chunk.as_ref() {
+            // CR, LF and CRLF are valid delimiters. CRLF may straddle chunks.
+            if std::mem::take(&mut after_cr) && byte == b'\n' {
                 continue;
             }
-            if let Some(data) = line.strip_prefix(b"data:") {
-                match data.trim_ascii() {
-                    b"[DONE]" => return reply.finish(),
-                    b"" => (),
-                    data => reply.push(data)?,
+            if !matches!(byte, b'\r' | b'\n') {
+                if line.len() + event.len() >= 1024 * 1024 {
+                    return Err(TransportError::failed("chat event exceeded 1 MiB"));
                 }
+                line.push(byte);
+                continue;
+            }
+            after_cr = byte == b'\r';
+            if line.is_empty() {
+                if reply.event(&event)? {
+                    return reply.finish();
+                }
+                event.clear();
+            } else if let Some(data) = line.strip_prefix(b"data:") {
+                event.extend_from_slice(data);
+                event.push(b'\n');
             }
             line.clear();
         }
     }
+    // A few gateways close immediately after the last event.
+    if let Some(data) = line.strip_prefix(b"data:") {
+        event.extend_from_slice(data);
+    }
+    reply.event(&event)?;
     reply.finish()
 }
