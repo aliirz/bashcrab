@@ -1477,11 +1477,6 @@ fn budget_seconds_from_env() -> Option<u64> {
         "BASHCRAB_TIME_BUDGET_SECONDS",
         "HARBOR_AGENT_TIMEOUT_SEC",
         "HARBOR_AGENT_TIMEOUT",
-        "AGENT_TIMEOUT_SEC",
-        "AGENT_TIMEOUT",
-        "TB_AGENT_TIMEOUT",
-        "TASK_TIMEOUT_SEC",
-        "TIMEOUT_SECONDS",
         "BASHCRAB_WALL_TIME_LIMIT_SECONDS",
         "MSWEA_WALL_TIME_LIMIT_SECONDS",
     ];
