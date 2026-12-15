@@ -89,6 +89,8 @@ Type `/resume` to list recent conversations for this working directory, or `/res
 
 Resume and compact omit tool output and images. Session archives contain plain text and can include secrets. To disable automatic archives, launch with `BASHCRAB_NO_SESSIONS=1 bashcrab`.
 
+See [the agent loop](@/how-it-works.md#the-agent-loop) to follow a command from approval to the next model request.
+
 ## Keyboard shortcuts
 
 | Key | Action |

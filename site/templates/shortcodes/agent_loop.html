@@ -1,0 +1,47 @@
+<figure class="flow loop">
+  <fieldset>
+    <legend>Follow a reply</legend>
+    <label><input type="radio" name="reply" value="bash" checked> Bash call</label>
+    <label><input type="radio" name="reply" value="done"> Answer</label>
+    <label><input type="radio" name="reply" value="retry"> Bad format</label>
+  </fieldset>
+  <svg viewBox="0 0 460 428" role="img" aria-labelledby="loop-title loop-desc">
+    <title id="loop-title">How one agent turn runs</title>
+    <desc id="loop-desc">Before each model request, check limits. Parse the response. Approved Bash calls produce observations for the next step. A complete answer ends the turn. Malformed replies can trigger a retry.</desc>
+    <defs><marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path fill="var(--soft)" d="M0 0 10 5 0 10Z"/></marker></defs>
+    <g class="wires" marker-end="url(#tip)">
+      <path d="M130 39V66"/><path d="M130 110V138"/><path d="M130 182V210"/>
+      <path d="M214 88H289"/>
+      <path class="bash" d="M130 254V282"/><path class="bash" d="M130 326V354"/>
+      <path class="bash" d="M46 376H29Q15 376 15 362V102Q15 88 29 88H46"/>
+      <path class="done" d="M214 232H289"/>
+      <path class="retry" d="M214 242H240Q251 242 251 253V293Q251 304 263 304H289"/>
+      <path d="M265 240Q253 232 265 224" stroke="var(--inset)" stroke-width="8" marker-end="none"/>
+      <path class="retry" d="M361 282V273H275Q265 273 265 263V240Q253 232 265 224V135Q265 123 253 123H232Q222 123 222 113V100H214"/>
+      <path class="retry" d="M361 326V354"/>
+    </g>
+    <g class="node">
+      <text class="tag" x="130" y="31">YOUR TASK</text>
+      <rect x="46" y="66" width="168" height="44"/><text x="130" y="94">Check limits</text>
+      <rect x="289" y="66" width="144" height="44"/><text x="361" y="94">Limit reached</text>
+      <rect x="46" y="138" width="168" height="44"/><text x="130" y="166">Ask the model</text>
+      <rect x="46" y="210" width="168" height="44"/><text x="130" y="238">Parse reply</text>
+      <g class="done"><rect x="289" y="210" width="144" height="44"/><text x="361" y="238">Finish turn</text></g>
+      <g class="bash">
+        <rect x="46" y="282" width="168" height="44"/><text x="130" y="310">Approve &amp; run</text>
+        <rect x="46" y="354" width="168" height="44"/><text x="130" y="382">Record result</text>
+      </g>
+      <g class="retry">
+        <rect x="289" y="282" width="144" height="44"/><text x="361" y="310">Retry?</text>
+        <rect x="289" y="354" width="144" height="44"/><text x="361" y="382">Stop at cap</text>
+      </g>
+      <text class="tag" x="361" y="160">RETRY WITH</text><text class="tag" x="361" y="179">GUIDANCE</text>
+      <text class="tag" x="130" y="419">NEXT STEP</text>
+    </g>
+  </svg>
+  <figcaption>
+    <span class="bash">The model requests Bash. After approval, the command runs in a fresh shell. Its output and exit status go into the history for the next request.</span>
+    <span class="done">An interactive reply can be a complete answer with no command. The editor waits for your next message. An explicit submission can also finish the task.</span>
+    <span class="retry">A malformed action adds correction instructions to the history. The next request tries again unless the configured consecutive error cap has been reached.</span>
+  </figcaption>
+</figure>

@@ -16,6 +16,7 @@ ROUTES = (
     'config',
     'cookbook',
     'compare',
+    'how-it-works',
 )
 
 for section in ROUTES:
@@ -59,6 +60,12 @@ for section in ROUTES:
                 errors.append(f'Overview missing product visual: {asset}')
     if section == 'config' and '/img/agents-md.mp4' not in html_plain:
         errors.append('config: missing clip agents-md')
+    if section == 'how-it-works':
+        for anchor in ('loop-title', 'loop-desc', 'checks-title', 'checks-desc'):
+            if f'id="{anchor}"' not in html:
+                errors.append(f'Missing diagram annotation {anchor}')
+        if html.count('name="reply"') != 3:
+            errors.append('Expected three agent reply paths')
     if section == 'terminal':
         for clip in ('approvals', 'destructive', 'steering', 'long-output'):
             if f'/img/{clip}.mp4' not in html_plain:

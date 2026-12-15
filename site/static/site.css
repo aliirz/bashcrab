@@ -254,3 +254,44 @@ footer a { padding: .75rem 0; }
   .layout { grid-template-columns: 12rem minmax(0, 46rem); }
   main { max-width: 46rem; }
 }
+
+/* The two diagrams share the manual's colour tokens in both themes. */
+.flow {
+  --trace: #b43b1c;
+  margin: 1.4rem 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--inset);
+}
+@media (prefers-color-scheme: dark) { .flow { --trace: #ff926e; } }
+.flow svg { display: block; width: 100%; max-width: 32rem; margin: .8rem auto; }
+.flow .wires { fill: none; stroke: var(--soft); stroke-width: 1.6; }
+.flow .node { fill: var(--ink); text-anchor: middle; font: 500 18px Plex, sans-serif; }
+.flow .tag { fill: var(--soft); font: 13px 'Plex Mono', monospace; letter-spacing: 1px; }
+.flow rect { rx: 8px; fill: var(--paper); stroke: var(--border); }
+.flow .focus, .loop:has([value="bash"]:checked) .bash rect,
+.loop:has([value="done"]:checked) .done rect,
+.loop:has([value="retry"]:checked) .retry rect {
+  stroke: var(--trace); stroke-width: 2;
+  fill: color-mix(in srgb, var(--coral) 11%, var(--paper));
+}
+.loop:has([value="bash"]:checked) path.bash,
+.loop:has([value="done"]:checked) path.done,
+.loop:has([value="retry"]:checked) path.retry { stroke: var(--trace); stroke-width: 2.6; }
+.flow fieldset { margin: 1rem 0 0; border: 0; padding: 0 .9rem; text-align: center; }
+.flow legend { margin: auto; font: .8rem var(--mono); color: var(--soft); }
+.flow label { display: inline-flex; align-items: center; min-height: 44px; gap: .35rem; padding: 0 .45rem; cursor: pointer; }
+.flow input { accent-color: var(--trace); margin: 0; }
+.flow figcaption { font: inherit; font-size: .94rem; padding: .9rem 1.1rem; }
+.flow figcaption span { display: block; }
+.loop:has(input:checked) figcaption span { display: none; }
+.loop:has([value="bash"]:checked) figcaption .bash,
+.loop:has([value="done"]:checked) figcaption .done,
+.loop:has([value="retry"]:checked) figcaption .retry { display: block; }
+@media (max-width: 450px) {
+  .flow { margin-inline: -12px; }
+  .flow fieldset { padding: 0 .2rem; }
+  .flow label { font-size: .875rem; padding: 0 .2rem; gap: .2rem; }
+  .flow .node { font-size: 19px; }
+  .flow .tag { font-size: 15px; }
+}
