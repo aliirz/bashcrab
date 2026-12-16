@@ -18,6 +18,30 @@ Each job includes all three agents. The agent timeouts come directly from the ta
 
 The cohort comes from an existing local evaluation plan. It excludes four Terminal-Bench tasks involving biological assembly, password recovery or model extraction. Development runs and the separate [#108](https://github.com/aliirz/bashcrab/issues/108) smoke task are outside the score. The run uses a single build with no per-task overrides.
 
+## What happened on the speed check
+
+On 15 December 2026 UTC all three agents passed `abs-stepped-slices` in one fresh DeepSWE job. The table includes an earlier run of the starting commit on the same setup. Requests and costs come from the provider proxy. Wall time covers the entire Harbor trial.
+
+| Agent | Wall | Agent execution | Turns | Requests | Reasoning tokens per request, mean / median | Reported cost |
+|---|---:|---:|---:|---:|---:|---:|
+| Bashcrab `4514b90`, earlier run | 1,002 s | 900 s | 102 | 126 | 1,304 / 177.5 | $0.1177 |
+| Bashcrab `42cd3d4` | 543 s | 465 s | 87 | 87 | 442 / 58 | $0.0470 |
+| Pi | 641 s | 512 s | 82 | 82 | 449 / 90 | $0.0570 |
+| mini-swe-agent | 1,207 s | 1,089 s | 93 | 126 | 2,059 / 277 | $0.1748 |
+
+The original Bashcrab run paid for 24 more requests than the agent recorded. A local synthetic gateway reproduced the problem inside Harbor. An 18-second silent completion triggered a second POST after about 15 seconds. Streaming with a heartbeat every six seconds delivered the same command in one request. In the live smoke job, Bashcrab and Pi each sent unique requests. Mini repeated 33 request bodies, which helps explain the difference between its $0.059 trajectory estimate and $0.175 in reported provider charges.
+
+The shorter Bashcrab prompt cut first-request input from 1,895 to 1,299 tokens. Prior reasoning stayed in the replayed history and 98.7% of the candidate's input tokens were cache hits. Looking only at **delivered** Bashcrab replies, mean reasoning was about 441 tokens before and 442 after. The drop in reasoning per billed request therefore includes avoiding duplicate work. One trial cannot isolate the prompt's effect or establish a general speed ranking.
+
+## What the failed trials revealed
+
+The scored run kept `42cd3d4` throughout. Separate tests on later builds isolated two ways to lose the rest of a task's time budget.
+
+* **A long model turn could start over.** In one code-golf attempt the proxy saw the same request seven times, each lasting about 61 seconds. A synthetic gateway that kept sending heartbeats for 65 seconds reproduced the cutoff. The updated CLI accepts that reply in one request. It still times out on 60 seconds of silence and respects explicit limits and the task deadline. See [gateway tests](../../tests/streaming_gateway.rs).
+* **A background service could hold a command open.** Two Windows setup attempts stopped after commands that started Nginx. In a separate container, Nginx successfully started and retained the shell's output pipe. The original build was still waiting at 12 seconds with a two-second command timeout. Build `499459a` returned exit code zero and checked that the service was alive in 0.40–0.44 seconds in three runs. This reproduces a plausible cause of the stalls. It does not establish that fixing them will produce correct Windows installations. See [command timeouts](../../docs/COMMAND_TIMEOUTS.md).
+
+For [#107](https://github.com/aliirz/bashcrab/issues/107), the Docker test builds a local package that pauses during configuration, interrupts the install and exercises recovery. It checks the installer lock, the package's setup marker and a clean `dpkg --audit`. The Bash runner warns the model about the interrupted command and defers a submission queued in that batch. Bashcrab does not run elevated repair commands on its own. See the [Docker fixture](../../tests/e2e_docker.rs) and [batch tests](../../tests/toolcall_mock.rs).
+
 ## Scoring
 
 * **Solve rate** counts all attempts that earn a valid verifier reward of 1. A timeout can still earn credit if the agent saved a correct artifact. Three wins on a task count as three solves. A task is fully matched when all nine rewards are valid.
