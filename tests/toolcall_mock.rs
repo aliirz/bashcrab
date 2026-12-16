@@ -479,3 +479,42 @@ async fn task_deadline_cancels_an_inflight_query_and_saves_the_trajectory() {
     assert_eq!(saved["info"]["exit_status"], "TimeExceeded");
     assert_eq!(saved["info"]["model_stats"]["api_calls"], 1);
 }
+
+#[tokio::test]
+async fn task_deadline_stops_the_remaining_bash_calls_in_a_batch() {
+    let server = MockServer::start().await;
+    let action = |id, command| {
+        json!({"id":id,"type":"function","function":{"name":"bash",
+            "arguments":json!({"command":command}).to_string()}})
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"",
+                "tool_calls":[action("first","echo starting; sleep 10"),
+                              action("late","touch late; echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")]}}],
+            "usage":{"cost":0.001}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempdir().unwrap();
+    let mut cfg = agent_config(None);
+    cfg.time_budget_seconds = 1;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+
+    let result = agent.run("stop between commands").await.unwrap();
+    assert!(!dir.path().join("late").exists());
+    assert_eq!(result["exit_status"], "TimeExceeded");
+    let mut observations = agent.messages.iter().filter(|m| m.role == "tool");
+    let ran = observations.next().unwrap();
+    assert_eq!(ran.extra.raw_output.as_deref(), Some("starting\n"));
+    let skipped = observations.next().unwrap();
+    assert_eq!(
+        skipped.extra.exception_info.as_deref(),
+        Some("action was not executed")
+    );
+}

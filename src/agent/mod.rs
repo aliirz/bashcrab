@@ -266,12 +266,17 @@ impl DefaultAgent {
         } else {
             hard_stop_seconds(limit)
                 .saturating_sub(self.elapsed_secs())
-                .max(1)
                 .min(cap)
         }
     }
 
     fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
+        // A positive timeout is required by the runner. Once the budget is
+        // exhausted even a one-second allowance would start a late command.
+        let available = self.available_command_seconds();
+        if available == 0 {
+            return None;
+        }
         // Read the environment default without rebuilding template variables.
         let seconds = requested.unwrap_or_else(|| {
             self.env
@@ -280,13 +285,13 @@ impl DefaultAgent {
                 .and_then(Value::as_u64)
                 .unwrap_or(120)
         });
-        Some(seconds.clamp(1, self.available_command_seconds()))
+        Some(seconds.clamp(1, available))
     }
 
-    fn timeout_hint(&self, used: Option<u64>) -> &'static str {
+    fn timeout_hint(&self, used: u64) -> &'static str {
         // Recheck the budget after waiting. The last command may have used
         // more time than is now available for another attempt.
-        if used.is_some_and(|seconds| seconds >= self.available_command_seconds()) {
+        if used >= self.available_command_seconds() {
             ". A longer run would exceed the current limit. Check partial results and resume from saved work or try a smaller approach."
         } else {
             ". Check partial results first. Request more time with the bash timeout argument (seconds) if needed."
@@ -668,6 +673,9 @@ impl DefaultAgent {
                     ));
                 }
             }
+            let timeout = self
+                .command_timeout(None)
+                .ok_or_else(AgentFlowError::time_exceeded)?;
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk,
@@ -680,7 +688,7 @@ impl DefaultAgent {
                     tool_call_id: None,
                     timeout: None,
                 };
-                let execution = self.env.execute(&action, None, self.command_timeout(None));
+                let execution = self.env.execute(&action, None, Some(timeout));
                 tokio::pin!(execution);
                 loop {
                     tokio::select! {
@@ -1098,6 +1106,12 @@ impl DefaultAgent {
             // execution. It is UI-only and never enters messages/trajectory.
             let snapshot_root = self.change_snapshot_root();
             let snapshot_before = capture_change_snapshot(snapshot_root.clone()).await;
+            // A previous command or its approval may have used the remaining
+            // time. Keep completed outputs and mark the rest as unexecuted.
+            let Some(timeout) = self.command_timeout(action.timeout) else {
+                self.add_observation_messages(&actions, &outputs)?;
+                return Err(AgentFlowError::time_exceeded());
+            };
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk: risk.clone(),
@@ -1121,8 +1135,8 @@ impl DefaultAgent {
                 None
             };
             let environment = Arc::clone(&self.env);
-            let timeout = self.command_timeout(action.timeout);
-            let execution = environment.execute_with_output(&exec_action, None, timeout, on_output);
+            let execution =
+                environment.execute_with_output(&exec_action, None, Some(timeout), on_output);
             tokio::pin!(execution);
             self.ui.begin_work();
             let result = loop {
@@ -2011,10 +2025,12 @@ mod tests {
         agent.config.wall_time_limit_seconds = 60;
         agent.start = Instant::now() - std::time::Duration::from_secs(20);
         assert_eq!(agent.command_timeout(Some(120)), Some(40));
-        assert!(agent.timeout_hint(Some(10)).contains("Request more time"));
-        assert!(!agent.timeout_hint(Some(40)).contains("Request more time"));
+        assert!(agent.timeout_hint(10).contains("Request more time"));
+        assert!(!agent.timeout_hint(40).contains("Request more time"));
         agent.start = Instant::now() - std::time::Duration::from_secs(54);
-        assert!(!agent.timeout_hint(Some(10)).contains("Request more time"));
+        assert!(!agent.timeout_hint(10).contains("Request more time"));
+        agent.start = Instant::now() - std::time::Duration::from_secs(60);
+        assert_eq!(agent.command_timeout(Some(1)), None);
     }
 
     #[test]

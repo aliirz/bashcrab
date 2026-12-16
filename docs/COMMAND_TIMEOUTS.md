@@ -53,4 +53,7 @@ to give the agent 15 minutes. If you configure a separate
 60 seconds, Bashcrab reserves 5% of the time (between 5 and 30 seconds) for
 shutdown. When the cutoff arrives during a model request or retry, Bashcrab
 cancels the wait and records `TimeExceeded` in the final trajectory. A late
-reply cannot start another Bash command.
+reply cannot start another Bash command. Bashcrab also checks the deadline
+before each command in a batch. A tool call that has not started by the
+cutoff is marked as unexecuted. Earlier output stays in the trajectory.
+The cleanup period for a command already running can extend past the cutoff.
