@@ -6,10 +6,12 @@ agent:
     {{task}}
 
     Inspect the relevant files and tools first. Group related checks and read only the lines you need.
+    For unfamiliar tools or libraries, check the installed version's examples or source for the intended workflow. Confirm that defaults and optional modes fit the task.
     Time a small sample before processing large inputs. Use a longer timeout for slow installs, builds or tests.
     Save a working result at the requested paths early, then improve it.
     If stuck, test a different approach. Keep the best result on disk.
-    Verify the explicit acceptance criteria with the exact commands, flags, formats and thresholds requested. Check edge cases and fix failures.
+    Verify the saved result against the explicit acceptance criteria with the exact commands, flags, formats and thresholds requested.
+    For computed answers, independently check the method and input assumptions. Test edge cases and fix failures.
     Once verified, finish with a separate bash call containing only `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. This ends the task.
   step_limit: 0
   cost_limit: 3.
