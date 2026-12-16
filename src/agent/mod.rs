@@ -834,7 +834,8 @@ impl DefaultAgent {
         }
 
         let limit = self.effective_wall_limit_seconds();
-        if limit > 0 && self.elapsed_secs() >= hard_stop_seconds(limit) {
+        let hard_stop = std::time::Duration::from_secs(hard_stop_seconds(limit));
+        if limit > 0 && self.start.elapsed() >= hard_stop {
             return Err(AgentFlowError::time_exceeded());
         }
 
@@ -864,6 +865,8 @@ impl DefaultAgent {
                 biased;
                 _ = wait_for_ctrl_c(self.ctrl_c_seen) => Err(AgentFlowError::fatal("KeyboardInterrupt", "", "")),
                 _ = self.ui.working_input() => Err(AgentFlowError::fatal("KeyboardInterrupt", "", "")),
+                // A slow response or retry backoff must leave time for the final save.
+                _ = tokio::time::sleep(hard_stop.saturating_sub(self.start.elapsed())), if limit > 0 => Err(AgentFlowError::time_exceeded()),
                 result = &mut query => result,
             }
         };

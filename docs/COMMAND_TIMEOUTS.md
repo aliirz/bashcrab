@@ -36,3 +36,13 @@ Wait for it to release the lock and leave lock files in place. Check
 `dpkg --audit`. If a package needs configuration and you have permission
 to repair it, run `dpkg --configure -a` and check the audit again.
 Bashcrab leaves that decision to the user or agent running the command.
+
+## Task deadline
+
+Use `-c agent.time_budget_seconds=900` or set `BASHCRAB_TIME_BUDGET_SECONDS=900`
+to give the agent 15 minutes. If you configure a separate
+`agent.wall_time_limit_seconds`, that sets the hard limit. For limits above
+60 seconds, Bashcrab reserves 5% of the time (between 5 and 30 seconds) for
+shutdown. When the cutoff arrives during a model request or retry, Bashcrab
+cancels the wait and records `TimeExceeded` in the final trajectory. A late
+reply cannot start another Bash command.

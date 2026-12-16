@@ -443,3 +443,35 @@ fn batch_observations_keep_shell_text_literal_and_report_failures() {
     );
     assert_eq!(messages[0].extra.raw_output.as_deref(), Some(body));
 }
+
+#[tokio::test]
+async fn task_deadline_cancels_an_inflight_query_and_saves_the_trajectory() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("deadline.json");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            toolcall_response(
+                "touch late; echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                "late",
+                0.01,
+            )
+            .set_delay(std::time::Duration::from_secs(2)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = agent_config(Some(path.clone()));
+    cfg.time_budget_seconds = 1;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+    let result = agent.run("stop at the deadline").await.unwrap();
+    assert_eq!(result["exit_status"], "TimeExceeded");
+    assert!(!dir.path().join("late").exists());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["info"]["exit_status"], "TimeExceeded");
+    assert_eq!(saved["info"]["model_stats"]["api_calls"], 1);
+}
