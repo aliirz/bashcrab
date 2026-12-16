@@ -78,6 +78,11 @@ assembles the reply before running any command. If a gateway rejects streaming,
 Bashcrab uses JSON on the next available retry. Set
 `-c model.model_kwargs.stream=false` to use JSON from the first request.
 
+Streaming requests default to 60 seconds between reads and five minutes
+in total. Use `-c model.timeout_secs=120` for an explicit two-minute request
+limit. The [task deadline](docs/COMMAND_TIMEOUTS.md) still applies during
+model calls and retries.
+
 ## Modes
 
 | Input | Behavior |

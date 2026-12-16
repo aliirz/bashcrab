@@ -7,9 +7,18 @@ use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn gateway(server: &MockServer, stream: Option<bool>) -> Arc<dyn Model> {
+    configured_gateway(server.uri(), stream, None)
+}
+
+fn configured_gateway(
+    url: String,
+    stream: Option<bool>,
+    timeout_secs: Option<u64>,
+) -> Arc<dyn Model> {
     let mut opts = ModelBuildOpts {
         model_name: Some("openai/deepseek/deepseek-v4.1-flash".into()),
-        base_url: Some(server.uri()),
+        base_url: Some(url),
+        timeout_secs,
         api_key: Some("synthetic-only".into()),
         model_kwargs: [
             ("reasoning_effort".into(), json!("low")),
@@ -234,4 +243,69 @@ async fn a_gateway_can_split_one_event_across_data_lines() {
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].command, "printf 🦀");
     assert_eq!(reply.extra.cost, Some(0.007));
+}
+
+#[tokio::test]
+async fn active_reasoning_can_outlive_a_minute_but_idle_and_explicit_limits_still_apply() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    // Advance only the long pauses between reads. Establish the TCP connection
+    // and exchange the actual bytes on a running clock.
+    for (timeout, gaps, succeeds) in [
+        (None, vec![35, 35], true),
+        (None, vec![65], false),
+        (None, vec![45; 7], false),
+        (Some(60), vec![35, 35], false),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let model = configured_gateway(
+            format!("http://{}", listener.local_addr().unwrap()),
+            None,
+            timeout,
+        );
+        let query =
+            tokio::spawn(
+                async move { model.query(&[model.format_message("user", "check")]).await },
+            );
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.set_nodelay(true).unwrap();
+        let mut buf = [0; 8192];
+        assert!(socket.read(&mut buf).await.unwrap() > 0);
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        for gap in gaps {
+            socket.write_all(b": working\n\n").await.unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(gap)).await;
+            tokio::time::resume();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        if !query.is_finished() {
+            let data = json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+                "index":0,"id":"a","type":"function","function":{"name":"bash","arguments":"{\"command\":\"true\"}"}
+            }]},"finish_reason":"tool_calls"}],"usage":{"cost":0.001}});
+            socket
+                .write_all(format!("data: {data}\n\ndata: [DONE]\n\n").as_bytes())
+                .await
+                .unwrap();
+        }
+        drop(socket);
+        let result = query.await.unwrap();
+        if succeeds {
+            assert_eq!(result.unwrap().extra.actions.unwrap()[0].command, "true");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.messages()[0].extra.exit_status.as_deref(),
+                Some("Timeout")
+            );
+        }
+    }
 }

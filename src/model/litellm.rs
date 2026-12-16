@@ -237,7 +237,12 @@ pub type LitellmTextbasedModel = LitellmModel;
 pub type LitellmResponseModel = LitellmModel;
 
 impl LitellmModel {
-    pub fn new(mut config: LitellmConfig) -> Result<Self> {
+    pub fn new(config: LitellmConfig) -> Result<Self> {
+        // A concrete config already has a caller-selected request limit.
+        Self::from_config(config, false)
+    }
+
+    pub(super) fn from_config(mut config: LitellmConfig, infer_timeout: bool) -> Result<Self> {
         // D278: promote model_kwargs.api_base onto base_url (litellm.completion kwargs).
         if config
             .base_url
@@ -303,10 +308,20 @@ impl LitellmModel {
                             .and_then(Value::as_str)
                             .is_some_and(|effort| !matches!(effort, "" | "none"))
                 });
+        // chat_raw applies one deadline to the entire exchange, including our
+        // stream collector. Preserve the usual 60 s guard between reads and
+        // give a progressing stream more time. Explicit limits always win.
+        let read_timeout = if stream_chat && infer_timeout {
+            let idle = std::time::Duration::from_secs(config.timeout_secs);
+            config.timeout_secs = 300;
+            Some(idle)
+        } else {
+            None
+        };
         Ok(Self {
             config,
             client: tokio::sync::OnceCell::new(),
-            transport: Arc::new(SharedTransport::new(stream_chat)),
+            transport: Arc::new(SharedTransport::new(stream_chat, read_timeout)),
             cost: Arc::new(Mutex::new(0.0)),
             n_calls: AtomicU64::new(0),
         })

@@ -11,14 +11,16 @@ use tokio::sync::OnceCell;
 #[derive(Default)]
 pub(super) struct SharedTransport {
     stream_chat: AtomicBool,
+    read_timeout: Option<Duration>,
     http: OnceCell<reqwest_transport::Client>,
     https: OnceCell<reqwest_transport::Client>,
 }
 
 impl SharedTransport {
-    pub(super) fn new(stream_chat: bool) -> Self {
+    pub(super) fn new(stream_chat: bool, read_timeout: Option<Duration>) -> Self {
         Self {
             stream_chat: AtomicBool::new(stream_chat),
+            read_timeout,
             ..Self::default()
         }
     }
@@ -35,6 +37,9 @@ impl SharedTransport {
             let mut builder = reqwest_transport::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .redirect(reqwest_transport::redirect::Policy::none());
+            if let Some(timeout) = self.read_timeout {
+                builder = builder.read_timeout(timeout);
+            }
             if !tls {
                 // HTTP needs no trust store. Redirects are disabled, and HTTPS
                 // requests always use the separate normally verified client.
