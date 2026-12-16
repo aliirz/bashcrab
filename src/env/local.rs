@@ -239,12 +239,20 @@ async fn run_with_timeout(
     let mut group = CommandGroup(pid);
     let mut stdout = child.stdout.take().expect("stdout piped");
 
+    // Dropping the command future must also stop its output reader, even if
+    // a service in another session inherited a copy of the write end.
+    let (stop_reader, mut stopped) = tokio::sync::oneshot::channel::<()>();
     let mut stdout_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];
         let mut preview = crate::agent::display::LastLinePreview::default();
         loop {
-            match stdout.read(&mut chunk).await {
+            let read = tokio::select! {
+                biased;
+                _ = &mut stopped => break,
+                read = stdout.read(&mut chunk) => read,
+            };
+            match read {
                 Ok(0) => break,
                 Ok(n) => {
                     buf.extend_from_slice(&chunk[..n]);
@@ -315,7 +323,16 @@ async fn run_with_timeout(
             group.0 = None;
             let _ = child.start_kill();
             let _ = child.wait().await;
-            let out = stdout_task.await.unwrap_or_default();
+            // Allow the last buffered bytes to arrive. An independent daemon
+            // can keep the pipe open forever after this group is gone.
+            let out = match tokio::time::timeout(Duration::from_millis(250), &mut stdout_task).await
+            {
+                Ok(result) => result.unwrap_or_default(),
+                Err(_) => {
+                    let _ = stop_reader.send(());
+                    stdout_task.await.unwrap_or_default()
+                }
+            };
             let combined = String::from_utf8_lossy(&out).into_owned();
             if interrupted {
                 return Ok(CommandOutput {
@@ -358,6 +375,43 @@ mod tests {
         let out = env.execute_command("sleep 30").await.unwrap();
         assert_eq!(out.returncode, -1);
         assert!(out.exception_info.contains("timed out") || out.exception_info.contains("Timeout"));
+    }
+
+    #[tokio::test]
+    async fn a_detached_writer_cannot_hold_the_output_pipe_past_timeout() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = LocalEnvironment::new(LocalEnvironmentConfig {
+            cwd: dir.path().to_string_lossy().into_owned(),
+            timeout: 1,
+            ..Default::default()
+        });
+        // Like a background service, this process leaves the shell's group but
+        // keeps stdout open. Release it even if the regression test times out.
+        let command = r#"python3 -c '
+import os, time
+os.setsid()
+print("partial output", flush=True)
+until = time.monotonic() + 10
+while not os.path.exists("release") and time.monotonic() < until:
+    time.sleep(0.05)
+open("finished", "w").close()
+' &
+wait"#;
+        let result =
+            tokio::time::timeout(Duration::from_secs(6), env.execute_command(command)).await;
+        std::fs::write(dir.path().join("release"), "").unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !dir.path().join("finished").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the service should be able to finish independently");
+        let output = result
+            .expect("waiting for EOF exceeded the timeout")
+            .unwrap();
+        assert!(output.exception_info.contains("TimeoutExpired"));
+        assert!(output.output.contains("partial output"), "{output:?}");
     }
 
     #[tokio::test]
