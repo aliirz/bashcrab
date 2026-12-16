@@ -197,6 +197,29 @@ impl Drop for CommandGroup {
     }
 }
 
+async fn drain_output(
+    reader: &mut tokio::task::JoinHandle<Vec<u8>>,
+    stop: &tokio::sync::watch::Sender<()>,
+    group: Option<u32>,
+) -> Vec<u8> {
+    // A service may start a new session and keep the pipe open after the
+    // shell returned successfully. Allow buffered bytes to arrive first.
+    loop {
+        if let Ok(result) = tokio::time::timeout(Duration::from_millis(250), &mut *reader).await {
+            return result.unwrap_or_default();
+        }
+        // Signal zero checks existence without signalling anything. Keep
+        // reading while a normal background job belongs to the command.
+        if let Some(id) = group {
+            if killpg(Pid::from_raw(id as i32), None) != Err(nix::errno::Errno::ESRCH) {
+                continue;
+            }
+        }
+        let _ = stop.send(());
+        return reader.await.unwrap_or_default();
+    }
+}
+
 async fn run_with_timeout(
     interpreter: &str,
     command: &str,
@@ -241,7 +264,7 @@ async fn run_with_timeout(
 
     // Dropping the command future must also stop its output reader, even if
     // a service in another session inherited a copy of the write end.
-    let (stop_reader, mut stopped) = tokio::sync::oneshot::channel::<()>();
+    let (stop_reader, mut stopped) = tokio::sync::watch::channel(());
     let mut stdout_task = tokio::spawn(async move {
         let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];
@@ -249,7 +272,7 @@ async fn run_with_timeout(
         loop {
             let read = tokio::select! {
                 biased;
-                _ = &mut stopped => break,
+                _ = stopped.changed() => break,
                 read = stdout.read(&mut chunk) => read,
             };
             match read {
@@ -277,7 +300,7 @@ async fn run_with_timeout(
         }
         result = tokio::time::timeout(Duration::from_secs(timeout_secs), async {
             let status = child.wait().await?;
-            let out = (&mut stdout_task).await.unwrap_or_default();
+            let out = drain_output(&mut stdout_task, &stop_reader, pid).await;
             Ok::<_, std::io::Error>((status, out))
         }) => Some(result),
     };
@@ -323,16 +346,7 @@ async fn run_with_timeout(
             group.0 = None;
             let _ = child.start_kill();
             let _ = child.wait().await;
-            // Allow the last buffered bytes to arrive. An independent daemon
-            // can keep the pipe open forever after this group is gone.
-            let out = match tokio::time::timeout(Duration::from_millis(250), &mut stdout_task).await
-            {
-                Ok(result) => result.unwrap_or_default(),
-                Err(_) => {
-                    let _ = stop_reader.send(());
-                    stdout_task.await.unwrap_or_default()
-                }
-            };
+            let out = drain_output(&mut stdout_task, &stop_reader, None).await;
             let combined = String::from_utf8_lossy(&out).into_owned();
             if interrupted {
                 return Ok(CommandOutput {
@@ -377,28 +391,30 @@ mod tests {
         assert!(out.exception_info.contains("timed out") || out.exception_info.contains("Timeout"));
     }
 
-    #[tokio::test]
-    async fn a_detached_writer_cannot_hold_the_output_pipe_past_timeout() {
+    async fn run_with_detached_writer(shell_end: &str, timeout: u64) -> CommandOutput {
         let dir = tempfile::tempdir().unwrap();
         let env = LocalEnvironment::new(LocalEnvironmentConfig {
             cwd: dir.path().to_string_lossy().into_owned(),
-            timeout: 1,
+            timeout,
             ..Default::default()
         });
         // Like a background service, this process leaves the shell's group but
         // keeps stdout open. Release it even if the regression test times out.
-        let command = r#"python3 -c '
+        let command = format!(
+            r#"python3 -c '
 import os, time
 os.setsid()
 print("partial output", flush=True)
+open("started", "w").close()
 until = time.monotonic() + 10
 while not os.path.exists("release") and time.monotonic() < until:
     time.sleep(0.05)
 open("finished", "w").close()
 ' &
-wait"#;
+{shell_end}"#
+        );
         let result =
-            tokio::time::timeout(Duration::from_secs(6), env.execute_command(command)).await;
+            tokio::time::timeout(Duration::from_secs(6), env.execute_command(&command)).await;
         std::fs::write(dir.path().join("release"), "").unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
             while !dir.path().join("finished").exists() {
@@ -407,11 +423,36 @@ wait"#;
         })
         .await
         .expect("the service should be able to finish independently");
-        let output = result
+        result
             .expect("waiting for EOF exceeded the timeout")
-            .unwrap();
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_detached_writer_cannot_hold_the_output_pipe_past_timeout() {
+        let output = run_with_detached_writer("wait", 1).await;
         assert!(output.exception_info.contains("TimeoutExpired"));
         assert!(output.output.contains("partial output"), "{output:?}");
+    }
+
+    #[tokio::test]
+    async fn a_detached_writer_preserves_the_finished_shells_status() {
+        let output =
+            run_with_detached_writer("until test -e started; do sleep 0.02; done; exit 7", 20)
+                .await;
+        assert_eq!(output.returncode, 7);
+        assert!(output.exception_info.is_empty());
+        assert_eq!(output.output, "partial output\n");
+    }
+
+    #[tokio::test]
+    async fn a_background_job_in_the_shell_group_keeps_its_output() {
+        let env = LocalEnvironment::new(LocalEnvironmentConfig::default());
+        let output = env
+            .execute_command("(sleep 1; echo after) & echo before")
+            .await
+            .unwrap();
+        assert_eq!(output.output, "before\nafter\n");
     }
 
     #[tokio::test]

@@ -24,11 +24,15 @@ and report the timeout used. Bashcrab suggests a longer timeout only if
 it fits the remaining budget and the command limit. Otherwise it suggests
 resuming from partial results or reducing the work.
 
+For local commands, Bashcrab collects output from the shell and background
+jobs in the same process group. Once that group exits, Bashcrab gives buffered
+output up to 250 ms to drain, then returns the shell's exit status even if
+a detached service still holds the pipe open. Redirect a service's output
+to a file to keep its later logs.
+
 On a local timeout Bashcrab sends the command group SIGTERM, gives it two
-seconds to clean up, then sends SIGKILL. After the shell exits, the reader
-drains buffered output for up to 250 ms. A service that moved to a different
-session may keep running, but an inherited output pipe can no longer stall
-the agent indefinitely.
+seconds to clean up, then sends SIGKILL. A service that moved to a different
+session may keep running. Its inherited output pipe cannot stall the agent.
 
 Docker runs GNU `timeout` inside the container, retaining partial output and
 killing the command group on expiry. Images must include coreutils (`timeout`);
