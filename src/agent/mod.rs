@@ -258,25 +258,39 @@ impl DefaultAgent {
         }
     }
 
-    fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
+    fn available_command_seconds(&self) -> u64 {
         let cap = self.config.max_command_timeout.max(1);
         let limit = self.effective_wall_limit_seconds();
-        let remaining = if limit == 0 {
+        if limit == 0 {
             cap
         } else {
             hard_stop_seconds(limit)
                 .saturating_sub(self.elapsed_secs())
                 .max(1)
                 .min(cap)
-        };
+        }
+    }
+
+    fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
         // Read the environment default without rebuilding template variables.
-        let default = self
-            .env
-            .serialize_info()
-            .pointer("/environment/timeout")
-            .and_then(Value::as_u64)
-            .unwrap_or(120);
-        Some(requested.unwrap_or(default).max(1).min(remaining))
+        let seconds = requested.unwrap_or_else(|| {
+            self.env
+                .serialize_info()
+                .pointer("/environment/timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(120)
+        });
+        Some(seconds.clamp(1, self.available_command_seconds()))
+    }
+
+    fn timeout_hint(&self, used: Option<u64>) -> &'static str {
+        // Recheck the budget after waiting. The last command may have used
+        // more time than is now available for another attempt.
+        if used.is_some_and(|seconds| seconds >= self.available_command_seconds()) {
+            ". A longer run would exceed the current limit. Check partial results and resume from saved work or try a smaller approach."
+        } else {
+            ". Check partial results first. Request more time with the bash timeout argument (seconds) if needed."
+        }
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -1141,7 +1155,7 @@ impl DefaultAgent {
                         output
                             .extra
                             .insert("timeout_seconds".into(), json!(timeout));
-                        output.exception_info.push_str(". Request more time with the bash timeout argument (seconds), within the agent limit.");
+                        output.exception_info.push_str(self.timeout_hint(timeout));
                     }
                     self.ui.on_event(AgentEvent::CommandFinished {
                         command: command.clone(),
@@ -1606,7 +1620,7 @@ fn format_time_budget_milestone_note(
     );
     if low_nudge {
         note.push_str(
-            "\n80% of time budget used; write a best-effort answer to the required path now before continuing, then finish, make sure the deliverable exists, then submit",
+            "\nWith 80% of the time budget used, write a best-effort answer to the required path now. Use the remaining time to verify its contents against the task and fix errors, then submit.",
         );
     } else if half_nudge {
         note.push_str(
@@ -1997,6 +2011,10 @@ mod tests {
         agent.config.wall_time_limit_seconds = 60;
         agent.start = Instant::now() - std::time::Duration::from_secs(20);
         assert_eq!(agent.command_timeout(Some(120)), Some(40));
+        assert!(agent.timeout_hint(Some(10)).contains("Request more time"));
+        assert!(!agent.timeout_hint(Some(40)).contains("Request more time"));
+        agent.start = Instant::now() - std::time::Duration::from_secs(54);
+        assert!(!agent.timeout_hint(Some(10)).contains("Request more time"));
     }
 
     #[test]
@@ -2035,7 +2053,8 @@ mod tests {
         assert!(agent.should_send_low_time_nudge(750, 900));
         let nudged = format_time_budget_note(750, 900, true);
         assert!(nudged.contains("[elapsed 12m30s of 15m budget, 2m30s remaining]"));
-        assert!(nudged.contains("finish, make sure the deliverable exists, then submit"));
+        assert!(nudged.contains("verify its contents"));
+        assert!(nudged.contains("then submit"));
         agent.low_time_nudge_sent = true;
         assert!(!agent.should_send_low_time_nudge(760, 900));
     }

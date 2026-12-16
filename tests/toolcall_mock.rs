@@ -382,10 +382,12 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
         ))
         .mount(&server)
         .await;
+    let mut cfg = agent_config(None);
+    cfg.max_command_timeout = 1;
     let mut agent = make_agent(
         test_model_toolcalling(&server.uri()),
         local_env(dir.path()),
-        agent_config(None),
+        cfg,
     );
     let result = agent
         .run("exercise package timeout recovery")
@@ -402,6 +404,8 @@ async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
             .unwrap()
     };
     assert!(output("install").contains("unpacking"));
+    assert!(output("install").contains("partial results"));
+    assert!(!output("install").contains("Request more time"));
     assert!(output("install").contains("dpkg --configure -a"));
     assert!(output("install").contains("dpkg --audit"));
     assert!(output("next").contains("next"));

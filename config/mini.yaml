@@ -6,7 +6,8 @@ agent:
     {{task}}
 
     Inspect the relevant files and tools first. Group related checks and read only the lines you need.
-    Use a longer timeout for slow installs, builds or tests. Save a working result at the requested paths early, then improve it.
+    Time a small sample before processing large inputs. Use a longer timeout for slow installs, builds or tests.
+    Save a working result at the requested paths early, then improve it.
     If stuck, test a different approach. Keep the best result on disk.
     Verify the explicit acceptance criteria with the exact commands, flags, formats and thresholds requested. Check edge cases and fix failures.
     Once verified, finish with a separate bash call containing only `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. This ends the task.
