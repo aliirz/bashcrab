@@ -64,6 +64,11 @@ fn programbench_dry_run_jsonl() {
 
     Command::new(cargo_bin("bashcrab-extra"))
         .current_dir(dir.path())
+        // A developer's saved model must never turn this dry run into real jobs.
+        .env("BASHCRAB_GLOBAL_CONFIG_DIR", dir.path().join("config"))
+        .env_remove("MSWEA_GLOBAL_CONFIG_DIR")
+        .env_remove("MSWEA_MODEL_NAME")
+        .env_remove("BASHCRAB_MODEL")
         .args([
             "programbench",
             "-i",

@@ -71,6 +71,18 @@ OPENAI_API_KEY=local-only bashcrab --base-url http://127.0.0.1:8000/v1 \
 
 **Only use trusted endpoints and config files.** With `openai/…` or `anthropic/…` and a custom API base, the model client sends the matching provider credential to that URL. Use a gateway-specific key for a proxy rather than reusing a production key.
 
+For an OpenAI-compatible Chat Completions gateway with a custom base URL,
+setting `-c model.model_kwargs.reasoning_effort=low` also enables streaming.
+This helps long reasoning turns stay connected through idle timeouts. Bashcrab
+assembles the reply before running any command. If a gateway rejects streaming,
+Bashcrab uses JSON on the next available retry. Set
+`-c model.model_kwargs.stream=false` to use JSON from the first request.
+
+Streaming requests default to 60 seconds between reads and five minutes
+in total. Use `-c model.timeout_secs=120` for an explicit two-minute request
+limit. The [task deadline](docs/COMMAND_TIMEOUTS.md) still applies during
+model calls and retries.
+
 ## Modes
 
 | Input | Behavior |

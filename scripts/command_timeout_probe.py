@@ -20,7 +20,11 @@ class Provider(http.server.BaseHTTPRequestHandler):
         self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(body)
     def log_message(self, *_): pass
 
-for command, requested, cap, expected in [('echo before; sleep 60; echo completed', 120, 1800, 'completed'), ('echo before; sleep 3; echo should-not-complete', 120, 1, None)]:
+for command, requested, cap, expected in [
+    ('echo before; sleep 60; echo completed', 120, 1800, 'completed'),
+    ('echo before; sleep 3; echo should-not-complete', 120, 1, None),
+    ('echo before; sleep 3; echo should-not-complete', 1, 120, None),
+]:
     with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
         root = Path(tmp)
         server.actions = [{'command': command, 'timeout': requested}, {'command': 'echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo done'}]
@@ -40,7 +44,8 @@ for command, requested, cap, expected in [('echo before; sleep 60; echo complete
             else:
                 assert 'should-not-complete' not in observed
                 assert '1 seconds' in observations[0]['content'], observations[0]
-                assert 'Request more time' in observations[0]['content'], observations[0]
+                assert 'partial results' in observations[0]['content'], observations[0]
+                assert ('Request more time' in observations[0]['content']) == (requested < cap), observations[0]
             print(f'PASS requested={requested}s cap={cap}s: partial/full output and execution limit')
         finally:
             server.shutdown()

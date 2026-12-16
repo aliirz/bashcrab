@@ -350,3 +350,171 @@ async fn repeated_format_error_history_matches_mini_message_count() {
     );
     assert_eq!(agent.messages.len(), 6);
 }
+
+#[tokio::test]
+async fn interrupted_package_recovery_is_bound_to_its_own_bash_result() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let installer = dir.path().join("apt-get");
+    std::fs::write(&installer, "#!/bin/sh\necho unpacking\nsleep 30\n").unwrap();
+    std::fs::set_permissions(&installer, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let server = MockServer::start().await;
+    let command = format!("{} install example", installer.display());
+    let action = |id, command| {
+        json!({"id":id,"type":"function","function":{"name":"bash",
+        "arguments":json!({"command":command,"timeout":1}).to_string()}})
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"",
+                "tool_calls":[action("install",command.as_str()),action("next","echo next"),
+                    action("early","echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo premature")]}}],
+            "usage":{"cost":0.001}
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(toolcall_response(
+            "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT; echo checked",
+            "submit",
+            0.001,
+        ))
+        .mount(&server)
+        .await;
+    let mut cfg = agent_config(None);
+    cfg.max_command_timeout = 1;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+    let result = agent
+        .run("exercise package timeout recovery")
+        .await
+        .unwrap();
+    assert_eq!(result["submission"].trim(), "checked");
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    let next: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+    let messages = next["messages"].as_array().unwrap();
+    let output = |id: &str| {
+        messages.iter().find(|m| m["tool_call_id"] == id).unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    assert!(output("install").contains("unpacking"));
+    assert!(output("install").contains("partial results"));
+    assert!(!output("install").contains("Request more time"));
+    assert!(output("install").contains("dpkg --configure -a"));
+    assert!(output("install").contains("dpkg --audit"));
+    assert!(output("next").contains("next"));
+    assert!(!output("next").contains("dpkg"));
+    assert!(output("early").contains("Submission deferred"));
+}
+
+#[test]
+fn batch_observations_keep_shell_text_literal_and_report_failures() {
+    use bashcrab::config::AppConfig;
+    use bashcrab::model::{format_toolcall_observation_messages, Action, CommandOutput};
+
+    let action = Action {
+        command: "check".into(),
+        tool_call_id: Some("check".into()),
+        timeout: None,
+    };
+    let body = "failed at src/main.rs:10\n\tassert_eq!(s, \"⚡\");\n";
+    let output = CommandOutput {
+        returncode: -1,
+        output: body.into(),
+        exception_info: "deadline expired".into(),
+        ..Default::default()
+    };
+    let config = AppConfig::builtin_mini();
+    let messages = format_toolcall_observation_messages(
+        &[action],
+        &[output],
+        config.model.observation_template.as_deref().unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
+    let request = messages[0].to_api_value();
+    let text = request["content"].as_str().unwrap();
+    assert!(text.contains(body), "{text}");
+    assert!(
+        text.contains("-1") && text.contains("deadline expired"),
+        "{text}"
+    );
+    assert_eq!(messages[0].extra.raw_output.as_deref(), Some(body));
+}
+
+#[tokio::test]
+async fn task_deadline_cancels_an_inflight_query_and_saves_the_trajectory() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("deadline.json");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            toolcall_response(
+                "touch late; echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT",
+                "late",
+                0.01,
+            )
+            .set_delay(std::time::Duration::from_secs(2)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut cfg = agent_config(Some(path.clone()));
+    cfg.time_budget_seconds = 1;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+    let result = agent.run("stop at the deadline").await.unwrap();
+    assert_eq!(result["exit_status"], "TimeExceeded");
+    assert!(!dir.path().join("late").exists());
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved["info"]["exit_status"], "TimeExceeded");
+    assert_eq!(saved["info"]["model_stats"]["api_calls"], 1);
+}
+
+#[tokio::test]
+async fn task_deadline_stops_the_remaining_bash_calls_in_a_batch() {
+    let server = MockServer::start().await;
+    let action = |id, command| {
+        json!({"id":id,"type":"function","function":{"name":"bash",
+            "arguments":json!({"command":command}).to_string()}})
+    };
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"",
+                "tool_calls":[action("first","echo starting; sleep 10"),
+                              action("late","touch late; echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT")]}}],
+            "usage":{"cost":0.001}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempdir().unwrap();
+    let mut cfg = agent_config(None);
+    cfg.time_budget_seconds = 1;
+    let mut agent = make_agent(
+        test_model_toolcalling(&server.uri()),
+        local_env(dir.path()),
+        cfg,
+    );
+
+    let result = agent.run("stop between commands").await.unwrap();
+    assert!(!dir.path().join("late").exists());
+    assert_eq!(result["exit_status"], "TimeExceeded");
+    let mut observations = agent.messages.iter().filter(|m| m.role == "tool");
+    let ran = observations.next().unwrap();
+    assert_eq!(ran.extra.raw_output.as_deref(), Some("starting\n"));
+    let skipped = observations.next().unwrap();
+    assert_eq!(
+        skipped.extra.exception_info.as_deref(),
+        Some("action was not executed")
+    );
+}

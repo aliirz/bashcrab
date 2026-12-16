@@ -362,7 +362,7 @@ pub fn build_model(opts: ModelBuildOpts) -> Result<Arc<dyn Model>> {
         }
         ModelClass::Litellm | ModelClass::LitellmTextbased | ModelClass::LitellmResponse => {
             let cfg = opts.to_litellm_config(class);
-            let model = LitellmModel::new(cfg)?;
+            let model = LitellmModel::from_config(cfg, opts.timeout_secs.is_none())?;
             Ok(Arc::new(model) as Arc<dyn Model>)
         }
         _ => {

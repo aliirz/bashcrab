@@ -42,7 +42,7 @@ pub use slash::{
 use crate::config::AgentSection;
 use crate::env::Environment;
 use crate::error::{AgentFlowError, BashcrabError, Result};
-use crate::model::{Action, Message, MessageContent, MessageExtra, Model};
+use crate::model::{Action, CommandOutput, Message, MessageContent, MessageExtra, Model};
 use crate::template::strict_env;
 use crate::trajectory::Trajectory;
 use regex::Regex;
@@ -258,25 +258,44 @@ impl DefaultAgent {
         }
     }
 
-    fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
+    fn available_command_seconds(&self) -> u64 {
         let cap = self.config.max_command_timeout.max(1);
         let limit = self.effective_wall_limit_seconds();
-        let remaining = if limit == 0 {
+        if limit == 0 {
             cap
         } else {
             hard_stop_seconds(limit)
                 .saturating_sub(self.elapsed_secs())
-                .max(1)
                 .min(cap)
-        };
+        }
+    }
+
+    fn command_timeout(&self, requested: Option<u64>) -> Option<u64> {
+        // A positive timeout is required by the runner. Once the budget is
+        // exhausted even a one-second allowance would start a late command.
+        let available = self.available_command_seconds();
+        if available == 0 {
+            return None;
+        }
         // Read the environment default without rebuilding template variables.
-        let default = self
-            .env
-            .serialize_info()
-            .pointer("/environment/timeout")
-            .and_then(Value::as_u64)
-            .unwrap_or(120);
-        Some(requested.unwrap_or(default).max(1).min(remaining))
+        let seconds = requested.unwrap_or_else(|| {
+            self.env
+                .serialize_info()
+                .pointer("/environment/timeout")
+                .and_then(Value::as_u64)
+                .unwrap_or(120)
+        });
+        Some(seconds.clamp(1, available))
+    }
+
+    fn timeout_hint(&self, used: u64) -> &'static str {
+        // Recheck the budget after waiting. The last command may have used
+        // more time than is now available for another attempt.
+        if used >= self.available_command_seconds() {
+            ". A longer run would exceed the current limit. Check partial results and resume from saved work or try a smaller approach."
+        } else {
+            ". Check partial results first. Request more time with the bash timeout argument (seconds) if needed."
+        }
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -654,6 +673,9 @@ impl DefaultAgent {
                     ));
                 }
             }
+            let timeout = self
+                .command_timeout(None)
+                .ok_or_else(AgentFlowError::time_exceeded)?;
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk,
@@ -666,7 +688,7 @@ impl DefaultAgent {
                     tool_call_id: None,
                     timeout: None,
                 };
-                let execution = self.env.execute(&action, None, self.command_timeout(None));
+                let execution = self.env.execute(&action, None, Some(timeout));
                 tokio::pin!(execution);
                 loop {
                     tokio::select! {
@@ -834,7 +856,8 @@ impl DefaultAgent {
         }
 
         let limit = self.effective_wall_limit_seconds();
-        if limit > 0 && self.elapsed_secs() >= hard_stop_seconds(limit) {
+        let hard_stop = std::time::Duration::from_secs(hard_stop_seconds(limit));
+        if limit > 0 && self.start.elapsed() >= hard_stop {
             return Err(AgentFlowError::time_exceeded());
         }
 
@@ -864,6 +887,8 @@ impl DefaultAgent {
                 biased;
                 _ = wait_for_ctrl_c(self.ctrl_c_seen) => Err(AgentFlowError::fatal("KeyboardInterrupt", "", "")),
                 _ = self.ui.working_input() => Err(AgentFlowError::fatal("KeyboardInterrupt", "", "")),
+                // A slow response or retry backoff must leave time for the final save.
+                _ = tokio::time::sleep(hard_stop.saturating_sub(self.start.elapsed())), if limit > 0 => Err(AgentFlowError::time_exceeded()),
                 result = &mut query => result,
             }
         };
@@ -1081,6 +1106,12 @@ impl DefaultAgent {
             // execution. It is UI-only and never enters messages/trajectory.
             let snapshot_root = self.change_snapshot_root();
             let snapshot_before = capture_change_snapshot(snapshot_root.clone()).await;
+            // A previous command or its approval may have used the remaining
+            // time. Keep completed outputs and mark the rest as unexecuted.
+            let Some(timeout) = self.command_timeout(action.timeout) else {
+                self.add_observation_messages(&actions, &outputs)?;
+                return Err(AgentFlowError::time_exceeded());
+            };
             self.ui.on_event(AgentEvent::CommandExecuting {
                 command: command.clone(),
                 risk: risk.clone(),
@@ -1104,8 +1135,8 @@ impl DefaultAgent {
                 None
             };
             let environment = Arc::clone(&self.env);
-            let timeout = self.command_timeout(action.timeout);
-            let execution = environment.execute_with_output(&exec_action, None, timeout, on_output);
+            let execution =
+                environment.execute_with_output(&exec_action, None, Some(timeout), on_output);
             tokio::pin!(execution);
             self.ui.begin_work();
             let result = loop {
@@ -1138,7 +1169,7 @@ impl DefaultAgent {
                         output
                             .extra
                             .insert("timeout_seconds".into(), json!(timeout));
-                        output.exception_info.push_str(". Request more time with the bash timeout argument (seconds), within the agent limit.");
+                        output.exception_info.push_str(self.timeout_hint(timeout));
                     }
                     self.ui.on_event(AgentEvent::CommandFinished {
                         command: command.clone(),
@@ -1159,6 +1190,21 @@ impl DefaultAgent {
                 }
                 Err(AgentFlowError::Submitted { messages }) => {
                     self.emit_change_diff(&command, snapshot_before, snapshot_after);
+                    // A submit queued in the same turn cannot have taken the
+                    // installer timeout into account. Return the observations
+                    // first, without running any privileged repair ourselves.
+                    if actions
+                        .iter()
+                        .zip(&outputs)
+                        .any(|(action, output)| interrupted_package_command(action, output))
+                    {
+                        outputs.push(CommandOutput {
+                            returncode: -1,
+                            output: "Submission deferred. Check the interrupted installation, then submit in a separate call.".into(),
+                            ..Default::default()
+                        });
+                        break;
+                    }
                     let submission = messages
                         .first()
                         .and_then(|m| m.extra.submission.clone())
@@ -1314,7 +1360,7 @@ impl DefaultAgent {
     fn add_observation_messages(
         &mut self,
         actions: &[crate::model::Action],
-        outputs: &[crate::model::CommandOutput],
+        outputs: &[CommandOutput],
     ) -> std::result::Result<(), AgentFlowError> {
         // Let each model formatter decide how to represent unexecuted actions:
         // tool-call models pad them; text models emit only completed outputs.
@@ -1329,21 +1375,17 @@ impl DefaultAgent {
                 append_observation_note(last, &note);
             }
         }
-        for (message, output) in obs.iter_mut().zip(outputs) {
+        for ((message, output), action) in obs.iter_mut().zip(outputs).zip(actions) {
             if let Some(note) = long_output::notice(output) {
                 append_observation_note(message, &note);
                 message.extra.raw_output = Some(output.output.clone());
             }
+            if interrupted_package_command(action, output) {
+                append_observation_note(message, "Package-manager command was cut off. Wait for any running installer to release the lock. Never delete lock files. Check `dpkg --audit` before submitting. If interrupted, run `dpkg --configure -a` with a sufficient timeout, then verify the audit is clean.");
+            }
         }
         let mut repeat_note = None;
         for (action, output) in actions.iter().zip(outputs.iter()) {
-            if output.extra.get("exception_type").and_then(Value::as_str) == Some("TimeoutExpired")
-                && package_manager_command(&action.command)
-            {
-                if let Some(last) = obs.last_mut() {
-                    append_observation_note(last, "Package-manager command was cut off. Before continuing or submitting, run `dpkg --configure -a` with a sufficient timeout, check its exit status and `dpkg --audit`, and resolve any reported errors. An interrupted install can prevent the verifier from installing its tools even if your task files are correct.");
-                }
-            }
             if let Some(n) =
                 self.repeat_tracker
                     .record(&action.command, output.returncode, &output.output)
@@ -1592,7 +1634,7 @@ fn format_time_budget_milestone_note(
     );
     if low_nudge {
         note.push_str(
-            "\n80% of time budget used; write a best-effort answer to the required path now before continuing, then finish, make sure the deliverable exists, then submit",
+            "\nWith 80% of the time budget used, write a best-effort answer to the required path now. Use the remaining time to verify its contents against the task and fix errors, then submit.",
         );
     } else if half_nudge {
         note.push_str(
@@ -1602,13 +1644,16 @@ fn format_time_budget_milestone_note(
     note
 }
 
-fn package_manager_command(command: &str) -> bool {
+fn interrupted_package_command(action: &Action, output: &CommandOutput) -> bool {
+    if output.extra.get("exception_type").and_then(Value::as_str) != Some("TimeoutExpired") {
+        return false;
+    }
     static PACKAGE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     PACKAGE
         .get_or_init(|| {
             regex::Regex::new(r"(?:^|[\s;&|])(?:/[\w./-]+/)?(?:apt-get|apt|dpkg)(?:\s|$)").unwrap()
         })
-        .is_match(command)
+        .is_match(&action.command)
 }
 
 fn append_observation_note(msg: &mut Message, note: &str) {
@@ -1980,6 +2025,12 @@ mod tests {
         agent.config.wall_time_limit_seconds = 60;
         agent.start = Instant::now() - std::time::Duration::from_secs(20);
         assert_eq!(agent.command_timeout(Some(120)), Some(40));
+        assert!(agent.timeout_hint(10).contains("Request more time"));
+        assert!(!agent.timeout_hint(40).contains("Request more time"));
+        agent.start = Instant::now() - std::time::Duration::from_secs(54);
+        assert!(!agent.timeout_hint(10).contains("Request more time"));
+        agent.start = Instant::now() - std::time::Duration::from_secs(60);
+        assert_eq!(agent.command_timeout(Some(1)), None);
     }
 
     #[test]
@@ -2018,7 +2069,8 @@ mod tests {
         assert!(agent.should_send_low_time_nudge(750, 900));
         let nudged = format_time_budget_note(750, 900, true);
         assert!(nudged.contains("[elapsed 12m30s of 15m budget, 2m30s remaining]"));
-        assert!(nudged.contains("finish, make sure the deliverable exists, then submit"));
+        assert!(nudged.contains("verify its contents"));
+        assert!(nudged.contains("then submit"));
         agent.low_time_nudge_sent = true;
         assert!(!agent.should_send_low_time_nudge(760, 900));
     }
