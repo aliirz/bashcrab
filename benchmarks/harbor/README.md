@@ -2,6 +2,20 @@
 
 This comparison asks how often an agent leaves a working solution on disk within the task deadline. It uses the same model, provider and reasoning effort for all three agents. The [task list](tasks.txt) was fixed before starting the scored run. This is a subset of two suites and carries no official leaderboard ranking.
 
+## Interim results
+
+The run paused on 16 December 2026 with [217 completed trials](trials.csv) out of 306 planned. All three agents finished three attempts each on 22 Terminal-Bench tasks. The other 19 completed trials belong to partially tested tasks, including all the DeepSWE trials so far. The comparison below counts only the 198 attempts on fully matched tasks.
+
+| Agent | Solves | Solve rate | Tasks solved at least once | Tasks solved all three times |
+|---|---:|---:|---:|---:|
+| Bashcrab `42cd3d4` | 53/66 | 80.3% | 18/22 | 17/22 |
+| Pi | 51/66 | 77.3% | 20/22 | 14/22 |
+| mini-swe-agent | 56/66 | 84.8% | 21/22 | 16/22 |
+
+Bashcrab solved two more attempts than Pi and three fewer than mini. The paired 95% intervals span zero in both comparisons, from −13.6 to +19.7 percentage points against Pi and −18.2 to +7.6 against mini. These results do not establish a winner.
+
+The run used the same Bashcrab build throughout. It predates the later gateway, command runner and verification prompt changes. When the host interrupted a job, Harbor kept scored attempts and restarted unfinished ones. A repeated resume masked a dummy proxy credential twice. Restoring the original mask allowed Harbor to match the saved configuration. Checksums of completed results stayed unchanged.
+
 ## Design
 
 | Setting | Value |
@@ -12,7 +26,7 @@ This comparison asks how often an agent leaves a working solution on disk within
 | Terminal-Bench 2.1 | 26 tasks at `d49e28f1e4ddd13d289e85a5f312a66750951932` |
 | DeepSWE v1.1 | 8 tasks at `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` |
 | Runner | Harbor 0.28.0, Docker Desktop on ARM64, 8 CPUs and 15.6 GiB available to Docker |
-| Schedule | Three independent attempts per agent per task, 306 total, four concurrent trials, up to four tasks per job |
+| Schedule | Three independent attempts per agent per task, 306 planned, four concurrent trials, up to four tasks per job |
 
 Each job includes all three agents. The agent timeouts come directly from the tasks. The Bashcrab adapter exports that deadline as `BASHCRAB_TIME_BUDGET_SECONDS` so the agent can plan around it. No extra time is added. Image builds and setup have separate timeouts. Harbor allows up to two retries for infrastructure problems and keeps agent and verifier timeouts as results. The agents retain their own prompts, tool sets, transports and context handling. The proxy enforces the same model settings for all requests.
 
@@ -52,7 +66,13 @@ For [#107](https://github.com/aliirz/bashcrab/issues/107), the Docker test build
 
 ## Recompute
 
-Use Python 3 with the standard library to score the original Harbor output or replay a sanitized export. The script only reads the selected tasks in a run directory and rejects inconsistent task checksums or excess attempts.
+Replay the checked-in results with Python 3 and the standard library. This runs offline.
+
+```sh
+python3 benchmarks/harbor/report.py benchmarks/harbor/trials.csv --detail
+```
+
+To score another Harbor run, use the commands below. The script only reads the selected tasks in a run directory and rejects inconsistent task checksums or excess attempts.
 
 ```sh
 python3 benchmarks/harbor/report.py "$RUN_DIR" --export trials.csv
