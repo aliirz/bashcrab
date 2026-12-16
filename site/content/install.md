@@ -4,12 +4,10 @@ weight = 1
 description = "Build bashcrab from source on macOS or Linux and set a model."
 +++
 
-Rust 1.89 or newer. No crates.io release yet.
+Install the latest `main` build on macOS or Linux with Rust 1.89 or newer. Run the same command again to update.
 
 ```sh
-git clone https://github.com/aliirz/bashcrab
-cd bashcrab
-cargo install --path . --locked
+cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab
 bashcrab --version
 ```
 
@@ -23,13 +21,30 @@ If the shell cannot find `bashcrab`, add `~/.cargo/bin` to `PATH`.
 bashcrab --install-completion   # --show-completion prints the script
 ```
 
+Start `bashcrab` in the repository you want to work on. If an older copy starts, use `command -v bashcrab` to see which executable your shell found. Development builds can share the same version number.
+
+## Optional tools
+
+The quick install includes only `bashcrab`. To add the config and trajectory tools, install the two helper binaries.
+
+```sh
+cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab-extra --bin bashcrab-e
+```
+
+Alternatively, build all three binaries from a fresh checkout.
+
+```sh
+git clone https://github.com/aliirz/bashcrab
+cd bashcrab
+cargo install --path . --locked
+```
+
 ## Model
 
 The first interactive run asks for a model from the OpenRouter list and for `OPENROUTER_API_KEY`. Both go into the global `.env` file. `/model` changes the default later.
 
 ```sh
 bashcrab-extra config setup
-bashcrab-extra config set OPENROUTER_API_KEY sk-or-...
 bashcrab-extra config path
 ```
 

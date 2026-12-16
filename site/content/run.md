@@ -29,6 +29,19 @@ WARNING: `-y` runs commands without approval. Use a disposable checkout.
 
 `bashcrab --help` lists the rest. Long output shows the first five and last five lines. In a terminal, a `full output:` path holds the rest. `NO_COLOR=1` turns off colour.
 
+## Set a task deadline
+
+Give a run 15 minutes with `-c agent.time_budget_seconds=900`. For example, in a disposable checkout run
+
+```sh
+bashcrab run -y -t "Run the tests and summarize failures" \
+  -c agent.time_budget_seconds=900 -o run.traj.json
+```
+
+For a batch, set `BASHCRAB_TIME_BUDGET_SECONDS=900` in the runner environment. Bashcrab reserves up to 30 seconds for shutdown. At the cutoff it stops waiting for model replies, skips queued commands and keeps earlier output in the trajectory. Cleanup of an active command can take longer.
+
+See [command timeouts](https://github.com/aliirz/bashcrab/blob/main/docs/COMMAND_TIMEOUTS.md) for per-command limits and interrupted installs.
+
 ## Trajectories
 
 `-o` writes a JSON trajectory with the format tag `mini-swe-agent-1.1`. The mini inspector reads it. The agent ends a run with `COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. `bashcrab-extra inspect` opens a saved file. A sample is in `tests/fixtures/sample.traj.json`.

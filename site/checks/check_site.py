@@ -38,12 +38,16 @@ for section in ROUTES:
     for forbidden in (r'\bport\b', 'drop-in', 'brew install', 'there is no tool-calling'):
         if re.search(forbidden, text, re.I):
             errors.append(f'{section}: unexpected {forbidden}')
+    if section in ('', 'install') and "cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab" not in text:
+        errors.append(f'{section or "Overview"}: missing main install command')
+    if section == 'install':
+        for phrase in ('git clone https://github.com/aliirz/bashcrab', 'cargo install --path .'):
+            if phrase not in text:
+                errors.append(f'Install missing: {phrase}')
     if not section:
         for phrase in (
             'A bash-only coding agent.',
             'Inspired by mini-swe-agent. Written in Rust.',
-            'git clone https://github.com/aliirz/bashcrab',
-            'cargo install --path .',
             '1.89',
             'The only tool is bash.',
         ):

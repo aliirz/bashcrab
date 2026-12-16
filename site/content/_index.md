@@ -11,12 +11,11 @@ sort_by = "weight"
 The only tool is bash. Every command waits for your approval.
 
 ```sh
-git clone https://github.com/aliirz/bashcrab
-cd bashcrab
-cargo install --path . --locked
+cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab
+bashcrab
 ```
 
-Rust 1.89 or newer. No crates.io release yet.
+Requires Rust 1.89 or newer. [Install from source or add the optional tools](@/install.md).
 
 <div class="features">
 <div>
