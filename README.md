@@ -12,6 +12,7 @@
 
 [![CI](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml/badge.svg)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
 [![coverage](https://img.shields.io/badge/coverage-lcov%20artifact-informational)](https://github.com/aliirz/bashcrab/actions/workflows/ci.yml)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 A Rust coding agent inspired by [mini-swe-agent](https://mini-swe-agent.com/latest/). Use one inline terminal editor with ordinary scrollback. For the status of compatibility with mini v2.4.6, see [`PORT_MAP.md`](PORT_MAP.md).
 
@@ -204,7 +205,7 @@ We stay faithful to mini’s core bet: **bash only, linear history, independent 
 
 ## License
 
-MIT. Built with respect for [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (Princeton / Stanford SWE-agent team). Logo assets in `assets/`.
+MITNC-1.0. See [`LICENSE`](LICENSE). Built with respect for [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) (Princeton / Stanford SWE-agent team). Logo assets in `assets/`.
 
 Custom configuration classes: see [runtime config providers](docs/CONFIG_PROVIDERS.md).
 

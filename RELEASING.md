@@ -8,7 +8,7 @@ step, and `cargo publish` is the one command that cannot be undone.
 - [ ] The crate name `bashcrab` is still free on crates.io.
 - [ ] `Cargo.toml` describes the project the way the site does: inspired by
       mini-swe-agent, written in Rust. It must not say "port".
-- [ ] `version`, `description`, `license`, `repository`, `homepage`,
+- [ ] `version`, `description`, `license-file`, `repository`, `homepage`,
       `documentation`, `authors`, `keywords`, `categories` are filled in.
 - [ ] `README.md` matches the current CLI: plain output by default, `--tui`
       for the Ledger, exit codes `0`/`1`/`130`.

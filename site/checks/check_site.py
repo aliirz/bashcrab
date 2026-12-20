@@ -31,6 +31,8 @@ for section in ROUTES:
         errors.append(f'{section}: missing viewport')
     if 'og:image' not in html or 'twitter:card' not in html or 'rel="canonical"' not in html:
         errors.append(f'{section}: missing Open Graph / Twitter / canonical tags')
+    if 'License MITNC-1.0' not in text:
+        errors.append(f'{section}: missing MITNC-1.0 license notice')
     # Wording guardrails from RELEASING.md: inspired by, not a "port" / drop-in.
     # "cargo install bashcrab" is allowed so the Pages build keeps working once
     # v0.1.0 lands on crates.io; pages must still not claim a publish that is not
@@ -110,6 +112,8 @@ else:
     nf = not_found.read_text()
     if 'Page not found' not in nf or 'href="/"' not in nf:
         errors.append('404.html should extend the manual chrome and link home')
+    if 'License MITNC-1.0' not in nf:
+        errors.append('404.html missing MITNC-1.0 license notice')
 
 for asset in ('og.png', 'favicon.ico', 'js/motion-12.23.24.mjs', 'motion-site.js'):
     if not (SITE / 'public' / asset).is_file():

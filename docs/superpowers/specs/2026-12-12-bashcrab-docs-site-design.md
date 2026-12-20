@@ -45,7 +45,7 @@ A failure even if the pages build:
 
 ## Constraints
 
-- Repo: `aliirz/bashcrab`. MIT. Copyright Ali Raza, 2026.
+- Repo: `aliirz/bashcrab`. MITNC-1.0. Copyright Ali Raza, 2026.
 - Brand assets already in `assets/`: coral crab `#E5603B`, eyes and dark field near `#0F1117`, light banner on a cool gray, wordmark with a block cursor, `$_` on the shell. Do not draw a second crab.
 - Rust 1.89+ is the MSRV. `cargo install bashcrab` is not available. Name `bashcrab` is free on crates.io as of 2026-12-12, and still must not be advertised as published.
 - `Cargo.toml` excludes `docs/superpowers/`. This spec does not ship in the crate. The site source must not be pulled into the crate either.
