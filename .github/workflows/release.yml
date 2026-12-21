@@ -1,0 +1,74 @@
+name: Release
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bashcrab-release
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify tag and main history
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[] | select(.name=="bashcrab").version')
+          test "$TAG" = "v$version"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --all-targets -- --skip docker_python_slim_completes_task
+      - run: cargo publish --locked --dry-run
+
+  cargo:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo publish --locked --no-verify
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  homebrew:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checksum release source
+        run: |
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz" -o "$RUNNER_TEMP/source.tgz"
+          tar -xOf "$RUNNER_TEMP/source.tgz" "bashcrab-${TAG#v}/Cargo.lock" | cmp - Cargo.lock
+          sha=$(sha256sum "$RUNNER_TEMP/source.tgz" | cut -d' ' -f1)
+          sed -e "s/@VERSION@/${TAG#v}/g" -e "s/@SHA256@/$sha/" .github/bashcrab.rb.in > "$RUNNER_TEMP/bashcrab.rb"
+          ruby -c "$RUNNER_TEMP/bashcrab.rb"
+      - uses: actions/checkout@v4
+        with:
+          repository: aliirz/homebrew-bashcrab
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+          path: tap
+      - working-directory: tap
+        run: |
+          mkdir -p Formula
+          if test -f Formula/bashcrab.rb; then
+            old=$(awk -F'"' '/^  version / {print $2}' Formula/bashcrab.rb)
+            ruby -rrubygems -e 'abort "Older release" if Gem::Version.new(ARGV[0]) < Gem::Version.new(ARGV[1])' "${TAG#v}" "$old"
+          fi
+          cp "$RUNNER_TEMP/bashcrab.rb" Formula/
+          git add Formula/bashcrab.rb
+          git diff --cached --quiet && exit 0
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "bashcrab $TAG"
+          git push origin HEAD:main

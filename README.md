@@ -20,11 +20,17 @@ The model’s only tool is **bash**. By default the model requests commands thro
 
 ## Install
 
-```bash
-cargo install --path .
-# or, once published:
-# cargo install bashcrab
+Install the beta on macOS or Linux with Homebrew or Cargo. Both commands build all three binaries from source.
+
+```sh
+brew install aliirz/bashcrab/bashcrab
 ```
+
+```sh
+cargo install bashcrab --locked --version '=0.0.1-beta.1'
+```
+
+To build a local checkout, run `cargo install --locked --path .`.
 
 Requires Rust **1.89 or newer** (MSRV in `Cargo.toml`). System packages older than 1.89 (for example Ubuntu's 1.85) will fail to build — install via [rustup](https://rustup.rs/).
 

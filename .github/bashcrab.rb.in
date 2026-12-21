@@ -1,0 +1,20 @@
+class Bashcrab < Formula
+  desc "Bash-only coding agent in Rust"
+  homepage "https://bashcrab.sh"
+  url "https://github.com/aliirz/bashcrab/archive/refs/tags/v@VERSION@.tar.gz"
+  version "@VERSION@"
+  sha256 "@SHA256@"
+  license "LicenseRef-MITNC-1.0"
+
+  depends_on "rust" => :build
+
+  def install
+    system "cargo", "install", *std_cargo_args
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/bashcrab --version")
+    assert_path_exists bin/"bashcrab-extra"
+    assert_path_exists bin/"bashcrab-e"
+  end
+end

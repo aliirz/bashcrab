@@ -11,11 +11,11 @@ sort_by = "weight"
 The only tool is bash. Every command waits for your approval.
 
 ```sh
-cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab
+cargo install bashcrab --locked --version '=0.0.1-beta.1'
 bashcrab
 ```
 
-Requires Rust 1.89 or newer. [Install from source or add the optional tools](@/install.md).
+Requires Rust 1.89 or newer. [Install with Homebrew or track main](@/install.md).
 
 <div class="features">
 <div>

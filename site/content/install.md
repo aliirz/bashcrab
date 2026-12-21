@@ -4,16 +4,24 @@ weight = 1
 description = "Build bashcrab from source on macOS or Linux and set a model."
 +++
 
+Install the beta on macOS or Linux with Homebrew or Cargo. Both commands build all three binaries from source.
+
+```sh
+brew install aliirz/bashcrab/bashcrab
+```
+
+```sh
+cargo install bashcrab --locked --version '=0.0.1-beta.1'
+```
+
+## Development builds
+
 Install the latest `main` build on macOS or Linux with Rust 1.89 or newer. Run the same command again to update.
 
 ```sh
 cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab
 bashcrab --version
 ```
-
-<!-- After the v0.1.0 crates.io publish, prefer:
-cargo install bashcrab --locked
-and keep the source build for people tracking main. -->
 
 If the shell cannot find `bashcrab`, add `~/.cargo/bin` to `PATH`.
 
@@ -25,7 +33,7 @@ Start `bashcrab` in the repository you want to work on. If an older copy starts,
 
 ## Optional tools
 
-The quick install includes only `bashcrab`. To add the config and trajectory tools, install the two helper binaries.
+The main branch command above includes only `bashcrab`. To add the config and trajectory tools, install the two helper binaries.
 
 ```sh
 cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab-extra --bin bashcrab-e

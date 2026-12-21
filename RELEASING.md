@@ -1,66 +1,41 @@
 # Releasing bashcrab
 
-The first publish is `0.1.0`. Nothing below uploads anything until the last
-step, and `cargo publish` is the one command that cannot be undone.
+Publishing a GitHub Release (including a prerelease) triggers
+[`release.yml`](.github/workflows/release.yml). A tag push alone does nothing.
 
-## Before the first publish
-
-- [ ] The crate name `bashcrab` is still free on crates.io.
-- [ ] `Cargo.toml` describes the project the way the site does: inspired by
-      mini-swe-agent, written in Rust. It must not say "port".
-- [ ] `version`, `description`, `license-file`, `repository`, `homepage`,
-      `documentation`, `authors`, `keywords`, `categories` are filled in.
-- [ ] `README.md` matches the current CLI: plain output by default, `--tui`
-      for the Ledger, exit codes `0`/`1`/`130`.
-- [ ] The site at <https://bashcrab.sh> describes the same behaviour.
-
-## Verify
+1. Update Cargo.toml, Cargo.lock and the pinned commands in README.md,
+   site/content/install.md and site/content/_index.md. Commit to main.
+2. Run the checks below on the clean release commit. Inspect the package list
+   for LICENSE, config and completions. Keep site and development files out.
+3. Publish a release using the version from Cargo.toml. Omit `--prerelease`
+   for stable releases.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets -- --skip docker_python_slim_completes_task
-cargo package --list
-cargo publish --dry-run
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets -- --skip docker_python_slim_completes_task
+cargo package --locked --list
+cargo publish --locked --dry-run
+cargo doc --locked --no-deps
+(cd site && zola build && python3 checks/check_site.py)
 ```
-
-`cargo package --list` must not contain `site/`, `.superpowers/`, `.github/`,
-`.fleet-test.json` or `Dockerfile.test`. `cargo publish --dry-run` builds the
-packaged crate, so it catches a missing `include_str!` asset such as
-`config/mini.yaml` or `assets/completions/`.
-
-Check the docs build as docs.rs would:
 
 ```sh
-cargo doc --no-deps
+version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')
+git tag -a "v$version" -m "bashcrab $version"
+git push origin "v$version"
+gh release create "v$version" --verify-tag --prerelease --generate-notes
 ```
 
-The manual:
+The workflow checks the tag against main and the manifest, runs tests and
+builds the packaged crate. Two jobs then publish independently.
 
-```sh
-cd site && zola build && python3 checks/check_site.py
-```
+* Cargo uses the Actions secret `CARGO_REGISTRY_TOKEN`. After the first upload,
+  replace the publish-new token with a publish-update token scoped to bashcrab.
+* Homebrew uses `HOMEBREW_TAP_KEY`, the private half of a write deploy key
+  on aliirz/homebrew-bashcrab. It pins the tagged source archive by SHA-256.
+  Check with `brew install aliirz/bashcrab/bashcrab` and `brew test bashcrab`.
 
-## Publish
-
-```sh
-git tag -a v0.1.0 -m "bashcrab 0.1.0"
-git push origin v0.1.0
-cargo publish
-```
-
-Then create the GitHub release from the tag, and confirm
-<https://crates.io/crates/bashcrab> and <https://docs.rs/bashcrab> build.
-
-## After the first publish
-
-- [ ] Install page: replace the source build with `cargo install bashcrab`,
-      keeping source install for people tracking `main`.
-- [ ] README: add the crates.io and docs.rs badges.
-- [ ] Note the release in the site's Overview if it changes the quickstart.
-
-## If a release is wrong
-
-`cargo yank --version 0.1.0` stops new projects from resolving it. Yanking
-does not delete the version, so fix forward with `0.1.1` rather than trying
-to reuse a number.
+Check crates.io, docs.rs and the tap before deploying Pages manually.
+Retry only failed jobs. Published crate versions are immutable. If necessary
+yank the affected version and release a new version without moving the tag.

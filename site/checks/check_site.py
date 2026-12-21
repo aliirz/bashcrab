@@ -34,16 +34,13 @@ for section in ROUTES:
     if 'License MITNC-1.0' not in text:
         errors.append(f'{section}: missing MITNC-1.0 license notice')
     # Wording guardrails from RELEASING.md: inspired by, not a "port" / drop-in.
-    # "cargo install bashcrab" is allowed so the Pages build keeps working once
-    # v0.1.0 lands on crates.io; pages must still not claim a publish that is not
-    # live (overview/install keep source install first until then).
-    for forbidden in (r'\bport\b', 'drop-in', 'brew install', 'there is no tool-calling'):
+    for forbidden in (r'\bport\b', 'drop-in', 'there is no tool-calling'):
         if re.search(forbidden, text, re.I):
             errors.append(f'{section}: unexpected {forbidden}')
-    if section in ('', 'install') and "cargo install --locked --git https://github.com/aliirz/bashcrab --branch main --bin bashcrab" not in text:
-        errors.append(f'{section or "Overview"}: missing main install command')
+    if section in ('', 'install') and "cargo install bashcrab --locked --version" not in text:
+        errors.append(f'{section or "Overview"}: missing versioned install command')
     if section == 'install':
-        for phrase in ('git clone https://github.com/aliirz/bashcrab', 'cargo install --path .'):
+        for phrase in ('brew install aliirz/bashcrab/bashcrab', 'git clone https://github.com/aliirz/bashcrab', 'cargo install --path .'):
             if phrase not in text:
                 errors.append(f'Install missing: {phrase}')
     if not section:
