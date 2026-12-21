@@ -30,7 +30,7 @@ brew install aliirz/bashcrab/bashcrab
 ```
 
 ```sh
-cargo install bashcrab --locked --version '=0.0.1-beta.1'
+cargo install bashcrab --locked --version '=0.0.1-beta.2'
 ```
 
 To build a local checkout, run `cargo install --locked --path .`.

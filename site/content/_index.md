@@ -8,16 +8,16 @@ sort_by = "weight"
 
 {{ video(name="hero", width=1200, height=654, autoplay=true, alt="bashcrab fixes a failing test in a small Python project. It runs pytest and shows one failure. It reads slug.py, changes one line with sed, and runs pytest again. All 91 tests pass. Then bashcrab explains the cause and the fix.", caption="A real run with anthropic/claude-sonnet-5.5. Model waits are shortened.") }}
 
-The only tool is bash. Every command waits for your approval.
+The only tool is bash. Every command waits for your approval. [Connect your ChatGPT plan, OpenRouter, or an OpenAI API key](@/install.md#connect-a-provider).
 
 ```sh
-cargo install bashcrab --locked --version '=0.0.1-beta.1'
+cargo install bashcrab --locked --version '=0.0.1-beta.2'
 bashcrab
 ```
 
 Cargo requires Rust 1.89 or newer. [Install with Homebrew or track main](@/install.md).
 
-[Beta release notes](https://github.com/aliirz/bashcrab/releases/tag/v0.0.1-beta.1) · [crates.io](https://crates.io/crates/bashcrab) · [Homebrew tap](https://github.com/aliirz/homebrew-bashcrab)
+[Beta release notes](https://github.com/aliirz/bashcrab/releases/tag/v0.0.1-beta.2) · [crates.io](https://crates.io/crates/bashcrab) · [Homebrew tap](https://github.com/aliirz/homebrew-bashcrab)
 
 <div class="features">
 <div>

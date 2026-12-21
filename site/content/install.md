@@ -4,7 +4,7 @@ weight = 1
 description = "Build bashcrab from source on macOS or Linux and set a model."
 +++
 
-Choose one method to install [v0.0.1-beta.1](https://github.com/aliirz/bashcrab/releases/tag/v0.0.1-beta.1) on macOS or Linux. Both build `bashcrab`, `bashcrab-extra` and `bashcrab-e` from source.
+Choose one method to install [v0.0.1-beta.2](https://github.com/aliirz/bashcrab/releases/tag/v0.0.1-beta.2) on macOS or Linux. Both build `bashcrab`, `bashcrab-extra` and `bashcrab-e` from source.
 
 ## Homebrew
 
@@ -22,7 +22,7 @@ brew install aliirz/bashcrab/bashcrab
 Install from [crates.io](https://crates.io/crates/bashcrab) with Rust 1.89 or newer. Pin the exact version to select the beta.
 
 ```sh
-cargo install bashcrab --locked --version '=0.0.1-beta.1'
+cargo install bashcrab --locked --version '=0.0.1-beta.2'
 ```
 
 ## Check the installation
