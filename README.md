@@ -23,6 +23,9 @@ The model’s only tool is **bash**. By default the model requests commands thro
 Install the beta on macOS or Linux with Homebrew or Cargo. Both commands build all three binaries from source.
 
 ```sh
+brew tap aliirz/bashcrab
+# On Homebrew versions that require trust for third-party formulas
+brew trust --formula aliirz/bashcrab/bashcrab
 brew install aliirz/bashcrab/bashcrab
 ```
 
