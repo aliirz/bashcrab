@@ -338,6 +338,13 @@ impl ModelBuildOpts {
 
 /// Build a [`Model`] from class + options.
 pub fn build_model(opts: ModelBuildOpts) -> Result<Arc<dyn Model>> {
+    if let Some(slug) = opts
+        .model_name
+        .as_deref()
+        .and_then(|s| s.strip_prefix("chatgpt/"))
+    {
+        return Ok(Arc::new(super::chatgpt::ChatGpt::new(slug, &opts)?));
+    }
     // Mini: an explicit class always wins; the model name never changes it.
     // `openrouter/<model>` under the default LitellmModel routes through
     // litellm's OpenRouter provider (prefix stripped there), not the native client.

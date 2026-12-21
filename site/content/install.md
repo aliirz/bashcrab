@@ -62,9 +62,35 @@ cd bashcrab
 cargo install --path . --locked
 ```
 
-## Model
+## Connect a provider
 
-The first interactive run asks for a model from the OpenRouter list and for `OPENROUTER_API_KEY`. Both go into the global `.env` file. `/model` changes the default later.
+In beta 2, run `bashcrab auth login` to choose a provider. You can keep each connection and switch between them with `/model` and **Tab**. A switch sends the conversation and command history to the selected provider on the next turn.
+
+### ChatGPT plan
+
+```sh
+bashcrab auth login chatgpt
+```
+
+Continue in the browser on the same machine. Choose your workspace, approve plan access, and select a model in the terminal. Eligible requests use your ChatGPT plan allowance or available credits. Codex installation is optional.
+
+### API keys
+
+```sh
+bashcrab auth login openrouter
+bashcrab auth login openai
+```
+
+Choose the command for your provider. The OpenAI API uses separate billing. Each command uses an existing key or prompts for one with hidden input. Without a configured model, the first launch opens the OpenRouter catalog.
+
+### Manage connections
+
+```sh
+bashcrab auth status
+bashcrab auth logout chatgpt
+```
+
+Logout disconnects the named provider. For API keys it removes the locally saved value. A key exported in the shell still applies.
 
 ```sh
 bashcrab-extra config setup

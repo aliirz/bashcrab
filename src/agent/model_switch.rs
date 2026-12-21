@@ -2,8 +2,7 @@
 //!
 //! A picker result is a model id, not a transport override. Reusing the launch
 //! config would forward a custom gateway/base URL (and its credentials) to a
-//! different endpoint, so every switch starts from the bundled default
-//! OpenRouter route instead.
+//! different endpoint. Every switch starts from a fresh provider configuration.
 
 use crate::agent::ModelPicker;
 use crate::config::AppConfig;
@@ -12,7 +11,7 @@ use crate::model::{build_model, Model};
 use async_trait::async_trait;
 use std::sync::Arc;
 
-/// CLI-backed picker using the shared OpenRouter catalog/save implementation.
+/// CLI-backed picker using the shared provider catalog/save implementation.
 pub struct SharedModelPicker;
 
 #[async_trait]
@@ -22,7 +21,7 @@ impl ModelPicker for SharedModelPicker {
     }
 }
 
-/// Build a fresh default OpenRouter client for `selection`.
+/// Build a fresh provider client for `selection`.
 ///
 /// No `base_url`, API key, provider hint, nested model, or model kwargs are
 /// inherited from the launch config. The default LiteLLM route honours the
@@ -34,9 +33,8 @@ pub fn build_selected_model(selection: &str) -> Result<Arc<dyn Model>> {
     if selection.is_empty() {
         return Err(BashcrabError::Config("empty model selection".into()));
     }
-    // The picker's canonical form is `openrouter/<upstream id>`. Accept a bare
-    // upstream id too, but never let it get routed directly to its provider.
-    let model_name = if selection.starts_with("openrouter/") {
+    // Unqualified models retain the historical OpenRouter default.
+    let model_name = if crate::providers::Provider::from_model(selection).is_some() {
         selection.to_string()
     } else {
         format!("openrouter/{selection}")
@@ -62,6 +60,15 @@ pub fn build_selected_model(selection: &str) -> Result<Arc<dyn Model>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_selection_preserves_route_and_billing() {
+        for name in ["chatgpt/demo", "openai/gpt-4o", "openrouter/openai/gpt-4o"] {
+            let model = build_selected_model(name).unwrap();
+            assert_eq!(model.get_template_vars()["model_name"], name);
+            assert_eq!(model.is_chatgpt_plan(), name.starts_with("chatgpt/"));
+        }
+    }
 
     #[test]
     fn rejects_empty_selection() {

@@ -47,6 +47,29 @@ Requires Rust **1.89 or newer** (MSRV in `Cargo.toml`). System packages older th
 
 Exit status names in trajectories preserve the exception class name.
 
+## Connect providers (beta 2)
+
+Run `bashcrab auth login` to choose a provider, or name it directly.
+
+```sh
+bashcrab auth login chatgpt
+bashcrab auth login openrouter
+bashcrab auth login openai
+bashcrab auth status
+```
+
+Each connection is independent. Use `/model` and press **Tab** to change provider. Enter selects and saves the model. Esc cancels selection. Switching during a task shares the conversation and command history with the provider you choose.
+
+| Connection | Model prefix | Authorization |
+|---|---|---|
+| ChatGPT plan | `chatgpt/` | Browser consent for an eligible workspace. Uses plan allowance or credits. |
+| OpenRouter | `openrouter/` | `OPENROUTER_API_KEY` |
+| OpenAI API | `openai/` | `OPENAI_API_KEY` with separate API billing |
+
+ChatGPT uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Bashcrab keeps its own Bash approvals and conversation history. It never imports credentials from Codex. It stores one ChatGPT connection in a private file under the OS configuration directory. Shell commands run as your user, so review commands that access credentials. The default limit for plan runs is 30 model calls. Use `--step-limit` to change it. Dollar caps are unsupported for plan usage.
+
+Use `bashcrab auth logout chatgpt` to disconnect that session. For an API provider, logout removes its local key. Exported shell variables still apply.
+
 ## Quickstart (OpenRouter)
 
 ```bash
@@ -156,7 +179,7 @@ See [`docs/cookbook.md`](docs/cookbook.md) for mix-and-match patterns (tool-call
 ```mermaid
 flowchart TD
   A[Task + Jinja prompts] --> B[Linear message history]
-  B --> C[Model.query OpenRouter]
+  B --> C[Query selected model]
   C --> D{Exactly one bash fence?}
   D -->|no| E[Format-error user message]
   E --> B

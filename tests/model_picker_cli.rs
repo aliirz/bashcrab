@@ -478,3 +478,86 @@ fn non_tty_missing_model_does_not_open_picker_or_prompt_for_key() {
     assert!(!text.contains("Enter your OpenRouter API key:"));
     assert_eq!(server.catalog_requests(), 0);
 }
+
+#[test]
+fn provider_menu_lists_connections_and_cancel_keeps_defaults() {
+    let home = tempfile::tempdir().unwrap();
+    let server = MockServer::start("Fixture", "demo/one");
+    let config = write_config(home.path(), "");
+    let mut terminal = Terminal::spawn(
+        home.path(),
+        &config,
+        &["-t", "cancel"],
+        &[
+            ("BASHCRAB_OPENROUTER_CATALOG_URL", &server.catalog_url()),
+            ("OPENROUTER_API_KEY", MODEL_KEY),
+            ("OPENAI_API_KEY", "second-synthetic-key"),
+        ],
+    );
+    terminal.expect("Tab: providers");
+    terminal.send("\t");
+    terminal.expect("Select a provider");
+    terminal.expect("OpenRouter · key configured");
+    terminal.expect("ChatGPT plan · signed out");
+    terminal.expect("OpenAI API (separate billing) · key configured");
+    terminal.send("\u{3}");
+    terminal.finish(false);
+    assert!(!terminal.text().contains(MODEL_KEY));
+    assert!(!terminal.text().contains("second-synthetic-key"));
+    assert!(!env_file(home.path()).exists());
+    assert!(server.chat_models().is_empty());
+}
+
+#[test]
+fn disconnect_only_removes_selected_connection() {
+    let home = tempfile::tempdir().unwrap();
+    let file = env_file(home.path());
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file,"OPENROUTER_API_KEY='synthetic-a'\nOPENAI_API_KEY='synthetic-b'\nMSWEA_MODEL_NAME='chatgpt/example'\n").unwrap();
+    let run = |args: &[&str]| {
+        let result = isolated_command(home.path(), env!("CARGO_BIN_EXE_bashcrab"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let out = String::from_utf8(result.stdout).unwrap();
+        assert!(!out.contains("synthetic-"));
+        out
+    };
+    let status = run(&["auth", "status"]);
+    assert_eq!(status.matches("key configured").count(), 2);
+    run(&["auth", "logout", "openrouter"]);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("OPENROUTER_API_KEY"));
+    assert!(saved.contains("OPENAI_API_KEY='synthetic-b'"));
+    assert!(saved.contains("chatgpt/example"));
+    assert_eq!(
+        run(&["auth", "status"]).matches("key configured").count(),
+        1
+    );
+}
+
+#[test]
+fn signed_out_plan_cannot_fall_back_to_an_api_key() {
+    let home = tempfile::tempdir().unwrap();
+    let server = MockServer::start("Fixture", "demo/one");
+    let run = |args: &[&str]| {
+        let out = isolated_command(home.path(), env!("CARGO_BIN_EXE_bashcrab"))
+            .env("OPENAI_API_KEY", "synthetic-b")
+            .env("OPENROUTER_API_KEY", MODEL_KEY)
+            .env("OPENROUTER_API_BASE", server.openrouter_base())
+            .args(["-m", "chatgpt/example", "-t", "test", "--exit-immediately"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!err.contains(MODEL_KEY));
+        assert!(!err.contains("synthetic-b"));
+        err
+    };
+    assert!(run(&[]).contains("auth login chatgpt"));
+    assert!(run(&["--cost-limit", "3"]).contains("--step-limit"));
+    assert!(run(&["-c", "agent.cost_limit=3"]).contains("--step-limit"));
+    assert!(server.chat_models().is_empty());
+}

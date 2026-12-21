@@ -30,6 +30,12 @@ Later values win.
 | `model` | Model name, class, provider settings |
 | `environment` | Command execution, timeout |
 
+## ChatGPT plan (beta 2)
+
+The `chatgpt/` prefix uses the plan you authorized in your browser. Bashcrab sends requests directly to OpenAI. Custom gateways and API keys cannot override this route. Use a positive `--step-limit` to change the default of 30 model calls. Dollar limits do not apply to plan turns. Trajectories mark the model with `billing = chatgpt_plan`. The numeric cost total includes only metered API calls.
+
+The OAuth connection lives in an owner-only file under the OS configuration directory, separate from the global `.env`. Review commands before running them because a shell running as your user can read private files.
+
 ## Model class
 
 The default class is `litellm`. It routes by the model-name prefix. Set `model_class` to `openrouter` for the native OpenRouter client.
@@ -58,7 +64,7 @@ Git worktree diffs apply to local commands only.
 
 ## Global settings
 
-Keys and the default model live in a global `.env` file, outside your checkout. `bashcrab-extra config path` prints it. `config edit` opens it in `$EDITOR`. The shell environment overrides the file. `/model` changes the default. `-m` overrides it for one run.
+API keys and the default model live in a global `.env` file, outside your checkout. `bashcrab-extra config path` prints it. `config edit` opens it in `$EDITOR`. The shell environment overrides the file. `/model` changes the default. `-m` overrides it for one run.
 
 The default trajectory is `last_run.traj.json` in the global config directory. `-o` overrides it. A `full output:` link points to a private copy of the command output. It is kept for seven days.
 

@@ -1,9 +1,10 @@
-//! Interactive OpenRouter model picker.
+//! Interactive model and connection picker.
 //!
-//! The catalog is public and is fetched without credentials. Only loopback
+//! The OpenRouter catalog is public and is fetched without credentials. Only loopback
 //! catalog URLs are accepted for offline tests; the real endpoint is always
 //! HTTPS. Selected model names are written only after the key is available.
 
+use crate::providers::Provider;
 use anyhow::{anyhow, bail, Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::terminal::{self, Clear, ClearType};
@@ -153,7 +154,7 @@ fn parse_catalog(body: &[u8]) -> Result<Vec<CatalogModel>> {
     Ok(models)
 }
 
-fn valid_model_id(id: &str) -> bool {
+pub(crate) fn valid_model_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_MODEL_ID_LEN
         && id == id.trim()
@@ -295,6 +296,7 @@ fn filtered_indices(models: &[CatalogModel], query: &str) -> Vec<usize> {
 }
 
 struct PickerState {
+    provider: Option<Provider>,
     query: String,
     selected: usize,
 }
@@ -302,6 +304,7 @@ struct PickerState {
 impl PickerState {
     fn new() -> Self {
         Self {
+            provider: Some(Provider::Openrouter),
             query: String::new(),
             selected: 0,
         }
@@ -499,7 +502,13 @@ fn draw_picker_sized(
         row += 1;
         Ok(())
     };
-    put("Select an OpenRouter model".into())?;
+    put(match state.provider {
+        Some(Provider::Chatgpt) => "Select a ChatGPT model · Tab: providers",
+        Some(Provider::Openrouter) => "Select an OpenRouter model · Tab: providers",
+        Some(Provider::Openai) => "Select an OpenAI API model · separate billing · Tab: providers",
+        None => "Select a provider",
+    }
+    .into())?;
     put(format!("Search: {}", sanitize_display(&state.query)))?;
     if matches.is_empty() {
         put("  No matching models".into())?;
@@ -524,10 +533,16 @@ fn draw_picker_sized(
     Ok(row)
 }
 
-fn run_picker(models: &[CatalogModel]) -> Result<Option<CatalogModel>> {
+enum Choice {
+    Model(CatalogModel),
+    Switch,
+    Cancel,
+}
+fn run_picker(models: &[CatalogModel], provider: Option<Provider>) -> Result<Choice> {
     let mut terminal = PickerTerminal::enter().context("failed to initialize terminal")?;
     let mut output = std::io::stdout();
     let mut state = PickerState::new();
+    state.provider = provider;
     let selected = loop {
         terminal.clear()?;
         terminal.rows =
@@ -535,17 +550,21 @@ fn run_picker(models: &[CatalogModel]) -> Result<Option<CatalogModel>> {
         let Event::Key(key) = event::read().context("failed to read terminal input")? else {
             continue;
         };
+        if provider.is_some() && key.code == KeyCode::Tab && key.kind != KeyEventKind::Release {
+            break Choice::Switch;
+        }
         state.clamp_selection(models);
         match handle_picker_key(&mut state, models, key) {
             PickerAction::Continue => {
                 state.clamp_selection(models);
             }
-            PickerAction::Cancel => break None,
+            PickerAction::Cancel => break Choice::Cancel,
             PickerAction::Accept => {
                 let matches = filtered_indices(models, &state.query);
                 break matches
                     .get(state.selected)
-                    .map(|index| models[*index].clone());
+                    .map(|index| Choice::Model(models[*index].clone()))
+                    .unwrap_or(Choice::Cancel);
             }
         }
     };
@@ -553,24 +572,158 @@ fn run_picker(models: &[CatalogModel]) -> Result<Option<CatalogModel>> {
     Ok(selected)
 }
 
-/// Interactive picker: fetch the live public catalog, select a chat model, make
-/// sure an OpenRouter key is available, then persist `MSWEA_MODEL_NAME`.
-///
-/// Non-interactive callers get `Ok(None)` and no catalog request is made.
+fn chatgpt_models(body: &serde_json::Value) -> Result<Vec<CatalogModel>> {
+    let entries = body["models"]
+        .as_array()
+        .context("Invalid ChatGPT catalog")?;
+    let models: Vec<_> = entries
+        .iter()
+        .filter(|m| m["visibility"] == "list")
+        .filter_map(|m| {
+            let id = m["slug"].as_str()?;
+            if !valid_model_id(id) || id.contains('/') {
+                return None;
+            }
+            Some(CatalogModel {
+                id: id.to_owned(),
+                name: sanitize_display(m["display_name"].as_str().unwrap_or(id)),
+            })
+        })
+        .collect();
+    if models.is_empty() {
+        bail!("No visible models for this ChatGPT workspace")
+    }
+    Ok(models)
+}
+
+fn api_models(body: &serde_json::Value) -> Result<Vec<CatalogModel>> {
+    let mut models: Vec<_> = body["data"]
+        .as_array()
+        .context("Invalid OpenAI API catalog")?
+        .iter()
+        .filter_map(|entry| entry["id"].as_str())
+        .filter(|id| {
+            valid_model_id(id)
+                && !id.contains('/')
+                && (id.starts_with("gpt-") || id.starts_with("o3") || id.starts_with("o4"))
+                && ![
+                    "realtime",
+                    "audio",
+                    "transcribe",
+                    "image",
+                    "tts",
+                    "search",
+                    "codex",
+                    "deep-research",
+                ]
+                .iter()
+                .any(|s| id.contains(s))
+        })
+        .map(|id| CatalogModel {
+            id: id.to_owned(),
+            name: String::new(),
+        })
+        .collect();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(models)
+}
+
+async fn catalog(provider: Provider) -> Result<Vec<CatalogModel>> {
+    let http = crate::chatgpt::client()?;
+    let token = match provider {
+        Provider::Openrouter => return fetch_catalog().await,
+        Provider::Chatgpt => crate::chatgpt::token(&http).await?,
+        Provider::Openai => {
+            provider.ensure_key()?;
+            std::env::var("OPENAI_API_KEY")?
+        }
+    };
+    let response = http
+        .get("https://api.openai.com/v1/models")
+        .bearer_auth(token)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        bail!(
+            "{} catalog unavailable ({}). Check access with bashcrab auth status.",
+            provider.label(),
+            response.status()
+        )
+    }
+    let body = response.json().await?;
+    if provider == Provider::Chatgpt {
+        chatgpt_models(&body)
+    } else {
+        api_models(&body)
+    }
+}
+
+pub fn choose_provider() -> Result<Option<Provider>> {
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        bail!("Specify a provider: openrouter, chatgpt or openai")
+    }
+    let mut rows = Vec::new();
+    for p in Provider::ALL {
+        let status = p.status().unwrap_or("unavailable");
+        rows.push(CatalogModel {
+            id: p.prefix().into(),
+            name: format!("{} · {status}", p.label()),
+        });
+    }
+    match run_picker(&rows, None)? {
+        Choice::Model(m) => Ok(Provider::ALL.into_iter().find(|p| p.prefix() == m.id)),
+        _ => Ok(None),
+    }
+}
+
 pub async fn pick_and_save() -> Result<Option<String>> {
+    let provider = std::env::var("MSWEA_MODEL_NAME")
+        .ok()
+        .and_then(|v| Provider::from_model(&v))
+        .unwrap_or(Provider::Openrouter);
+    pick_provider(provider).await
+}
+
+pub async fn pick_provider(mut provider: Provider) -> Result<Option<String>> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(None);
     }
-    eprintln!("Fetching OpenRouter models…");
-    let models = fetch_catalog().await?;
-    if models.is_empty() {
-        bail!("OpenRouter catalog contains no usable chat models");
-    }
-    let Some(model) = run_picker(&models)? else {
-        return Ok(None);
+    let canonical = loop {
+        eprintln!("Fetching {} models…", provider.label());
+        let models = match catalog(provider).await {
+            Ok(models) if !models.is_empty() => models,
+            result => {
+                if let Err(e) = result {
+                    eprintln!("{e}")
+                } else {
+                    eprintln!("No usable models available.")
+                }
+                vec![]
+            }
+        };
+        let choice = if models.is_empty() {
+            Choice::Switch
+        } else {
+            run_picker(&models, Some(provider))?
+        };
+        match choice {
+            Choice::Cancel => return Ok(None),
+            Choice::Switch => {
+                let Some(next) = choose_provider()? else {
+                    return Ok(None);
+                };
+                provider = next;
+                if provider == Provider::Chatgpt && !crate::chatgpt::connected().await? {
+                    provider.login().await?;
+                }
+            }
+            Choice::Model(m) if provider == Provider::Openrouter => {
+                ensure_openrouter_key()?;
+                break canonical_model_name(&m.id)?;
+            }
+            Choice::Model(m) => break format!("{}/{}", provider.prefix(), m.id),
+        }
     };
-    ensure_openrouter_key()?;
-    let canonical = canonical_model_name(&model.id)?;
     crate::global_config::set_key("MSWEA_MODEL_NAME", &canonical)
         .context("failed to save selected model")?;
     // Keep the already-running process consistent with the just-written file.
@@ -578,52 +731,8 @@ pub async fn pick_and_save() -> Result<Option<String>> {
     Ok(Some(canonical))
 }
 
-fn global_openrouter_key() -> Result<Option<String>> {
-    let path = crate::global_config::global_config_file();
-    if !path.exists() {
-        return Ok(None);
-    }
-    let iter = dotenvy::from_path_iter(&path)
-        .with_context(|| format!("failed to read {}", path.display()))?;
-    for item in iter {
-        let (key, value) =
-            item.map_err(|_| anyhow!("invalid entry in global config {}", path.display()))?;
-        if key == "OPENROUTER_API_KEY" && !value.trim().is_empty() {
-            return Ok(Some(value));
-        }
-    }
-    Ok(None)
-}
-
-/// Ensure the running process has an OpenRouter key.
-///
-/// Uses an exported key first, then one from the global `.env`, and finally an
-/// interactive hidden prompt. A newly prompted key is persisted with `set_key`
-/// and injected directly into this process without reloading the whole dotenv.
 pub fn ensure_openrouter_key() -> Result<()> {
-    if std::env::var("OPENROUTER_API_KEY")
-        .ok()
-        .is_some_and(|value| !value.trim().is_empty())
-    {
-        return Ok(());
-    }
-    if let Some(value) = global_openrouter_key()? {
-        std::env::set_var("OPENROUTER_API_KEY", &value);
-        return Ok(());
-    }
-    if !std::io::stdin().is_terminal() {
-        bail!("OPENROUTER_API_KEY is not set and no interactive terminal is available");
-    }
-    let value = crate::global_config::prompt_secret("Enter your OpenRouter API key: ")
-        .context("failed to read OpenRouter API key")?;
-    let value = value.trim();
-    if value.is_empty() {
-        bail!("no OpenRouter API key was provided");
-    }
-    crate::global_config::set_key("OPENROUTER_API_KEY", value)
-        .context("failed to save OpenRouter API key")?;
-    std::env::set_var("OPENROUTER_API_KEY", value);
-    Ok(())
+    Provider::Openrouter.ensure_key()
 }
 
 #[cfg(test)]
@@ -633,6 +742,32 @@ mod tests {
 
     fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn account_catalogs_keep_billing_routes_separate() {
+        let body = serde_json::json!({
+            "models":[{"visibility":"list","slug":"gpt-visible","display_name":"Example"},{"visibility":"hide","slug":"hidden"},{"visibility":"list","slug":"invalid/id"}],
+            "data":[{"id":"gpt-4o"},{"id":"gpt-image-1"},{"id":"gpt-4o-transcribe"},{"id":"text-embedding-3-small"}]
+        });
+        let plan = chatgpt_models(&body).unwrap();
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].id, "gpt-visible");
+        let api = api_models(&body).unwrap();
+        assert_eq!(api.len(), 1);
+        assert_eq!(api[0].id, "gpt-4o");
+        assert_eq!(
+            Provider::from_model("openrouter/openai/gpt-4o"),
+            Some(Provider::Openrouter)
+        );
+        assert_eq!(
+            Provider::from_model("openai/gpt-4o"),
+            Some(Provider::Openai)
+        );
+        assert_eq!(
+            Provider::from_model("chatgpt/gpt-4o"),
+            Some(Provider::Chatgpt)
+        );
     }
 
     #[test]
@@ -672,6 +807,7 @@ mod tests {
             })
             .collect();
         let state = PickerState {
+            provider: Some(Provider::Openrouter),
             query: String::new(),
             selected: 22,
         };

@@ -1,6 +1,6 @@
 [package]
 name = "bashcrab"
-version = "0.0.1-beta.1"
+version = "0.0.1-beta.2"
 edition = "2021"
 rust-version = "1.89"
 description = "A bash-only coding agent harness in Rust, inspired by mini-swe-agent"
@@ -36,6 +36,10 @@ name = "bashcrab-e"
 path = "src/bin/bashcrab_e.rs"
 
 [dependencies]
+base64 = "0.22"
+sha2 = "0.10"
+jsonwebtoken = { version = "9.3", default-features = false }
+eventsource-stream = "0.2"
 anyhow = "1"
 bytes = "1"
 http = "1"
@@ -51,12 +55,12 @@ dirs = "5"
 dotenvy = "0.15"
 liter-llm = { version = "=3.0.4", default-features = true }
 minijinja = { version = "2", features = ["json", "loader"] }
-nix = { version = "0.29", features = ["process", "signal", "term"] }
+nix = { version = "0.29", features = ["process", "signal", "term", "user"] }
 parquet = { version = "53.4", default-features = false, features = ["arrow", "snap", "zstd"] }
 ratatui = "0.29"
 unicode-width = "0.2"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"

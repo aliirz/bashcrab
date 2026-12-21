@@ -10,7 +10,7 @@ use bashcrab::global_config::{
     ensure_global_config_dir, global_config_dir, global_config_file, load_global_dotenv,
     reload_global_dotenv, set_key, setup_interactive, unset_key,
 };
-use bashcrab::{Environment, Model};
+use bashcrab::{providers::Provider, Environment, Model};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
@@ -128,6 +128,13 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Connect, list or disconnect model providers
+    Auth {
+        #[arg(value_enum)]
+        action: AuthAction,
+        #[arg(value_enum)]
+        provider: Option<Provider>,
+    },
     /// Non-interactive run (requires --task)
     #[command(hide = true)]
     Run {
@@ -140,6 +147,13 @@ enum Commands {
         #[command(subcommand)]
         action: ConfigCmd,
     },
+}
+
+#[derive(clap::ValueEnum, Clone, Debug)]
+enum AuthAction {
+    Login,
+    Status,
+    Logout,
 }
 
 #[derive(Subcommand, Debug)]
@@ -241,6 +255,37 @@ async fn run_cli() -> Result<()> {
         return completion::handle(s, false);
     }
 
+    if let Some(Commands::Auth { action, provider }) = cli.command.as_ref() {
+        match action {
+            AuthAction::Status => {
+                for p in Provider::ALL {
+                    if provider.is_none_or(|v| v == p) {
+                        println!("{}: {}", p.label(), p.status()?);
+                    }
+                }
+            }
+            AuthAction::Login => {
+                let p = match provider {
+                    Some(p) => *p,
+                    None => match bashcrab::model_picker::choose_provider()? {
+                        Some(p) => p,
+                        None => return Ok(()),
+                    },
+                };
+                p.login().await?;
+                if let Some(name) = bashcrab::model_picker::pick_provider(p).await? {
+                    eprintln!("Selected {name}");
+                }
+            }
+            AuthAction::Logout => {
+                provider
+                    .context("Choose one provider to disconnect: openrouter, chatgpt or openai")?
+                    .logout()
+                    .await?
+            }
+        }
+        return Ok(());
+    }
     if let Some(Commands::Config { action }) = &cli.command {
         return run_config_cmd(action);
     }
@@ -356,7 +401,11 @@ async fn run_cli() -> Result<()> {
         config.environment.environment_class = Some("docker".into());
     }
 
-    if picked_model.is_none() && can_use_live_picker && config_route_needs_openrouter_key(&config) {
+    if !model_name.starts_with("chatgpt/")
+        && picked_model.is_none()
+        && can_use_live_picker
+        && config_route_needs_openrouter_key(&config)
+    {
         bashcrab::model_picker::ensure_openrouter_key()?;
     }
 
@@ -368,7 +417,9 @@ async fn run_cli() -> Result<()> {
     }
     let task = match &cli.command {
         Some(Commands::Run { task }) => task.clone(),
-        Some(Commands::Config { .. }) => unreachable!("config handled earlier"),
+        Some(Commands::Config { .. } | Commands::Auth { .. }) => {
+            unreachable!("management commands handled earlier")
+        }
         None => {
             if let Some(t) = cli.task.or(config.run.task.clone()) {
                 t
@@ -391,6 +442,27 @@ async fn run_cli() -> Result<()> {
         config.agent.output_path = Some(dir.join(LAST_RUN_TRAJ_NAME));
     }
 
+    let has_config = !cli.config.is_empty()
+        || std::env::var_os("BASHCRAB_MINI_CONFIG_PATH").is_some()
+        || std::env::var_os("MSWEA_MINI_CONFIG_PATH").is_some();
+    let explicit_dollars = match cli.cost_limit {
+        Some(c) => c > 0.0,
+        None => has_config && config.agent.cost_limit > 0.0 && config.agent.explicit_cost_limit,
+    };
+    if picked_model
+        .as_deref()
+        .unwrap_or(&model_name)
+        .starts_with("chatgpt/")
+    {
+        if explicit_dollars {
+            bail!(
+                "ChatGPT plan usage has no dollar price. Use --step-limit instead of a dollar cap."
+            )
+        }
+        if cli.base_url.is_some() {
+            bail!("ChatGPT plan access requires the direct OpenAI endpoint")
+        }
+    }
     let model = match picked_model.as_deref() {
         Some(selection) => bashcrab::agent::build_selected_model(selection)?,
         None => build_model(&config)?,
@@ -465,6 +537,7 @@ async fn run_cli() -> Result<()> {
         };
         let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, ui);
         agent.set_interactive(interactive_agent);
+        agent.set_explicit_dollar_limit(explicit_dollars);
         if conversation {
             agent.enable_conversation();
             agent.load_project_context();

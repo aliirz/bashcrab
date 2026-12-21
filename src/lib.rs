@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod batch;
+pub mod chatgpt;
 pub mod config;
 pub mod config_provider;
 pub use config_provider::{ConfigProvider, Configured};
@@ -15,6 +16,7 @@ pub mod model_picker;
 pub mod programbench;
 pub mod project_context;
 pub mod prompt_user;
+pub mod providers;
 pub mod swebench;
 pub mod template;
 pub mod terminal_input;

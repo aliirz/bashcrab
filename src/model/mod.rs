@@ -2,6 +2,7 @@
 
 mod anthropic_utils;
 mod cache_control;
+mod chatgpt;
 mod conversation;
 mod cost_registry;
 mod factory;
@@ -460,6 +461,10 @@ pub trait Model: Send + Sync {
 
     /// Serialize model config for trajectory `info.config`.
     fn serialize_info(&self) -> Value;
+
+    fn is_chatgpt_plan(&self) -> bool {
+        false
+    }
 
     /// Cumulative cost tracked by this model instance (if any).
     fn cost(&self) -> f64 {

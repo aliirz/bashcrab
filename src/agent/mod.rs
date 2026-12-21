@@ -118,6 +118,7 @@ pub struct DefaultAgent {
     sessions: sessions::Sessions,
     project_context: String,
     config_provider: Option<Arc<dyn crate::ConfigProvider<AgentConfig>>>,
+    explicit_dollar_limit: bool,
     model_picker_enabled: bool,
     journal: Option<crate::trajectory::TrajectoryJournal>,
     model_builder: fn(&str) -> Result<Arc<dyn Model>>,
@@ -150,6 +151,7 @@ impl DefaultAgent {
             sessions: sessions::Sessions::default(),
             project_context: String::new(),
             config_provider: None,
+            explicit_dollar_limit: false,
             model_picker_enabled: false,
             journal: None,
             model_builder: build_selected_model,
@@ -206,6 +208,10 @@ impl DefaultAgent {
             );
         }
         self.project_context = context.render();
+    }
+
+    pub fn set_explicit_dollar_limit(&mut self, explicit: bool) {
+        self.explicit_dollar_limit = explicit;
     }
 
     /// Enable the in-session `/model` picker.
@@ -822,11 +828,45 @@ impl DefaultAgent {
             }
         }
 
+        // Switch only after the old client has formatted its own observations.
+        self.apply_selected_model();
+        let plan = self.model.is_chatgpt_plan();
+        if plan
+            && (self.explicit_dollar_limit
+                || ["MSWEA_GLOBAL_COST_LIMIT", "BASHCRAB_GLOBAL_COST_LIMIT"]
+                    .iter()
+                    .any(|k| {
+                        std::env::var(k)
+                            .ok()
+                            .and_then(|v| v.parse::<f64>().ok())
+                            .is_some_and(|v| v > 0.0)
+                    }))
+        {
+            return Err(AgentFlowError::fatal(
+                "ConfigError",
+                "ChatGPT plan usage cannot enforce a dollar cap. Use a step limit.",
+                "",
+            ));
+        }
+        if plan {
+            self.ui.set_model_name(&self.current_model_name());
+        }
+        if plan
+            && self.n_calls
+                >= u64::from(if self.config.step_limit == 0 {
+                    30
+                } else {
+                    self.config.step_limit
+                })
+        {
+            return Err(AgentFlowError::limits_exceeded());
+        }
         // Limits
         loop {
             let steps_hit =
                 self.config.step_limit > 0 && self.n_calls >= self.config.step_limit as u64;
-            let cost_hit = self.config.cost_limit > 0.0 && self.cost >= self.config.cost_limit;
+            let cost_hit =
+                !plan && self.config.cost_limit > 0.0 && self.cost >= self.config.cost_limit;
             if steps_hit || cost_hit {
                 match self
                     .ui
@@ -861,9 +901,6 @@ impl DefaultAgent {
             return Err(AgentFlowError::time_exceeded());
         }
 
-        // The previous client must finish formatting its own tool results before
-        // the new client sees the history. A switch itself is never an API call.
-        self.apply_selected_model();
         self.n_calls += 1;
         self.ui.on_event(AgentEvent::QueryStarted {
             step: self.n_calls,
@@ -907,7 +944,7 @@ impl DefaultAgent {
             }
         }
         let message = result?;
-        if self.conversation {
+        if self.conversation || plan {
             self.ui
                 .usage(message.extra.response.as_ref(), message.extra.cost);
         }
@@ -1334,6 +1371,9 @@ impl DefaultAgent {
             if let Some(response) = &mut message.extra.response {
                 update_command_value(response, original, command);
             }
+            if let Some(output) = message.extra.other.get_mut("chatgpt_output") {
+                update_command_value(output, original, command);
+            }
             if let Some(output) = message.rest.get_mut("output") {
                 update_command_value(output, original, command);
             }
@@ -1453,6 +1493,12 @@ impl DefaultAgent {
             return provider.serialize(&self.config);
         }
         let mut value = serde_json::to_value(&self.config).unwrap_or(json!({}));
+        if self.model.is_chatgpt_plan() {
+            value["cost_limit"] = Value::Null;
+            if self.config.step_limit == 0 {
+                value["step_limit"] = json!(30);
+            }
+        }
         if !self.interactive {
             if let Some(obj) = value.as_object_mut() {
                 for key in ["mode", "whitelist_actions", "confirm_exit"] {

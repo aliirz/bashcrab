@@ -31,6 +31,9 @@ pub struct AgentSection {
     pub step_limit: u32,
     #[serde(default = "default_cost_limit")]
     pub cost_limit: f64,
+    /// True only for a dollar limit specified by the caller in YAML.
+    #[serde(skip)]
+    pub explicit_cost_limit: bool,
     #[serde(default)]
     pub wall_time_limit_seconds: u64,
     #[serde(default)]
@@ -75,6 +78,7 @@ impl Default for AgentSection {
             instance_template: default_instance_template(),
             step_limit: 0,
             cost_limit: default_cost_limit(),
+            explicit_cost_limit: false,
             wall_time_limit_seconds: 0,
             time_budget_seconds: 0,
             max_consecutive_format_errors: default_max_format_errors(),
@@ -205,7 +209,13 @@ impl AppConfig {
                 }
             }
         }
-        serde_yaml::from_value(value).map_err(Into::into)
+        let explicit = value
+            .get("agent")
+            .and_then(|a| a.get("cost_limit"))
+            .is_some();
+        let mut cfg: Self = serde_yaml::from_value(value)?;
+        cfg.agent.explicit_cost_limit = explicit;
+        Ok(cfg)
     }
 
     /// Builtin default config (textbased / bash-fence style, like mini_textbased.yaml).
@@ -253,7 +263,8 @@ impl AppConfig {
         if other.agent.step_limit != 0 {
             self.agent.step_limit = other.agent.step_limit;
         }
-        if other.agent.cost_limit != default_cost_limit() {
+        if other.agent.explicit_cost_limit || other.agent.cost_limit != default_cost_limit() {
+            self.agent.explicit_cost_limit = other.agent.explicit_cost_limit;
             self.agent.cost_limit = other.agent.cost_limit;
         }
         if other.agent.wall_time_limit_seconds != 0 {

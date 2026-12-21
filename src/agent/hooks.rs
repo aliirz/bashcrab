@@ -486,6 +486,10 @@ impl PlainUi {
             self.mode.as_str()
         };
         let mut primary = format!("{mode} · {model}");
+        if let Some(provider) = crate::providers::Provider::from_model(&self.model_name) {
+            primary.push_str(" · ");
+            primary.push_str(provider.label());
+        }
         if let Some(e) = &self.effort {
             primary.push_str(&format!(" · {e}"))
         }
@@ -500,7 +504,7 @@ impl PlainUi {
             );
             primary.push_str(&format!(" · {info}"));
         }
-        if self.known_cost && self.n_calls > 0 {
+        if self.known_cost && !self.model_name.starts_with("chatgpt/") && self.n_calls > 0 {
             primary.push_str(&format!(" · {}", display::format_cost(self.cost)))
         }
         if workspace::compact() || display::terminal_width() < 45 {
@@ -999,7 +1003,10 @@ impl UiSink for PlainUi {
     }
 
     fn usage(&mut self, response: Option<&serde_json::Value>, cost: Option<f64>) {
-        self.known_cost &= cost.is_some();
+        // A switch back to a metered provider restores its dollar counter.
+        if !self.model_name.starts_with("chatgpt/") {
+            self.known_cost &= cost.is_some();
+        }
         self.usage = response
             .and_then(|r| r.get("usage"))
             .and_then(|u| {
@@ -1026,7 +1033,14 @@ impl UiSink for PlainUi {
         let width = display::terminal_width();
         self.print_lines(&[
             String::new(),
-            display::step_header(next_call, cost, elapsed, width, self.caps),
+            if self.model_name.starts_with("chatgpt/") {
+                format!(
+                    "step {next_call} · ChatGPT plan · {}",
+                    display::format_clock(elapsed)
+                )
+            } else {
+                display::step_header(next_call, cost, elapsed, width, self.caps)
+            },
         ]);
     }
 
@@ -1260,6 +1274,17 @@ impl UiSink for PlainUi {
                 self.show_pending_submission(&submission);
                 self.flush_pending_thought();
                 lines.push(String::new());
+                if self.model_name.starts_with("chatgpt/") {
+                    self.print_lines(&[display::secondary(
+                        self.caps,
+                        &format!(
+                            "{exit_status} · {steps} steps · ChatGPT plan · {} · trajectory: {}",
+                            display::format_clock(elapsed),
+                            path.as_deref().unwrap_or("not saved")
+                        ),
+                    )]);
+                    return;
+                }
                 if self.conversation {
                     self.print_lines(&[display::secondary(
                         self.caps,
