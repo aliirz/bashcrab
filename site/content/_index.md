@@ -15,7 +15,9 @@ cargo install bashcrab --locked --version '=0.0.1-beta.1'
 bashcrab
 ```
 
-Requires Rust 1.89 or newer. [Install with Homebrew or track main](@/install.md).
+Cargo requires Rust 1.89 or newer. [Install with Homebrew or track main](@/install.md).
+
+[Beta release notes](https://github.com/aliirz/bashcrab/releases/tag/v0.0.1-beta.1) · [crates.io](https://crates.io/crates/bashcrab) · [Homebrew tap](https://github.com/aliirz/homebrew-bashcrab)
 
 <div class="features">
 <div>
