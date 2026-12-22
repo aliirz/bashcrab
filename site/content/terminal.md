@@ -84,7 +84,7 @@ Type `/resume` to list recent conversations for this working directory, or `/res
 | `/compact` | Keep local excerpts and the last exchange in a new branch |
 | `/copy` | Copy the last answer to the clipboard |
 | `/export notes.md` | Create a Markdown file without overwriting an existing file |
-| `/model` | Choose a model. Press Tab to switch providers in beta 2. |
+| `/model` | Type to filter and press Tab to switch providers. In development builds, use ←/→ to adjust effort on supported models. Enter saves and Esc cancels. |
 | `/quit` | End the session |
 
 Resume and compact omit tool output and images. Session archives contain plain text and can include secrets. To disable automatic archives, launch with `BASHCRAB_NO_SESSIONS=1 bashcrab`.

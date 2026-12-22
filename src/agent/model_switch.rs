@@ -19,6 +19,9 @@ impl ModelPicker for SharedModelPicker {
     async fn pick_and_save(&self) -> anyhow::Result<Option<String>> {
         crate::model_picker::pick_and_save().await
     }
+    async fn pick_for(&self, active: &str) -> anyhow::Result<Option<String>> {
+        crate::model_picker::pick_for(Some(active)).await
+    }
 }
 
 /// Build a fresh provider client for `selection`.
@@ -41,13 +44,15 @@ pub fn build_selected_model(selection: &str) -> Result<Arc<dyn Model>> {
     };
 
     let mut config = AppConfig::builtin_mini();
-    config.model.model_name = Some(model_name);
+
     config.model.model_class = Some("litellm".into());
     // Explicitly drop transport and routing overrides from any sources.
     config.model.base_url = None;
     config.model.api_key = None;
     config.model.provider = None;
     config.model.model_kwargs.clear();
+    crate::model_picker::apply_saved_effort(&model_name, &mut config.model.model_kwargs);
+    config.model.model_name = Some(model_name);
     config.model.outputs = None;
     config.model.model_kwargs_list = None;
     config.model.sequence = None;

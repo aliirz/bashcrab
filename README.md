@@ -58,7 +58,11 @@ bashcrab auth login openai
 bashcrab auth status
 ```
 
-Each connection is independent. Use `/model` and press **Tab** to change provider. Enter selects and saves the model. Esc cancels selection. Switching during a task shares the conversation and command history with the provider you choose.
+Each connection is independent. Open `/model` to start on the active model. Type to filter by name or ID, use **↑/↓** to browse, or press **Tab** to switch providers.
+
+On models with adjustable reasoning, use **←/→** to change effort. **Enter** saves the choice for that provider and model. **Auto** clears the saved effort and leaves the choice to the provider unless your config sets it. **Esc** discards changes.
+
+Switching during a task shares the conversation and command history with the provider you choose.
 
 | Connection | Model prefix | Authorization |
 |---|---|---|

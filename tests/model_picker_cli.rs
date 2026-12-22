@@ -24,6 +24,7 @@ const MODEL_KEY: &str = "synthetic-model-picker-key";
 struct ServerState {
     catalog_requests: usize,
     chat_models: Vec<String>,
+    efforts: Vec<Value>,
     chat_authorizations: Vec<Option<String>>,
 }
 
@@ -109,7 +110,7 @@ fn handle_connection(
     let response = if request_line.starts_with("GET ") && request_line.contains("/models") {
         state.lock().unwrap().catalog_requests += 1;
         format!(
-            r#"{{"data":[{{"id":"{catalog_id}","name":"{catalog_name}","architecture":{{"output_modalities":["text"]}},"supported_parameters":["tools"]}}]}}"#
+            r#"{{"data":[{{"id":"{catalog_id}","name":"{catalog_name}","architecture":{{"output_modalities":["text"]}},"supported_parameters":["tools","reasoning"],"reasoning":{{"supported_efforts":["high","low"],"default_effort":"high"}}}}]}}"#
         )
     } else if request_line.starts_with("POST ") && request_line.contains("/chat/completions") {
         let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -125,6 +126,7 @@ fn handle_connection(
             .map(|(_, value)| value.trim().to_string());
         let mut state = state.lock().unwrap();
         state.chat_models.push(model);
+        state.efforts.push(request["reasoning"].clone());
         state.chat_authorizations.push(authorization);
         r#"{"id":"chatcmpl-fixture","object":"chat.completion","created":1,"model":"fixture","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT\"}"}}]}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2,"cost":0.0}}"#.to_string()
     } else {
@@ -337,6 +339,9 @@ fn first_launch_picks_loopback_model_and_next_launch_reuses_it_without_catalog()
             Terminal::spawn(home.path(), &config, &["-t", "first launch", "-y"], &envs);
         terminal.expect("Select an OpenRouter model");
         terminal.expect("Fixture One");
+        terminal.expect("auto (high)");
+        terminal.send("\x1b[C");
+        terminal.expect("← low →");
         terminal.send("\r");
         terminal.expect("Enter your OpenRouter API key:");
         terminal.send(&format!("{MODEL_KEY}\r"));
@@ -365,6 +370,10 @@ fn first_launch_picks_loopback_model_and_next_launch_reuses_it_without_catalog()
         "saved model must not touch the catalog"
     );
     assert_eq!(server.chat_models(), vec!["demo/one", "demo/one"]);
+    assert_eq!(
+        server.state.lock().unwrap().efforts,
+        vec![serde_json::json!({"effort":"low"}); 2]
+    );
 }
 
 #[test]
@@ -382,8 +391,14 @@ fn cancelling_first_launch_picker_does_not_corrupt_config() {
         ],
     );
     terminal.expect("Select an OpenRouter model");
-    terminal.send("\u{3}");
+    terminal.send("\x1b[D");
+    terminal.expect("← high →");
+    terminal.send("\x1b");
     terminal.finish(false);
+    assert!(!home
+        .path()
+        .join("config/bashcrab/reasoning-efforts.json")
+        .exists());
     assert_eq!(server.catalog_requests(), 1);
     assert!(
         !env_file(home.path()).exists(),
@@ -411,6 +426,16 @@ fn model_slash_at_initial_task_prompt_loops_and_applies_without_becoming_task() 
     let before_model = terminal.output.len();
     terminal.send("/model\r");
     terminal.expect_since("Select an OpenRouter model", before_model);
+    terminal.send("\x1b[C");
+    terminal.expect("← low →");
+    terminal.send("\r");
+    terminal.expect_since("Submit message:", before_model);
+    let reopened = terminal.output.len();
+    terminal.send("/model\r");
+    terminal.expect_since("← low →", reopened);
+    terminal.send("\x1b[D");
+    terminal.expect_since("auto (high)", reopened);
+    let before_model = terminal.output.len();
     terminal.send("\r");
     terminal.expect_since("Submit message:", before_model);
     terminal.send("initial task");
@@ -422,7 +447,8 @@ fn model_slash_at_initial_task_prompt_loops_and_applies_without_becoming_task() 
     terminal.expect("Submitted");
     terminal.finish(true);
 
-    assert_eq!(server.catalog_requests(), 1);
+    assert_eq!(server.catalog_requests(), 2);
+    assert_eq!(server.state.lock().unwrap().efforts, vec![Value::Null]);
     assert_eq!(server.chat_models(), vec!["demo/selected"]);
     let env_text = std::fs::read_to_string(env_file(home.path())).unwrap();
     assert!(env_text.contains("MSWEA_MODEL_NAME='openrouter/demo/selected'"));

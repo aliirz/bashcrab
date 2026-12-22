@@ -4,6 +4,11 @@
 //! catalog URLs are accepted for offline tests; the real endpoint is always
 //! HTTPS. Selected model names are written only after the key is available.
 
+mod effort;
+use effort::Effort;
+pub use effort::{apply_saved_effort, saved_effort};
+
+use crate::agent::display::{self, DisplayCaps};
 use crate::providers::Provider;
 use anyhow::{anyhow, bail, Context, Result};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -17,13 +22,15 @@ const MAX_CATALOG_BYTES: usize = 4 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MODEL_ID_LEN: usize = 200;
 const MAX_DISPLAY_LEN: usize = 120;
-const MAX_VISIBLE_MODELS: usize = 12;
+const MAX_VISIBLE_MODELS: usize = 7;
 
-/// One usable chat model from the OpenRouter catalog.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Keep display names separate from the wire ID and model capabilities.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CatalogModel {
     id: String,
     name: String,
+    details: String,
+    effort: Effort,
 }
 
 fn catalog_url() -> Result<String> {
@@ -120,37 +127,35 @@ fn parse_catalog(body: &[u8]) -> Result<Vec<CatalogModel>> {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .unwrap_or(id);
-        let mut name = name.to_string();
-        if let Some(ctx) = object
-            .get("context_length")
-            .and_then(|n| n.as_u64())
-            .filter(|n| *n > 0)
-        {
-            name.push_str(&format!(" · {ctx} ctx"))
+        // Some catalogs repeat the vendor, e.g. "DeepSeek: DeepSeek V4".
+        let name = name
+            .split_once(": ")
+            .and_then(|(vendor, label)| {
+                label
+                    .strip_prefix(vendor)?
+                    .starts_with(' ')
+                    .then_some(label)
+            })
+            .unwrap_or(name);
+        let mut details = Vec::new();
+        if let Some(ctx) = entry["context_length"].as_u64().filter(|n| *n > 0) {
+            details.push(format!("{}k ctx", ctx.div_ceil(1000)));
         }
-        if object
-            .get("architecture")
-            .and_then(|v| v.get("input_modalities"))
-            .and_then(|m| m.as_array())
+        if entry["architecture"]["input_modalities"]
+            .as_array()
             .is_some_and(|a| a.iter().any(|v| v == "image"))
         {
-            name.push_str(" · vision")
-        }
-        if object
-            .get("supported_parameters")
-            .and_then(|m| m.as_array())
-            .is_some_and(|a| {
-                a.iter()
-                    .any(|v| v == "reasoning" || v == "reasoning_effort")
-            })
-        {
-            name.push_str(" · reasoning")
+            details.push("vision".into());
         }
         models.push(CatalogModel {
             id: id.to_string(),
-            name,
+            name: sanitize_display(name),
+            effort: Effort::parse(Provider::Openrouter, entry),
+            details: details.join(" · "),
         });
     }
+    // Keep the catalog order within each group, including free models.
+    models.sort_by_key(|m| m.id.ends_with(":batch") || m.id.ends_with(":tee"));
     Ok(models)
 }
 
@@ -276,17 +281,25 @@ fn sanitize_display(input: &str) -> String {
 fn matches_query(model: &CatalogModel, query: &str) -> bool {
     let id = model.id.to_lowercase();
     let name = model.name.to_lowercase();
+    let details = model.details.to_lowercase();
     query.split_whitespace().all(|token| {
         let q = token.to_lowercase();
         let fuzzy = |value: &str| {
             let mut chars = value.chars();
             q.chars().all(|needle| chars.any(|c| c == needle))
         };
-        id.contains(&q) || name.contains(&q) || (q.len() >= 3 && (fuzzy(&id) || fuzzy(&name)))
+        id.contains(&q)
+            || name.contains(&q)
+            || details.contains(&q)
+            || (q == "reasoning" && !model.effort.levels.is_empty())
+            || (q.len() >= 3 && (fuzzy(&id) || fuzzy(&name)))
     })
 }
 
 fn filtered_indices(models: &[CatalogModel], query: &str) -> Vec<usize> {
+    if query.is_empty() {
+        return (0..models.len()).collect();
+    }
     models
         .iter()
         .enumerate()
@@ -299,6 +312,7 @@ struct PickerState {
     provider: Option<Provider>,
     query: String,
     selected: usize,
+    efforts: std::collections::HashMap<usize, &'static str>,
 }
 
 impl PickerState {
@@ -307,6 +321,7 @@ impl PickerState {
             provider: Some(Provider::Openrouter),
             query: String::new(),
             selected: 0,
+            efforts: Default::default(),
         }
     }
 
@@ -354,6 +369,23 @@ fn handle_picker_key(
     let matches = filtered_indices(models, &state.query);
     match key.code {
         KeyCode::Esc => PickerAction::Cancel,
+        KeyCode::Left | KeyCode::Right => {
+            if let Some(&index) = matches.get(state.selected) {
+                let current = state.efforts.get(&index).copied();
+                match models[index]
+                    .effort
+                    .cycle(current, key.code == KeyCode::Right)
+                {
+                    Some(level) => {
+                        state.efforts.insert(index, level);
+                    }
+                    None => {
+                        state.efforts.remove(&index);
+                    }
+                }
+            }
+            PickerAction::Continue
+        }
         KeyCode::Up => {
             if !matches.is_empty() {
                 state.selected = if state.selected == 0 {
@@ -481,68 +513,136 @@ fn draw_picker_sized(
     height: u16,
 ) -> std::io::Result<u16> {
     let matches = filtered_indices(models, &state.query);
+    let selected = matches.get(state.selected).copied();
+    let adjustable = selected.is_some_and(|i| !models[i].effort.levels.is_empty());
+    let show_details = state.provider.is_some() && height >= 6;
+    let reserved = 3 + usize::from(show_details) + usize::from(adjustable);
     let visible = MAX_VISIBLE_MODELS
-        .min(height.saturating_sub(4).max(1) as usize)
+        .min((height as usize).saturating_sub(reserved).max(1))
         .min(matches.len());
-    let start = if state.selected >= visible {
-        state.selected + 1 - visible
-    } else {
-        0
-    };
-
+    let start = state
+        .selected
+        .saturating_sub(visible / 2)
+        .min(matches.len() - visible);
     let mut row = 0;
-    let mut put = |mut text: String| -> std::io::Result<()> {
+    let caps = DisplayCaps::detect();
+    let mut put = |mut text: String,
+                   style: fn(DisplayCaps, &str) -> String|
+     -> std::io::Result<()> {
         if row >= height {
             return Ok(());
         }
         while ratatui::text::Line::from(text.as_str()).width() > width.saturating_sub(1) as usize {
             text.pop();
         }
-        write!(output, "{text}\r\n")?;
+        write!(output, "{}\r\n", style(caps, &text))?;
         row += 1;
         Ok(())
     };
-    put(match state.provider {
-        Some(Provider::Chatgpt) => "Select a ChatGPT model · Tab: providers",
-        Some(Provider::Openrouter) => "Select an OpenRouter model · Tab: providers",
-        Some(Provider::Openai) => "Select an OpenAI API model · separate billing · Tab: providers",
+    let title = match state.provider {
+        Some(Provider::Chatgpt) => "Select a ChatGPT model",
+        Some(Provider::Openrouter) => "Select an OpenRouter model",
+        Some(Provider::Openai) => "OpenAI API · separate billing",
         None => "Select a provider",
-    }
-    .into())?;
-    put(format!("Search: {}", sanitize_display(&state.query)))?;
-    if matches.is_empty() {
-        put("  No matching models".into())?;
+    };
+    let count = if matches.len() > visible {
+        format!("  {}/{}", state.selected + 1, matches.len())
     } else {
-        for (offset, index) in matches[start..start + visible].iter().enumerate() {
-            let model = &models[*index];
-            let marker = if start + offset == state.selected {
-                ">"
+        String::new()
+    };
+    put(format!("{title}{count}"), |caps, title| {
+        display::paint(caps, "1", title)
+    })?;
+    put(
+        format!("Search: {}", sanitize_display(&state.query)),
+        display::secondary,
+    )?;
+    if let Some(index) = selected {
+        for &i in matches.iter().skip(start).take(visible) {
+            let model = &models[i];
+            let marker = if i == index { ">" } else { " " };
+            let label = if model.name.is_empty() {
+                &model.id
             } else {
-                " "
+                &model.name
             };
-            let name = sanitize_display(&model.name);
-            let id = sanitize_display(&model.id);
-            put(format!("{marker} {id}  {name}"))?;
+            put(
+                format!("{marker} {}", sanitize_display(label)),
+                if i == index {
+                    display::accent
+                } else {
+                    |_, text| text.to_owned()
+                },
+            )?;
         }
-        if matches.len() > visible {
-            put(format!("  ({}/{})", state.selected + 1, matches.len()))?;
+        let m = &models[index];
+        if adjustable {
+            let current = state.efforts.get(&index).copied();
+            let label = match (current, m.effort.default) {
+                (Some(value), _) => value.to_string(),
+                (_, Some(default)) => format!("auto ({default})"),
+                _ => "auto".into(),
+            };
+            put(format!("  Effort  ← {label} →"), display::accent)?;
         }
+        if show_details {
+            let mut detail = Vec::new();
+            if m.name != m.id && !m.name.is_empty() {
+                detail.push(m.id.as_str());
+            }
+            if !m.details.is_empty() {
+                detail.push(m.details.as_str());
+            }
+            if !detail.is_empty() {
+                put(format!("  {}", detail.join(" · ")), display::secondary)?;
+            }
+        }
+    } else {
+        put("  No matching models".into(), display::secondary)?;
     }
-    put("Up/Down select | Enter confirm | Esc/Ctrl+C cancel".into())?;
+    put(
+        if state.provider.is_some() && width < 46 {
+            "Tab: providers  Enter  Esc"
+        } else if state.provider.is_some() {
+            "Tab: providers   Enter: select   Esc: cancel"
+        } else {
+            "Enter: select   Esc: cancel"
+        }
+        .into(),
+        display::secondary,
+    )?;
     output.flush()?;
     Ok(row)
 }
 
 enum Choice {
-    Model(CatalogModel),
+    Model(CatalogModel, Option<&'static str>),
     Switch,
     Cancel,
 }
-fn run_picker(models: &[CatalogModel], provider: Option<Provider>) -> Result<Choice> {
+fn run_picker(
+    models: &[CatalogModel],
+    provider: Option<Provider>,
+    active: Option<&str>,
+) -> Result<Choice> {
     let mut terminal = PickerTerminal::enter().context("failed to initialize terminal")?;
     let mut output = std::io::stdout();
     let mut state = PickerState::new();
     state.provider = provider;
+    if let Some(p) = provider {
+        let saved = effort::read()?;
+        for (index, m) in models.iter().enumerate() {
+            let canonical = format!("{}/{}", p.prefix(), m.id);
+            if active == Some(&canonical) {
+                state.selected = index;
+            }
+            if let Some(value) = saved.get(&canonical) {
+                if let Some(&level) = m.effort.levels.iter().find(|&&v| v == value) {
+                    state.efforts.insert(index, level);
+                }
+            }
+        }
+    }
     let selected = loop {
         terminal.clear()?;
         terminal.rows =
@@ -563,7 +663,9 @@ fn run_picker(models: &[CatalogModel], provider: Option<Provider>) -> Result<Cho
                 let matches = filtered_indices(models, &state.query);
                 break matches
                     .get(state.selected)
-                    .map(|index| Choice::Model(models[*index].clone()))
+                    .map(|index| {
+                        Choice::Model(models[*index].clone(), state.efforts.get(index).copied())
+                    })
                     .unwrap_or(Choice::Cancel);
             }
         }
@@ -587,6 +689,8 @@ fn chatgpt_models(body: &serde_json::Value) -> Result<Vec<CatalogModel>> {
             Some(CatalogModel {
                 id: id.to_owned(),
                 name: sanitize_display(m["display_name"].as_str().unwrap_or(id)),
+                effort: Effort::parse(Provider::Chatgpt, m),
+                ..Default::default()
             })
         })
         .collect();
@@ -601,11 +705,15 @@ fn api_models(body: &serde_json::Value) -> Result<Vec<CatalogModel>> {
         .as_array()
         .context("Invalid OpenAI API catalog")?
         .iter()
-        .filter_map(|entry| entry["id"].as_str())
-        .filter(|id| {
+        .filter_map(|entry| entry["id"].as_str().map(|id| (id, entry)))
+        .filter(|(id, _)| {
             valid_model_id(id)
                 && !id.contains('/')
-                && (id.starts_with("gpt-") || id.starts_with("o3") || id.starts_with("o4"))
+                && (id.starts_with("gpt-")
+                    || id == &"o1"
+                    || id.starts_with("o1-20")
+                    || id.starts_with("o3")
+                    || id.starts_with("o4"))
                 && ![
                     "realtime",
                     "audio",
@@ -619,9 +727,10 @@ fn api_models(body: &serde_json::Value) -> Result<Vec<CatalogModel>> {
                 .iter()
                 .any(|s| id.contains(s))
         })
-        .map(|id| CatalogModel {
+        .map(|(id, entry)| CatalogModel {
             id: id.to_owned(),
-            name: String::new(),
+            effort: Effort::parse(Provider::Openai, entry),
+            ..Default::default()
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -668,27 +777,37 @@ pub fn choose_provider() -> Result<Option<Provider>> {
         rows.push(CatalogModel {
             id: p.prefix().into(),
             name: format!("{} · {status}", p.label()),
+            ..Default::default()
         });
     }
-    match run_picker(&rows, None)? {
-        Choice::Model(m) => Ok(Provider::ALL.into_iter().find(|p| p.prefix() == m.id)),
+    match run_picker(&rows, None, None)? {
+        Choice::Model(m, _) => Ok(Provider::ALL.into_iter().find(|p| p.prefix() == m.id)),
         _ => Ok(None),
     }
 }
 
 pub async fn pick_and_save() -> Result<Option<String>> {
-    let provider = std::env::var("MSWEA_MODEL_NAME")
-        .ok()
-        .and_then(|v| Provider::from_model(&v))
-        .unwrap_or(Provider::Openrouter);
-    pick_provider(provider).await
+    let active = std::env::var("MSWEA_MODEL_NAME").ok();
+    pick_for(active.as_deref()).await
 }
 
-pub async fn pick_provider(mut provider: Provider) -> Result<Option<String>> {
+pub async fn pick_for(active: Option<&str>) -> Result<Option<String>> {
+    let provider = active
+        .and_then(Provider::from_model)
+        .unwrap_or(Provider::Openrouter);
+    pick(provider, active).await
+}
+
+pub async fn pick_provider(provider: Provider) -> Result<Option<String>> {
+    let active = std::env::var("MSWEA_MODEL_NAME").ok();
+    pick(provider, active.as_deref()).await
+}
+
+async fn pick(mut provider: Provider, active: Option<&str>) -> Result<Option<String>> {
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         return Ok(None);
     }
-    let canonical = loop {
+    let (canonical, level) = loop {
         eprintln!("Fetching {} models…", provider.label());
         let models = match catalog(provider).await {
             Ok(models) if !models.is_empty() => models,
@@ -704,7 +823,7 @@ pub async fn pick_provider(mut provider: Provider) -> Result<Option<String>> {
         let choice = if models.is_empty() {
             Choice::Switch
         } else {
-            run_picker(&models, Some(provider))?
+            run_picker(&models, Some(provider), active)?
         };
         match choice {
             Choice::Cancel => return Ok(None),
@@ -717,13 +836,14 @@ pub async fn pick_provider(mut provider: Provider) -> Result<Option<String>> {
                     provider.login().await?;
                 }
             }
-            Choice::Model(m) if provider == Provider::Openrouter => {
+            Choice::Model(m, level) if provider == Provider::Openrouter => {
                 ensure_openrouter_key()?;
-                break canonical_model_name(&m.id)?;
+                break (canonical_model_name(&m.id)?, level);
             }
-            Choice::Model(m) => break format!("{}/{}", provider.prefix(), m.id),
+            Choice::Model(m, level) => break (format!("{}/{}", provider.prefix(), m.id), level),
         }
     };
+    effort::save(&canonical, level)?;
     crate::global_config::set_key("MSWEA_MODEL_NAME", &canonical)
         .context("failed to save selected model")?;
     // Keep the already-running process consistent with the just-written file.
@@ -788,14 +908,33 @@ mod tests {
             vec![
                 CatalogModel {
                     id: "openai/gpt-4o".into(),
-                    name: "GPT-4o".into()
+                    name: "GPT-4o".into(),
+                    ..Default::default()
                 },
                 CatalogModel {
                     id: "openrouter/auto".into(),
-                    name: "Auto Router".into()
+                    name: "Auto Router".into(),
+                    ..Default::default()
                 }
             ]
         );
+    }
+
+    #[test]
+    fn standard_models_precede_searchable_variants() {
+        let models = parse_catalog(
+            br#"{"data":[
+            {"id":"demo/v4:batch","name":"Demo: Demo V4 (batch)"},
+            {"id":"demo/v4:tee","name":"Demo: Demo V4 (TEE)"},
+            {"id":"demo/v4","name":"Demo: Demo V4"},
+            {"id":"vendor/one","name":"Vendor: One"}
+        ]}"#,
+        )
+        .unwrap();
+        assert_eq!(models[0].name, "Demo V4");
+        assert_eq!(models[1].name, "Vendor: One");
+        assert_eq!(filtered_indices(&models, "batch"), [2]);
+        assert_eq!(filtered_indices(&models, "tee"), [3]);
     }
 
     #[test]
@@ -804,17 +943,21 @@ mod tests {
             .map(|n| CatalogModel {
                 id: format!("demo/{n}"),
                 name: "long ".repeat(20),
+                ..Default::default()
             })
             .collect();
         let state = PickerState {
             provider: Some(Provider::Openrouter),
             query: String::new(),
             selected: 22,
+            efforts: Default::default(),
         };
         let mut buf = Vec::new();
         draw_picker_sized(&mut buf, &state, &models, 32, 8).unwrap();
         let screen = String::from_utf8(buf).unwrap();
-        assert!(screen.contains("> demo/22"));
+        assert!(screen.contains("> long"));
+        assert!(!screen.contains("Effort"));
+        assert!(screen.contains("  demo/22"));
         assert!(!screen.contains("demo/0"));
         assert!(screen.lines().count() <= 8);
         assert!(screen
@@ -858,10 +1001,12 @@ mod tests {
             CatalogModel {
                 id: "openai/gpt-4o".into(),
                 name: "GPT-4o".into(),
+                ..Default::default()
             },
             CatalogModel {
                 id: "anthropic/claude".into(),
                 name: "Claude".into(),
+                ..Default::default()
             },
         ];
         let mut state = PickerState::new();
@@ -920,10 +1065,12 @@ mod tests {
             CatalogModel {
                 id: "a/one".into(),
                 name: "One".into(),
+                ..Default::default()
             },
             CatalogModel {
                 id: "b/two".into(),
                 name: "Two".into(),
+                ..Default::default()
             },
         ];
         let mut state = PickerState::new();
