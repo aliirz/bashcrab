@@ -161,7 +161,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install 'git+https://github.com/SWE-agent/mini-swe-agent.git@04d809ceab9df28f9adaed044884180159172930'
+      - run: python -m pip install -r .github/requirements-parity.txt
       - run: cargo build --locked --bins --examples
       - run: python scripts/cli_parity_probe.py
       - run: python scripts/cli_review_probe.py

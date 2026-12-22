@@ -1,0 +1,3 @@
+mini-swe-agent @ git+https://github.com/SWE-agent/mini-swe-agent.git@04d809ceab9df28f9adaed044884180159172930
+# mini 04d809c uses litellm.cost_calculator, missing from the top level in 1.114.2.
+litellm==1.113.5
