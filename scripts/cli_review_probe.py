@@ -281,9 +281,15 @@ def model_switch_probe():
             try:
                 end = child.wait(prompt)
                 child.send(b'/model\r')
-                catalog = child.wait('openrouter/auto', since=end)
-                child.send(b'jackfruit\r')
-                child.wait(prompt, since=catalog)
+                # Rows show names. Only the highlighted model exposes its wire ID.
+                catalog = child.wait('Tab: providers', since=end)
+                frame = child.output[end:catalog]
+                assert b'> First fixture' in frame and b'Jackfruit' in frame
+                assert b'demo/first' in frame and b'openrouter/auto' not in frame
+                child.send(b'jackfruit')
+                selected = child.wait('openrouter/auto', since=catalog)
+                child.send(b'\r')
+                child.wait(prompt, since=selected)
                 assert not marker.exists() and len(server.requests) == 1
                 assert 'openrouter/openrouter/auto' in (root / '.env').read_text()
                 end = len(child.output)
