@@ -61,6 +61,9 @@ pub enum HumanCommandResult {
 #[async_trait]
 pub trait ModelPicker: Send + Sync {
     async fn pick_and_save(&self) -> anyhow::Result<Option<String>>;
+    async fn pick_for(&self, _active: &str) -> anyhow::Result<Option<String>> {
+        self.pick_and_save().await
+    }
 }
 
 /// Events the agent emits for UIs to render.
@@ -444,10 +447,12 @@ impl PlainUi {
             self.print_lines(&["Model switching is only available in the interactive CLI.".into()]);
             return false;
         };
-        match picker.pick_and_save().await {
+        match picker.pick_for(&self.model_name).await {
             Ok(Some(name)) if !name.trim().is_empty() => {
                 self.selected_model = Some(name.clone());
                 self.model_name = name.clone();
+                self.usage = None;
+                self.set_effort(crate::model_picker::saved_effort(&name));
                 self.print_lines(&[format!("Model → {name} (applies to the next request)")]);
                 true
             }
@@ -722,7 +727,7 @@ impl PlainUi {
                         self.selected_model = Some(name.into());
                         self.model_name = name.into();
                         self.usage = None;
-                        self.effort = None;
+                        self.set_effort(crate::model_picker::saved_effort(name));
                         editor.status = self.status_line();
                         let _ = editor.draw();
                     }
@@ -1975,7 +1980,7 @@ impl UiSink for PlainUi {
     fn set_model_name(&mut self, name: &str) {
         if !self.model_name.is_empty() && self.model_name != name {
             self.usage = None;
-            self.effort = None;
+            self.set_effort(crate::model_picker::saved_effort(name));
         }
         self.model_name = name.to_string();
     }

@@ -378,6 +378,22 @@ async fn run_cli() -> Result<()> {
     if let Some(u) = &cli.base_url {
         config.model.base_url = Some(u.clone());
     }
+    if picked_model.is_none()
+        && config.model.base_url.is_none()
+        && config.model.provider.is_none()
+        && !config.model.model_kwargs.contains_key("api_base")
+        && !config
+            .model
+            .model_kwargs
+            .contains_key("custom_llm_provider")
+        && config
+            .model
+            .model_class
+            .as_deref()
+            .is_none_or(|c| c == "litellm")
+    {
+        bashcrab::model_picker::apply_saved_effort(&model_name, &mut config.model.model_kwargs);
+    }
     if let Some(c) = cli.cost_limit {
         config.agent.cost_limit = c;
     }
@@ -430,6 +446,7 @@ async fn run_cli() -> Result<()> {
                     conversation,
                     &mut config.agent.mode,
                     &model_name,
+                    configured_effort(&config.model.model_kwargs),
                 )
                 .await?
             }
@@ -483,59 +500,22 @@ async fn run_cli() -> Result<()> {
 
     let outcome = {
         // Confirm by default; yolo only with `-y` (or config mode=yolo).
-        let ui: Box<dyn bashcrab::agent::UiSink> = if mode == InteractiveMode::Yolo {
-            let mut p = PlainUi::yolo();
-            if conversation {
-                p.set_effort(
-                    config
-                        .model
-                        .model_kwargs
-                        .get("reasoning_effort")
-                        .or_else(|| {
-                            config
-                                .model
-                                .model_kwargs
-                                .get("reasoning")
-                                .and_then(|r| r.get("effort"))
-                        })
-                        .and_then(|v| v.as_str()),
-                );
-            }
-            if interactive_agent {
-                p.enable_change_snapshots();
-            }
-            if let Some(path) = &output_path {
-                p.set_trajectory_path(path.clone());
-            }
-            Box::new(p)
+        let mut ui = if mode == InteractiveMode::Yolo {
+            PlainUi::yolo()
         } else {
-            let mut p = PlainUi::confirm();
-            p.mode = mode;
-            if conversation {
-                p.set_effort(
-                    config
-                        .model
-                        .model_kwargs
-                        .get("reasoning_effort")
-                        .or_else(|| {
-                            config
-                                .model
-                                .model_kwargs
-                                .get("reasoning")
-                                .and_then(|r| r.get("effort"))
-                        })
-                        .and_then(|v| v.as_str()),
-                );
-            }
-            if interactive_agent {
-                p.enable_change_snapshots();
-            }
-            if let Some(path) = &output_path {
-                p.set_trajectory_path(path.clone());
-            }
-            Box::new(p)
+            PlainUi::confirm()
         };
-        let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, ui);
+        ui.mode = mode;
+        if conversation {
+            ui.set_effort(active_effort(picked_model.as_deref(), &config));
+        }
+        if interactive_agent {
+            ui.enable_change_snapshots();
+        }
+        if let Some(path) = &output_path {
+            ui.set_trajectory_path(path.clone());
+        }
+        let mut agent = DefaultAgent::new(model, env.clone(), agent_cfg, Box::new(ui));
         agent.set_interactive(interactive_agent);
         agent.set_explicit_dollar_limit(explicit_dollars);
         if conversation {
@@ -554,6 +534,22 @@ async fn run_cli() -> Result<()> {
     }
     let result = outcome?;
     exit_for_status(result.get("exit_status").map(|s| s.as_str()).unwrap_or(""));
+}
+
+fn configured_effort(
+    kwargs: &std::collections::HashMap<String, serde_json::Value>,
+) -> Option<&str> {
+    kwargs
+        .get("reasoning_effort")
+        .or_else(|| kwargs.get("reasoning")?.get("effort"))
+        .and_then(|v| v.as_str())
+}
+
+fn active_effort<'a>(picked: Option<&str>, config: &'a AppConfig) -> Option<&'a str> {
+    match picked {
+        Some(name) => bashcrab::model_picker::saved_effort(name),
+        None => configured_effort(&config.model.model_kwargs),
+    }
 }
 
 fn default_config_path() -> String {
@@ -577,6 +573,7 @@ async fn read_multiline_task(
     conversation: bool,
     mode: &mut String,
     model_name: &str,
+    initial_effort: Option<&str>,
 ) -> Result<String> {
     loop {
         if !allow_model_picker {
@@ -594,6 +591,13 @@ async fn read_multiline_task(
                 "bashcrab"
             };
             let mut status = format!("{brand} · {mode} · {model}");
+            let effort = match picked_model.as_deref() {
+                Some(name) => bashcrab::model_picker::saved_effort(name),
+                None => initial_effort,
+            };
+            if let Some(level) = effort {
+                status.push_str(&format!(" · {}", workspace::one_line(level)));
+            }
             if !workspace::compact() {
                 status.push_str(&format!(
                     "\n{} · / commands · @ files",
@@ -652,7 +656,11 @@ async fn read_multiline_task(
             }
         }
         if allow_model_picker && task == "/model" {
-            match bashcrab::model_picker::pick_and_save().await {
+            match bashcrab::model_picker::pick_for(Some(
+                picked_model.as_deref().unwrap_or(model_name),
+            ))
+            .await
+            {
                 Ok(Some(name)) => {
                     *picked_model = Some(name.clone());
                     eprintln!("Model → {name} (applies to this run)");
