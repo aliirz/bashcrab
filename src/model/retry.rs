@@ -58,7 +58,7 @@ where
                     // Mini `before_sleep_log`: the log record is exactly this text,
                     // with no tracing timestamp/level prefix and no ANSI styling.
                     let warning = retry_warning_text(&e, backoff);
-                    eprintln!("{warning}");
+                    crate::terminal_input::screen::eprint_line(&warning);
                     crate::utils::log::write_to_file_handlers("WARNING", &warning);
                     tokio::select! {
                         _ = tokio::signal::ctrl_c() => {

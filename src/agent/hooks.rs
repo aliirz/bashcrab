@@ -182,6 +182,8 @@ pub trait UiSink: Send {
     }
     fn begin_work(&mut self) {}
     fn end_work(&mut self) {}
+    /// Release terminal state held across phases.
+    fn release_terminal(&mut self) {}
     fn take_steering(&mut self) -> Vec<String> {
         Vec::new()
     }
@@ -336,6 +338,8 @@ pub struct PlainUi {
     selected_model: Option<String>,
     conversation: bool,
     editor: Option<crate::terminal_input::Editor>,
+    working: bool,
+    screen: Option<crate::terminal_input::screen::ScreenHandle>,
     draft: String,
     steering: VecDeque<String>,
     last_output: String,
@@ -403,6 +407,8 @@ impl PlainUi {
             selected_model: None,
             conversation: false,
             editor: None,
+            working: false,
+            screen: None,
             draft: String::new(),
             steering: VecDeque::new(),
             last_output: String::new(),
@@ -447,6 +453,7 @@ impl PlainUi {
             self.print_lines(&["Model switching is only available in the interactive CLI.".into()]);
             return false;
         };
+        self.release_editor();
         match picker.pick_for(&self.model_name).await {
             Ok(Some(name)) if !name.trim().is_empty() => {
                 self.selected_model = Some(name.clone());
@@ -614,10 +621,40 @@ impl PlainUi {
         self.input_error = None;
         self.end_work();
         self.flush_explore_group();
-        let mut editor =
-            crate::terminal_input::Editor::new(std::mem::take(&mut self.draft), self.status_line())
-                .ok()?;
+        let mut editor = self.take_editor()?;
+        let result = self.converse(&mut editor).await;
+        if result.is_some() && editor.screen().is_some() {
+            // Keep the region on screen until the next phase replaces it.
+            self.editor = Some(editor);
+        } else {
+            self.screen = None;
+        }
+        result
+    }
+
+    /// The session's editor, created on first use and reused after that.
+    fn take_editor(&mut self) -> Option<crate::terminal_input::Editor> {
+        let draft = std::mem::take(&mut self.draft);
+        let status = self.status_line();
+        if let Some(mut editor) = self.editor.take() {
+            editor.reuse(draft, status);
+            return Some(editor);
+        }
+        let mut editor = crate::terminal_input::Editor::open(draft, status).ok()?;
         workspace::configure(&mut editor, true);
+        editor.reserve_activity = true;
+        self.screen = editor.screen();
+        Some(editor)
+    }
+
+    /// Give the terminal back to the shell or to another prompt.
+    fn release_editor(&mut self) {
+        self.end_work();
+        self.screen = None;
+        self.editor = None;
+    }
+
+    async fn converse(&mut self, editor: &mut crate::terminal_input::Editor) -> Option<String> {
         editor.yolo = self.yolo;
         editor.allow_edit = self.allow_edit;
         editor.editing_command = self.editing_command;
@@ -628,9 +665,9 @@ impl PlainUi {
         if !self.prompt_hint.is_empty() {
             editor.status = self.prompt_hint.clone();
         }
-        let _ = editor.draw();
+        let _ = editor.redraw();
         loop {
-            if self.inspect(&mut editor) {
+            if self.inspect(editor) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 continue;
             }
@@ -644,7 +681,6 @@ impl PlainUi {
                         } else {
                             "Restore cancelled".into()
                         };
-                        let _ = editor.clear();
                         self.print_lines(&[workspace::one_line(&msg)]);
                         editor.status = self.status_line();
                         editor.approval = false;
@@ -654,7 +690,6 @@ impl PlainUi {
                     t if t.split_whitespace().next() == Some("/revert")
                         && !self.editing_command =>
                     {
-                        let _ = editor.clear();
                         if self.approval {
                             self.print_lines(&["Use /revert at the idle prompt.".into()]);
                         } else if let Some((id, name)) = t
@@ -694,17 +729,15 @@ impl PlainUi {
                         let _ = editor.draw();
                     }
                     "/help" | "/h" => {
-                        let _ = editor.clear();
                         self.print_lines(&[workspace::HELP.into()]);
                         let _ = editor.draw();
                     }
                     "/review" | "/commands" => {
                         let mut v = self.review.view(text.trim() == "/commands");
-                        let _ = v.draw(&mut editor);
+                        let _ = v.draw(editor);
                         self.viewer = Some(v);
                     }
                     t if matches!(t.split_whitespace().next(), Some("/settings" | "/theme")) => {
-                        let _ = editor.clear();
                         if let Some(msg) = workspace::settings(t) {
                             self.print_lines(&[display::accent(self.caps, &msg)])
                         }
@@ -713,14 +746,12 @@ impl PlainUi {
                     }
                     "/model" if self.approval => return Some(text),
                     "/model" => {
-                        let _ = editor.clear();
-                        drop(editor);
+                        editor.suspend().ok()?;
                         self.request_model_change().await;
-                        editor =
-                            crate::terminal_input::Editor::new(String::new(), self.status_line())
-                                .ok()?;
-                        workspace::configure(&mut editor, true);
+                        editor.resume().ok()?;
+                        editor.reuse(String::new(), self.status_line());
                         editor.yolo = self.yolo;
+                        let _ = editor.draw();
                     }
                     text if text.starts_with("/model ") => {
                         let name = text.trim_start_matches("/model ").trim();
@@ -733,11 +764,10 @@ impl PlainUi {
                     }
                     "/output" => {
                         let mut v = self.output_view();
-                        let _ = v.draw(&mut editor);
+                        let _ = v.draw(editor);
                         self.viewer = Some(v);
                     }
                     "/m" => {
-                        let _ = editor.clear();
                         self.print_lines(&[display::secondary(
                             self.caps,
                             "Ctrl+J inserts a newline; Enter sends the message.",
@@ -745,7 +775,6 @@ impl PlainUi {
                         let _ = editor.draw();
                     }
                     "/u" => {
-                        let _ = editor.clear();
                         self.print_lines(&["Use !command to run bash, or !!command to keep its output out of model context.".into()]);
                         let _ = editor.draw();
                     }
@@ -770,7 +799,6 @@ impl PlainUi {
                     editor.status = self.status_line();
                     editor.approval = false;
                     editor.approval_shortcuts = false;
-                    let _ = editor.clear();
                     self.print_lines(&[display::secondary(
                         self.caps,
                         "  rejected; type the next instruction",
@@ -784,7 +812,7 @@ impl PlainUi {
                 }
                 Ok(Some(crate::terminal_input::Input::Expand)) => {
                     let mut v = self.output_view();
-                    let _ = v.draw(&mut editor);
+                    let _ = v.draw(editor);
                     self.viewer = Some(v);
                 }
                 Err(_) => return None,
@@ -882,6 +910,12 @@ impl PlainUi {
     }
 
     fn print_lines(&self, lines: &[String]) {
+        if let Some(screen) = &self.screen {
+            let lines: Vec<String> = lines.iter().map(|l| monochrome(l)).collect();
+            if screen.commit(&lines) {
+                return;
+            }
+        }
         let mut out = io::stdout().lock();
         let raw = crossterm::terminal::is_raw_mode_enabled().unwrap_or(false);
         for line in lines {
@@ -962,6 +996,7 @@ impl PlainUi {
     }
 
     fn read_line(&mut self, history: bool) -> Option<String> {
+        self.release_editor();
         self.input_error = None;
         let seen = crate::agent::ctrl_c_count();
         let line = read_user_line_raw();
@@ -978,6 +1013,7 @@ impl PlainUi {
     }
 
     fn read_multiline(&mut self) -> Option<String> {
+        self.release_editor();
         self.input_error = None;
         match crate::prompt_user::multiline_prompt() {
             Ok(text) => Some(text),
@@ -1278,6 +1314,7 @@ impl UiSink for PlainUi {
                 let mut lines = Vec::new();
                 self.show_pending_submission(&submission);
                 self.flush_pending_thought();
+                self.release_editor();
                 lines.push(String::new());
                 if self.model_name.starts_with("chatgpt/") {
                     self.print_lines(&[display::secondary(
@@ -1595,12 +1632,17 @@ impl UiSink for PlainUi {
             return LimitDecision::Stop;
         }
         // Exact mini InteractiveAgent.query LimitsExceeded prompt.
-        println!(
+        let exceeded = format!(
             "Limits exceeded. Limits: {step_limit} steps, ${cost_limit:?}.\n\
              Current spend: {steps} steps, ${cost:.2}."
         );
-        print!("New step limit: ");
-        let _ = io::stdout().flush();
+        if self.conversation {
+            self.print_lines(&[exceeded, "New step limit: ".into()]);
+        } else {
+            println!("{exceeded}");
+            print!("New step limit: ");
+            let _ = io::stdout().flush();
+        }
         let line = if self.conversation {
             self.read_conversation().await
         } else {
@@ -1624,8 +1666,12 @@ impl UiSink for PlainUi {
                 }
             }
         };
-        print!("New cost limit: ");
-        let _ = io::stdout().flush();
+        if self.conversation {
+            self.print_lines(&["New cost limit: ".into()]);
+        } else {
+            print!("New cost limit: ");
+            let _ = io::stdout().flush();
+        }
         let line = if self.conversation {
             self.read_conversation().await
         } else {
@@ -1659,25 +1705,50 @@ impl UiSink for PlainUi {
         self.show_pending_submission(answer);
     }
 
+    fn session_notice(&mut self, text: &str) {
+        let text = display::sanitize_terminal_text(text);
+        if !self
+            .screen
+            .as_ref()
+            .is_some_and(|screen| screen.commit(std::slice::from_ref(&text)))
+        {
+            eprintln!("{text}");
+        }
+    }
+
     fn begin_work(&mut self) {
-        if self.conversation && self.editor.is_none() {
-            self.editor = crate::terminal_input::Editor::new(
-                std::mem::take(&mut self.draft),
-                self.status_line(),
-            )
-            .ok();
+        if self.conversation && !self.working {
+            self.editor = self.take_editor();
             if let Some(e) = &mut self.editor {
-                workspace::configure(e, true);
+                e.mark_repaint();
+                self.working = true;
             }
             self.refresh();
         }
     }
 
+    /// The region stays on screen between phases; the next phase reuses it.
     fn end_work(&mut self) {
         self.viewer = None;
-        if let Some(editor) = self.editor.take() {
-            self.draft = editor.draft();
+        if !std::mem::take(&mut self.working) {
+            return;
         }
+        if let Some(editor) = &mut self.editor {
+            if !editor.overlay.is_empty() {
+                editor.overlay.clear();
+                let _ = editor.draw();
+            }
+            self.draft = editor.draft();
+            if editor.screen().is_none() {
+                self.editor = None;
+            } else {
+                editor.park(true);
+            }
+        }
+    }
+
+    fn release_terminal(&mut self) {
+        self.release_editor();
     }
 
     fn take_steering(&mut self) -> Vec<String> {
@@ -1791,6 +1862,7 @@ impl UiSink for PlainUi {
             };
             match handle_slash_line(self.mode, &raw) {
                 SlashOutcome::Help => {
+                    self.release_editor();
                     println!("{}", help_text(self.mode));
                     continue;
                 }
@@ -1854,6 +1926,7 @@ impl UiSink for PlainUi {
     }
 
     async fn prompt_human_command(&mut self) -> HumanCommandResult {
+        self.release_editor();
         loop {
             print!("> ");
             let _ = io::stdout().flush();

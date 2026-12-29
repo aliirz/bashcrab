@@ -427,6 +427,12 @@ impl DefaultAgent {
 
     /// Run until an exit message appears. Returns exit_status / submission extras.
     pub async fn run(&mut self, task: &str) -> Result<HashMap<String, String>> {
+        let result = self.run_session(task).await;
+        self.ui.release_terminal();
+        result
+    }
+
+    async fn run_session(&mut self, task: &str) -> Result<HashMap<String, String>> {
         install_ctrl_c_handler();
         self.ctrl_c_seen = ctrl_c_count();
         self.extra_template_vars

@@ -254,3 +254,125 @@ fn slash_prefix_enter_completes_before_submitting() {
         Some(Input::Submit("/y".into()))
     );
 }
+
+fn rows(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| s.to_string()).collect()
+}
+
+fn framed(bytes: &str) -> &str {
+    bytes
+        .strip_prefix("\x1b[?2026h\x1b[?25l")
+        .and_then(|b| b.strip_suffix("\x1b[?25h\x1b[?2026l"))
+        .unwrap_or_else(|| panic!("frame is not wrapped: {bytes:?}"))
+}
+
+#[test]
+fn unchanged_frames_write_nothing_and_a_tick_writes_one_row() {
+    let mut s = screen::Screen::new(true);
+    let first = s.draw_bytes(rows(&["a 0s", "rule", "> ", "status"]), (2, 2));
+    assert_eq!(
+        framed(&first),
+        "a 0s\x1b[K\r\nrule\x1b[K\r\n> \x1b[K\r\nstatus\x1b[K\x1b[1A\r\x1b[2C"
+    );
+    assert_eq!(
+        s.draw_bytes(rows(&["a 0s", "rule", "> ", "status"]), (2, 2)),
+        ""
+    );
+    let tick = s.draw_bytes(rows(&["b 0s", "rule", "> ", "status"]), (2, 2));
+    assert_eq!(framed(&tick), "\x1b[2A\rb 0s\x1b[K\x1b[2B\r\x1b[2C");
+    let moved = s.draw_bytes(rows(&["b 0s", "rule", "> ", "status"]), (2, 1));
+    assert_eq!(framed(&moved), "\r\x1b[1C");
+}
+
+#[test]
+fn shrinking_clears_only_leftover_rows_and_growing_scrolls() {
+    let mut s = screen::Screen::new(true);
+    s.draw_bytes(rows(&["one", "two", "three"]), (0, 0));
+    let shrink = s.draw_bytes(rows(&["one"]), (0, 0));
+    assert_eq!(framed(&shrink), "\x1b[1B\r\x1b[K\x1b[1B\r\x1b[K\x1b[2A\r");
+    let grow = s.draw_bytes(rows(&["one", "two", "three"]), (2, 0));
+    assert_eq!(framed(&grow), "\r\ntwo\x1b[K\r\nthree\x1b[K\r");
+}
+
+#[test]
+fn commit_overwrites_the_region_and_repaints_below_in_one_frame() {
+    let mut s = screen::Screen::new(true);
+    s.draw_bytes(rows(&["act", "> ", "status"]), (1, 2));
+    let out = s.commit_bytes(&rows(&["done", "x\ny"]));
+    assert_eq!(
+        framed(&out),
+        "\r\x1b[1Adone\x1b[K\r\nx\x1b[K\r\ny\x1b[K\r\nact\x1b[K\r\n> \x1b[K\r\nstatus\x1b[K\x1b[1A\r\x1b[2C"
+    );
+    assert_eq!(s.draw_bytes(rows(&["act", "> ", "status"]), (1, 2)), "");
+}
+
+#[test]
+fn commit_keeps_the_last_cell_of_full_width_lines_and_expands_tabs() {
+    let mut s = screen::Screen::new(true);
+    s.draw_bytes(rows(&["> "]), (0, 2));
+    let full = "x".repeat(80);
+    let out = s.commit_bytes(&rows(&[&full, "a\tb", "\x1b[1mopen"]));
+    assert!(out.contains(&format!("{full}\r\n")), "{out:?}");
+    assert!(out.contains("a       b\x1b[K\r\n"), "{out:?}");
+    assert!(out.contains("\x1b[1mopen\x1b[K\r\n\x1b[0m> "), "{out:?}");
+}
+
+#[test]
+fn only_resize_erases_before_painting() {
+    let mut s = screen::Screen::new(true);
+    s.draw_bytes(rows(&["one", "two"]), (1, 0));
+    s.mark_repaint();
+    let again = s.draw_bytes(rows(&["one", "two"]), (1, 0));
+    assert!(!framed(&again).contains("\x1b[J"));
+    assert!(again.contains("one\x1b[K\r\ntwo\x1b[K"));
+    s.mark_resized();
+    let out = s.draw_bytes(rows(&["one", "two"]), (1, 0));
+    assert_eq!(framed(&out), "\r\x1b[1A\x1b[Jone\x1b[K\r\ntwo\x1b[K\r");
+    assert_eq!(s.draw_bytes(rows(&["one", "two"]), (1, 0)), "");
+}
+
+#[test]
+fn legacy_terminals_get_no_sync_codes() {
+    assert!(screen::supports_sync(Some("xterm-256color")));
+    assert!(screen::supports_sync(Some("tmux-256color")));
+    assert!(!screen::supports_sync(Some("linux")));
+    let mut s = screen::Screen::new(false);
+    let out = s.draw_bytes(rows(&["one"]), (0, 0));
+    assert!(!out.contains("2026") && out.contains("one\x1b[K"));
+}
+
+#[test]
+fn reserved_activity_row_keeps_idle_and_working_heights_equal() {
+    let mut e = editor("");
+    e.reserve_activity = true;
+    for h in 3..30 {
+        e.height = h;
+        e.activity.clear();
+        let idle = e.layout();
+        e.activity = "Working".into();
+        let busy = e.layout();
+        assert_eq!(idle.0.len(), busy.0.len(), "height {h}");
+        assert_eq!(idle.1, busy.1, "height {h}");
+    }
+}
+
+#[test]
+fn reuse_keeps_the_cursor_and_drops_prompt_state() {
+    let mut e = editor("draft");
+    press(&mut e, KeyCode::Left);
+    e.approval = true;
+    e.approval_shortcuts = true;
+    e.editing_command = true;
+    e.restoring = true;
+    e.allow_edit = false;
+    e.activity = "Working".into();
+    e.pending = vec!["queued".into()];
+    e.overlay = vec!["view".into()];
+    e.reuse("draft".into(), "YOLO · m".into());
+    assert_eq!(e.cursor, 4);
+    assert!(!e.approval && !e.approval_shortcuts && !e.editing_command && !e.restoring);
+    assert!(e.allow_edit && e.yolo);
+    assert!(e.activity.is_empty() && e.pending.is_empty() && e.overlay.is_empty());
+    e.reuse("other".into(), "m".into());
+    assert_eq!((e.text.as_str(), e.cursor), ("other", 5));
+}
