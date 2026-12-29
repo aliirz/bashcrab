@@ -33,6 +33,9 @@ and enables YOLO. A reply rejects. Destructive commands require a typed
 
 ## Inspect a run
 
+A successful command shows one summary line. A successful test, build or
+lint also shows up to 3 warning lines. A failed test, build or lint shows
+up to 6 lines from its first error. Other failures show the last 3 lines.
 Use `/commands` for the latest 64 calls with up to 64 KiB of recent text
 per call. Use `/output` or Ctrl+O for the latest output. In an inspector,
 scroll with arrows, Page Up/Down or Home/End. Type `/`, a search term and

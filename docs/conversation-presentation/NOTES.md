@@ -8,7 +8,7 @@ Regenerate with `python3 scripts/conversation_presentation_capture.py`.
 | Idea | pi source | bashcrab |
 |---|---|---|
 | Compact tool header (verb + path) | `renderCall` / `toolTitle` in tool renderers | Intent header `✓ Read  path` from bash classifier |
-| Output tucked away until expand | bash preview 5 lines + expand key | Collapse-by-intent; Ctrl+O expands raw `$ cmd` + full output |
+| Output tucked away until expand | bash preview 5 lines + expand key | One line on success, a few lines on failure; Ctrl+O expands raw `$ cmd` + full output |
 | Coloured edit diffs | `components/diff.ts` | Existing worktree `DiffReport` (UI-only), formatted as `Edit path +a −b` |
 | Markdown assistant prose | `assistant-message.ts` | `markdown_lines` on flushed thoughts |
 | Semantic tokens, no dim body | theme tokens; we reject pi's tool background fills | ANSI-16 success/error/warning/accent + muted 243 |

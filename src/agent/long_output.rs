@@ -2,6 +2,15 @@
 use crate::{env::Environment, model::CommandOutput};
 use serde_json::json;
 
+/// True for a path to bashcrab's own saved output
+/// (`/tmp/bashcrab-output-<id>/output.txt`, or its macOS `/private/tmp` form).
+pub fn is_saved_output(path: &str) -> bool {
+    let path = path.strip_prefix("/private").unwrap_or(path);
+    path.strip_prefix("/tmp/bashcrab-output-")
+        .and_then(|rest| rest.strip_suffix("/output.txt"))
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
+
 pub async fn persist(env: &dyn Environment, output: &mut CommandOutput) {
     if output.output.len() < 10_000 {
         return;

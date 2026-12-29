@@ -144,10 +144,13 @@ def run():
         try:
             ready_after(child, 'Synthetic answer complete.')
             screen = clean(child.output)
-            # Collapsed Run: intent header + last 8 lines; body otherwise tucked away.
+            # Collapsed Run: intent header with a line count; no body lines.
             assert 'Run' in screen
-            assert 'ctrl+o to expand' in screen and 'full output:' not in screen
-            assert 'SYNTHETIC-LINE-40' in screen  # last-8 tail
+            assert '40 lines' in screen, screen
+            assert 'ctrl+o to expand' not in screen and 'full output:' not in screen
+            # The transient activity line can show live output; the result must not.
+            assert 'SYNTHETIC-LINE-40' not in screen[screen.index('40 lines'):], screen  # no tail
+            assert not re.search(r'  SYNTHETIC-LINE-\d', screen), screen
             assert '  SYNTHETIC-LINE-1\r' not in screen
             assert b'\x1b[2m' not in child.output
             mark = len(child.output); child.send(b'\x0f')

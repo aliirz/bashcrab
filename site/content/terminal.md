@@ -127,6 +127,6 @@ While **Waiting for model** is visible, the timer shows how long the current req
 
 ## Output and shell
 
-{{ video(name="long-output", width=1200, height=654, alt="Verbose pytest output shows its last 8 lines. The user presses Ctrl+O and all lines show. Then the user runs !git diff --stat, and bashcrab prints the result at once.", caption="`!git diff --stat` runs without a model call.") }}
+{{ video(name="long-output", width=1200, height=654, alt="bashcrab folds verbose pytest output. The user presses Ctrl+O and all lines show. Then the user runs !git diff --stat, and bashcrab prints the result at once.", caption="`!git diff --stat` runs without a model call.") }}
 
-Successful commands often show a short summary. Press **Ctrl+O** to inspect output and again to close. Use `!cmd` to share the result with the model, or `!!cmd` to keep the command and result out of its context. Neither makes a model request.
+A successful command shows one line with a short summary, for example "12 passed" or "40 lines". If a test, build or lint prints warnings, bashcrab shows up to 3 of them. A failed test, build or lint shows up to 6 lines from the first error. Other failures show the last 3 lines. Press **Ctrl+O** to inspect output and again to close. Use `!cmd` to share the result with the model, or `!!cmd` to keep the command and result out of its context. Neither makes a model request.
