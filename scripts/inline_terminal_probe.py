@@ -81,6 +81,17 @@ def run():
             finally: child.close()
         print('PASS quiet aliases, pasted multiline Enter, conversation, terminal restoration')
 
+        # An explicit step limit asks for a new limit and continues.
+        child = launch(['printf LIMIT_STEP'], ['-t', 'start', '-y', '--step-limit', '1'])
+        try:
+            child.wait('New step limit:'); time.sleep(.2); child.send(b'5\r')
+            child.wait('New cost limit:'); time.sleep(.2); child.send(b'0\r')
+            saved = finish(child)
+            assert saved['info']['config']['agent']['step_limit'] == 5, saved['info']
+            assert len(server.requests) == 2
+        finally: child.close()
+        print('PASS explicit step limit asks and continues')
+
         child = launch(['inline-fence-fixture'], ['-t', 'explain the repo'])
         try:
             child.wait('Waiting for model')

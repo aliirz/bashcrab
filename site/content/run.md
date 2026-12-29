@@ -23,9 +23,11 @@ WARNING: `-y` runs commands without approval. Use a disposable checkout.
 | `-c` | Config overlay |
 | `-o` | Trajectory path |
 | `-y` | Yolo (no approval) |
-| `-l`, `--cost-limit` | Cost limit |
-| `--step-limit` | Step limit |
+| `-l`, `--cost-limit` | Cost limit in dollars. No limit by default |
+| `--step-limit` | Step limit. No limit by default |
 | `--environment-class` | `local` or `docker` |
+
+Set a step or cost limit for unattended runs. bashcrab sets none by default.
 
 `bashcrab --help` lists the rest. Long output shows the first five and last five lines. In a terminal, a `full output:` path holds the rest. `NO_COLOR=1` turns off colour.
 

@@ -70,7 +70,7 @@ Switching during a task shares the conversation and command history with the pro
 | OpenRouter | `openrouter/` | `OPENROUTER_API_KEY` |
 | OpenAI API | `openai/` | `OPENAI_API_KEY` with separate API billing |
 
-ChatGPT uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Bashcrab keeps its own Bash approvals and conversation history. It never imports credentials from Codex. It stores one ChatGPT connection in a private file under the OS configuration directory. Shell commands run as your user, so review commands that access credentials. The default limit for plan runs is 30 model calls. Use `--step-limit` to change it. Dollar caps are unsupported for plan usage.
+ChatGPT uses [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Bashcrab keeps its own Bash approvals and conversation history. It never imports credentials from Codex. It stores one ChatGPT connection in a private file under the OS configuration directory. Shell commands run as your user, so review commands that access credentials. Plan runs have no default step limit. Use `--step-limit` to set one. Dollar caps are unsupported for plan usage.
 
 Use `bashcrab auth logout chatgpt` to disconnect that session. For an API provider, logout removes its local key. Exported shell variables still apply.
 
@@ -147,8 +147,8 @@ Useful keys:
 
 ```yaml
 agent:
-  step_limit: 0          # 0 = unlimited
-  cost_limit: 3.0
+  step_limit: 0          # default; 0 = unlimited
+  cost_limit: 0.0        # default; 0 = unlimited
   mode: confirm          # confirm | step | yolo
   system_template: |
     ...
@@ -164,6 +164,12 @@ environment:
   # environment_class: docker
   # image: ubuntu:22.04
 ```
+
+### Limits
+
+Bashcrab sets no step limit and no cost limit by default. A run continues until the task ends or you stop it. To set a limit, use `--step-limit` or `--cost-limit`, or set `agent.step_limit` or `agent.cost_limit` in a config file. Set a limit to `0` to disable it.
+
+When a run in a terminal reaches a limit, bashcrab asks for a new limit and continues. Without a terminal, the run stops with `LimitsExceeded`. The configs in `config/benchmarks/` keep their own limits.
 
 Trajectories are written as JSON with `trajectory_format: "mini-swe-agent-1.1"` so mini’s inspector still works (`-o path.traj.json`).
 
@@ -233,6 +239,7 @@ bashcrab is a line-by-line behavioural **port** of mini (see `PORT_MAP.md`). The
 | Default action style (v2 `mini`) | Native tool calls | Native tool calls (default `litellm`); text fences via `litellm_textbased` / `openrouter_textbased` |
 | Model routing | litellm / OpenRouter / Portkey | **Default `litellm`** via liter-llm 3.0.4; `openrouter/<model>` uses its OpenRouter route; `--model-class openrouter` selects the native client |
 | Interactive UI | Rich REPL | Inline editor and plain scrollback |
+| Default cost limit | $3 | None. Set one with `--cost-limit` |
 | Envs | local, docker, singularity, bwrap, … | local + docker (more can plug into `Environment`) |
 | Batch / SWE-bench | `mini-extra swebench` | Extension point documented; not blocking core |
 | Trajectories | `mini-swe-agent-1.1` | Same format tag for inspector compatibility |

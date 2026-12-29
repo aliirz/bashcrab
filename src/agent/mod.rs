@@ -851,17 +851,8 @@ impl DefaultAgent {
         if plan {
             self.ui.set_model_name(&self.current_model_name());
         }
-        if plan
-            && self.n_calls
-                >= u64::from(if self.config.step_limit == 0 {
-                    30
-                } else {
-                    self.config.step_limit
-                })
-        {
-            return Err(AgentFlowError::limits_exceeded());
-        }
-        // Limits
+        // Limits apply only when set. Every provider, including ChatGPT plan,
+        // uses this loop so an interactive UI can raise a limit.
         loop {
             let steps_hit =
                 self.config.step_limit > 0 && self.n_calls >= self.config.step_limit as u64;
@@ -1494,10 +1485,8 @@ impl DefaultAgent {
         }
         let mut value = serde_json::to_value(&self.config).unwrap_or(json!({}));
         if self.model.is_chatgpt_plan() {
+            // Plan usage has no dollar price, so no cost limit applies.
             value["cost_limit"] = Value::Null;
-            if self.config.step_limit == 0 {
-                value["step_limit"] = json!(30);
-            }
         }
         if !self.interactive {
             if let Some(obj) = value.as_object_mut() {

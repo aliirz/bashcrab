@@ -29,6 +29,7 @@ pub struct AgentSection {
     /// 0 = no limit (mini convention).
     #[serde(default)]
     pub step_limit: u32,
+    /// 0 = no limit. Unlike mini (3.0), bashcrab sets no default cost limit.
     #[serde(default = "default_cost_limit")]
     pub cost_limit: f64,
     /// True only for a dollar limit specified by the caller in YAML.
@@ -56,7 +57,7 @@ pub struct AgentSection {
 }
 
 fn default_cost_limit() -> f64 {
-    3.0
+    0.0
 }
 fn default_max_command_timeout() -> u64 {
     1800
@@ -807,7 +808,8 @@ mod tests {
     fn builtin_mini_matches_upstream_shape() {
         let cfg = AppConfig::builtin_mini();
         assert_eq!(cfg.agent.mode, "confirm");
-        assert!((cfg.agent.cost_limit - 3.0).abs() < f64::EPSILON);
+        // Intentional divergence from mini: no default cost limit (see PARITY.md).
+        assert_eq!(cfg.agent.cost_limit, 0.0);
         assert!(cfg.agent.system_template.contains("helpful assistant"));
         assert!(cfg.agent.instance_template.contains("{{task}}"));
         assert!(cfg
@@ -839,6 +841,8 @@ mod tests {
         std::env::remove_var("BASHCRAB_MINI_CONFIG_PATH");
         let cfg = AppConfig::default_for_cli().unwrap();
         assert_eq!(cfg.agent.mode, "confirm");
+        assert_eq!(cfg.agent.cost_limit, 0.0);
+        assert_eq!(cfg.agent.step_limit, 0);
         assert!(cfg.agent.system_template.contains("helpful assistant"));
         // mini.yaml is toolcall-oriented, not mswea_bash_command fences.
         assert!(!cfg.agent.system_template.contains("mswea_bash_command"));
@@ -876,7 +880,8 @@ mod tests {
     fn bare_mini_yaml_stem_resolves() {
         let cfg = AppConfig::load_from_specs(&["mini.yaml".into()]).unwrap();
         assert_eq!(cfg.agent.mode, "confirm");
-        assert!((cfg.agent.cost_limit - 3.0).abs() < f64::EPSILON);
+        // Intentional divergence from mini: no default cost limit (see PARITY.md).
+        assert_eq!(cfg.agent.cost_limit, 0.0);
         let cfg2 = AppConfig::load_from_specs(&["mini".into()]).unwrap();
         assert_eq!(cfg2.agent.mode, "confirm");
     }

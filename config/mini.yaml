@@ -14,7 +14,7 @@ agent:
     For computed answers, independently check the method and input assumptions. Test edge cases and fix failures.
     Once verified, finish with a separate bash call containing only `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`. This ends the task.
   step_limit: 0
-  cost_limit: 3.
+  cost_limit: 0.
   mode: confirm
 environment:
   env:

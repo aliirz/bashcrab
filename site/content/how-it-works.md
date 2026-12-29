@@ -24,7 +24,7 @@ Choose a reply below to highlight its path through the loop.
 
 The agent checkpoints progress as it goes. Each shell starts fresh, so a later command needs its own `cd`. The conversation retains earlier observations.
 
-If a step or cost limit is reached, an interactive run can offer to raise it. A hard time limit ends the run. Pressing **Esc** during work interrupts the current step and brings pending input back to the editor.
+bashcrab sets no step or cost limit by default. If a run in a terminal reaches a limit that you set, bashcrab asks for a new limit. A hard time limit ends the run. Pressing **Esc** during work interrupts the current step and brings pending input back to the editor.
 
 [Read the agent loop on GitHub](https://github.com/aliirz/bashcrab/blob/main/src/agent/mod.rs)
 

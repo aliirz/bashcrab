@@ -13,6 +13,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 |------|--------|-------|
 | GitHub issue run script | **Intentionally different** | Removed in mini v2 — do not implement |
 | Visual UI (`-v`) | **Intentionally different** | Removed in mini v2 — Ledger TUI is the interactive surface |
+| Default cost limit | **Intentionally different** | mini defaults `cost_limit` to 3.0. bashcrab defaults to 0 (no limit) in `src/config.rs`, `mini.yaml` and `mini_textbased.yaml`. An explicit limit behaves as in mini. `scripts/cli_parity_probe.py` checks both defaults, then compares full trajectories with the same explicit limit. Benchmark configs keep their limits. |
 | Contree (G30) | — | Not intentionally different; public SDK exists — track as Missing until implemented |
 
 ## Counts (live)
@@ -22,7 +23,7 @@ Gap IDs **G01–G38** match Ali’s static parity analysis. This document is upd
 | Done | G01–G14, G18, G25 (oracle table), G32–G38 + BENCHMARKS (union of models+#12) + liter-llm |
 | Partial | G15–G17, G19, G31 (extras #3 has Done claims — pending integ verify) |
 | Missing / in flight | G20–G24, G26–G30 (swebench #5 — pending integ); docs D001–D470 gaps |
-| Intentionally different | GitHub issue mode, visual `-v` only |
+| Intentionally different | GitHub issue mode, visual `-v`, default cost limit |
 | Integration | **`cursor/parity-integ-54c8`** — single linear line for stacks A+B |
 
 ## P0 — correctness in claimed behaviour
