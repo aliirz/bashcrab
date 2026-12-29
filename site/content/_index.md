@@ -51,7 +51,7 @@ Queue a note while a command runs.
 
 ### Folded output
 
-{{ figure(src="/img/long-output.png", term=true, width="2400", height="1308", alt="Verbose pytest output. bashcrab shows the last 8 lines under the line: N earlier lines, ctrl+o to expand.") }}
+{{ figure(src="/img/long-output.png", term=true, width="2400", height="1308", alt="bashcrab folds verbose pytest output. Press Ctrl+O to show all lines.") }}
 
 Ctrl+O opens the latest output. Use `/commands` to search earlier calls.
 

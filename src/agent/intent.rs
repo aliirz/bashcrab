@@ -115,6 +115,9 @@ const PREVIEW_CHARS: usize = 60;
 /// useful label over perfect shell parsing (no tree-sitter dependency).
 pub fn classify_command(command: &str) -> CommandIntent {
     let trimmed = command.trim();
+    // Heredoc bodies are data, not commands.
+    let shell = without_heredoc_bodies(trimmed);
+    let trimmed = shell.trim();
     let preview = truncate_chars(trimmed, PREVIEW_CHARS);
     let is_write = has_write_marker(trimmed);
 
@@ -126,7 +129,7 @@ pub fn classify_command(command: &str) -> CommandIntent {
     let mut cwd_hint: Option<String> = None;
     let mut segments = Vec::new();
     for raw in split_shell_segments(trimmed) {
-        let flat = flatten_ws(&raw);
+        let flat = flatten_ws(&strip_here_strings(&raw));
         let flat = flat
             .strip_suffix(" 2>/dev/null")
             .unwrap_or(&flat)
@@ -287,7 +290,159 @@ fn split_shell_segments(command: &str) -> Vec<String> {
 }
 
 fn split_by_operators(command: &str, pipes_only: bool) -> Vec<&str> {
+    split_shell(command, pipes_only, &mut Vec::new())
+}
+
+/// The command text with every heredoc body and terminator line removed.
+fn without_heredoc_bodies(command: &str) -> String {
+    if !command.contains("<<") {
+        return command.to_owned();
+    }
+    let mut bodies = Vec::new();
+    split_shell(command, false, &mut bodies);
+    let mut out = String::with_capacity(command.len());
+    let mut from = 0;
+    for (start, end) in bodies {
+        out.push_str(&command[from..start]);
+        from = end;
+    }
+    out.push_str(&command[from..]);
+    out
+}
+
+struct Heredoc {
+    delimiter: String,
+    strip_tabs: bool,
+}
+
+fn is_word_end(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')')
+}
+
+/// Parse the delimiter after `<<` at `at`. Returns the heredoc and the index
+/// after its delimiter word.
+fn parse_heredoc(command: &str, at: usize) -> Option<(Heredoc, usize)> {
     let bytes = command.as_bytes();
+    let mut i = at + 2;
+    let strip_tabs = bytes.get(i) == Some(&b'-');
+    if strip_tabs {
+        i += 1;
+    }
+    while matches!(bytes.get(i), Some(b' ' | b'\t')) {
+        i += 1;
+    }
+    let start = i;
+    let mut delimiter = Vec::new();
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\n' {
+            break;
+        }
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => delimiter.push(b),
+            None if is_word_end(b) => break,
+            None if b == b'\'' || b == b'"' => quote = Some(b),
+            None if b == b'\\' => {
+                if let Some(&next) = bytes.get(i + 1).filter(|n| **n != b'\n') {
+                    delimiter.push(next);
+                    i += 1;
+                }
+            }
+            None => delimiter.push(b),
+        }
+        i += 1;
+    }
+    if i == start || delimiter.is_empty() || quote.is_some() {
+        return None;
+    }
+    let delimiter = String::from_utf8(delimiter).ok()?;
+    Some((
+        Heredoc {
+            delimiter,
+            strip_tabs,
+        },
+        i,
+    ))
+}
+
+/// Index after the terminator line of the body that starts at `from`.
+fn heredoc_end(command: &str, from: usize, doc: &Heredoc) -> Option<usize> {
+    let mut at = from;
+    for line in command[from..].split_inclusive('\n') {
+        at += line.len();
+        let mut text = line.trim_end_matches('\n').trim_end_matches('\r');
+        if doc.strip_tabs {
+            text = text.trim_start_matches('\t');
+        }
+        if text == doc.delimiter {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// Drop `<<< word` here-strings so the operand is not read as a path.
+fn strip_here_strings(segment: &str) -> String {
+    if !segment.contains("<<<") {
+        return segment.to_owned();
+    }
+    let bytes = segment.as_bytes();
+    let mut out = String::with_capacity(segment.len());
+    let mut from = 0;
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+        } else if b == b'\\' {
+            i += 1;
+        } else if bytes[i..].starts_with(b"<<<") {
+            out.push_str(&segment[from..i]);
+            out.push(' ');
+            i += 3;
+            while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+                i += 1;
+            }
+            let mut inner: Option<u8> = None;
+            while i < bytes.len() {
+                let c = bytes[i];
+                match inner {
+                    Some(q) if c == q => inner = None,
+                    Some(_) => {}
+                    None if is_word_end(c) => break,
+                    None if c == b'\'' || c == b'"' => inner = Some(c),
+                    None if c == b'\\' => i += 1,
+                    None => {}
+                }
+                i += 1;
+            }
+            i = i.min(bytes.len());
+            from = i;
+            continue;
+        }
+        i += 1;
+    }
+    out.push_str(&segment[from..]);
+    out
+}
+
+fn split_shell<'a>(
+    command: &'a str,
+    pipes_only: bool,
+    bodies: &mut Vec<(usize, usize)>,
+) -> Vec<&'a str> {
+    let bytes = command.as_bytes();
+    let mut pending: Vec<Heredoc> = Vec::new();
     let mut out = Vec::new();
     let mut start = 0;
     let mut i = 0;
@@ -316,6 +471,38 @@ fn split_by_operators(command: &str, pipes_only: bool) -> Vec<&str> {
                 start = i + 1;
             }
             i += 1;
+            continue;
+        }
+        if b == b'<' && bytes[i..].starts_with(b"<<") {
+            if bytes.get(i + 2) == Some(&b'<') {
+                i += 3;
+                continue;
+            }
+            match parse_heredoc(command, i) {
+                Some((doc, next)) => {
+                    pending.push(doc);
+                    i = next;
+                }
+                None => i += 2,
+            }
+            continue;
+        }
+        if b == b'\n' && !pending.is_empty() {
+            out.push(&command[start..i]);
+            let body = i + 1;
+            let mut end = body;
+            for doc in pending.drain(..) {
+                // Without a terminator this is more likely a shift operator.
+                match heredoc_end(command, end, &doc) {
+                    Some(next) => end = next,
+                    None => break,
+                }
+            }
+            if end > body {
+                bodies.push((body, end));
+            }
+            start = end;
+            i = end;
             continue;
         }
         if b == b'\n' || b == b';' {
@@ -368,15 +555,8 @@ fn has_write_marker(command: &str) -> bool {
     {
         return true;
     }
-    // Redirects / heredoc into a file (not `2>&1` alone).
-    if has_file_redirect(&flat) {
-        return true;
-    }
-    // `python - <<` / `cat <<EOF > file` style writers.
-    if flat.contains("<<") && (flat.contains('>') || flat.contains("tee ")) {
-        return true;
-    }
-    false
+    // Redirects into a file, also with a heredoc (not `2>&1` alone).
+    has_file_redirect(&flat)
 }
 
 fn has_file_redirect(flat: &str) -> bool {
@@ -649,7 +829,88 @@ fn search_target(flat: &str, cwd: Option<&str>) -> String {
             );
         }
     }
-    truncate_chars(args, PREVIEW_CHARS)
+    let args: Vec<&str> = args
+        .split(' ')
+        .map(|arg| {
+            if crate::agent::long_output::is_saved_output(arg.trim_matches(['\'', '"'])) {
+                SAVED_OUTPUT
+            } else {
+                arg
+            }
+        })
+        .collect();
+    truncate_chars(&args.join(" "), PREVIEW_CHARS)
+}
+
+/// True when a segment of `command` runs a linter, a type checker or another
+/// check that the classifier labels Run.
+pub fn has_check_segment(command: &str) -> bool {
+    split_shell_segments(command.trim()).iter().any(|raw| {
+        let flat = flatten_ws(raw);
+        let head = first_token(&flat).unwrap_or("");
+        let head = head.rsplit('/').next().unwrap_or(head);
+        let tool = |t: &str| {
+            matches!(
+                t.rsplit('/').next().unwrap_or(t),
+                "eslint"
+                    | "tslint"
+                    | "stylelint"
+                    | "oxlint"
+                    | "biome"
+                    | "prettier"
+                    | "ruff"
+                    | "flake8"
+                    | "pylint"
+                    | "mypy"
+                    | "pyright"
+                    | "black"
+                    | "shellcheck"
+                    | "golangci-lint"
+                    | "rubocop"
+                    | "tsc"
+                    | "vue-tsc"
+                    | "vitest"
+                    | "jest"
+            )
+        };
+        if tool(head) {
+            return true;
+        }
+        if !matches!(
+            head,
+            "npm"
+                | "npx"
+                | "pnpm"
+                | "pnpx"
+                | "yarn"
+                | "bun"
+                | "bunx"
+                | "uv"
+                | "uvx"
+                | "poetry"
+                | "python"
+                | "python3"
+                | "next"
+                | "turbo"
+                | "nx"
+                | "cargo"
+                | "go"
+                | "deno"
+        ) {
+            return false;
+        }
+        flat.split_whitespace().skip(1).any(|t| {
+            tool(t)
+                || matches!(
+                    t,
+                    "lint" | "typecheck" | "type-check" | "check-types" | "vet" | "nextest"
+                )
+                || t.starts_with("lint:")
+                || t.starts_with("typecheck:")
+                || (matches!(head, "next" | "bun" | "npx" | "turbo" | "nx")
+                    && matches!(t, "build" | "test" | "check"))
+        })
+    })
 }
 
 fn is_test_command(flat: &str) -> bool {
@@ -717,8 +978,13 @@ fn first_token(flat: &str) -> Option<&str> {
     flat.split_whitespace().next()
 }
 
+const SAVED_OUTPUT: &str = "saved output";
+
 fn short_path(path: &str) -> String {
     let clean = path.trim_matches(|c| c == '"' || c == '\'');
+    if crate::agent::long_output::is_saved_output(clean) {
+        return SAVED_OUTPUT.to_string();
+    }
     if let Some(home) = std::env::var_os("HOME") {
         let home = home.to_string_lossy();
         if let Some(rest) = clean.strip_prefix(home.as_ref()) {
@@ -903,6 +1169,96 @@ mod tests {
         assert!(!mixed.is_exploring());
         assert!(mixed.segments.iter().any(|s| s.kind == IntentKind::Edit));
         assert!(!mixed.segments.iter().any(|s| s.kind == IntentKind::Read));
+    }
+
+    #[test]
+    fn heredoc_body_is_not_split_into_commands() {
+        let body =
+            "'use client'\nimport Link from 'next/link';\nexport function AppNav() { a && b | c }";
+        for op in [
+            "<<'EOF'",
+            "<<\"EOF\"",
+            "<<EOF",
+            "<<\\EOF",
+            "<< EOF",
+            "<<E'O'F",
+        ] {
+            let cmd = format!("cat > components/nav/app-nav.tsx {op}\n{body}\nEOF");
+            let intent = classify_command(&cmd);
+            assert_eq!(intent.label(), "Edit  components/nav/app-nav.tsx", "{cmd}");
+            assert_eq!(intent.segments.len(), 1, "{cmd}");
+            assert!(intent.is_write);
+        }
+        assert_eq!(
+            classify_command("cat <<'EOF' > out.txt\nx\ny\nEOF").label(),
+            "Edit  out.txt"
+        );
+        assert_eq!(
+            classify_command("cat > a.sh <<-'EOF'\n\techo hi\n\tls\n\tEOF\ngit status").label(),
+            "Edit  a.sh · Git  status"
+        );
+    }
+
+    #[test]
+    fn python_heredoc_is_one_run() {
+        let cmd = "python3 - <<'PY'\nfrom pathlib import Path\np = Path('a.txt')\nif len(p.parts) > 1:\n    print(p.read_text())\nPY";
+        let intent = classify_command(cmd);
+        assert_eq!(intent.label(), "Run  python3 - <<'PY'");
+        assert_eq!(intent.segments.len(), 1);
+        assert!(!intent.is_write);
+        assert_eq!(
+            classify_command("cat > a.txt <<EOF\nline one\nEOF\ngit status").label(),
+            "Edit  a.txt · Git  status"
+        );
+        assert_eq!(
+            classify_command("python3 - <<A && node - <<B\nx\nA\ny\nB\ncat a.rs").label(),
+            "Run  python3 - <<A · Run  node - <<B · Read  a.rs"
+        );
+        // No terminator: not a heredoc, so later commands stay visible.
+        assert_eq!(
+            classify_command("echo $((1<<3))\ncat a.rs").label(),
+            "Read  a.rs"
+        );
+    }
+
+    #[test]
+    fn here_string_is_not_a_heredoc() {
+        let intent = classify_command("grep x <<<\"$var\"\nls");
+        assert_eq!(intent.label(), "Search  \"x\" in . · List  .");
+        assert!(intent.is_exploring());
+        assert_eq!(
+            classify_command("grep x <<< 'a b.txt'\ncat b.rs").label(),
+            "Search  \"x\" in . · Read  b.rs"
+        );
+        assert_eq!(
+            classify_command("rg '<<<' src").label(),
+            "Search  \"<<<\" in src"
+        );
+    }
+
+    #[test]
+    fn saved_output_reads_are_named() {
+        let path = "/tmp/bashcrab-output-Ab12Cd/output.txt";
+        assert_eq!(
+            classify_command(&format!("sed -n '109,184p' '{path}'")).label(),
+            "Read  saved output:109-184"
+        );
+        assert_eq!(
+            classify_command(&format!("cat /private{path}")).label(),
+            "Read  saved output"
+        );
+        assert_eq!(
+            classify_command(&format!("rg foo {path}")).label(),
+            "Search  \"foo\" in saved output"
+        );
+        assert_eq!(
+            classify_command(&format!("rg -A2 foo '{path}'")).label(),
+            "Search  -A2 foo saved output"
+        );
+        assert_eq!(
+            classify_command("sed -n '1,9p' /tmp/other/output.txt").label(),
+            "Read  output.txt:1-9"
+        );
     }
 
     #[test]

@@ -562,9 +562,6 @@ pub const PREVIEW_HEAD: usize = 5;
 pub const PREVIEW_TAIL: usize = 5;
 /// Shared body-line budget for unified diff previews in plain and `--tui` output.
 pub const DIFF_PREVIEW_LINES: usize = 30;
-/// When expanded, keep the last N output lines in the in-memory buffer path.
-/// Collapsed conversation mode shows a one-line summary only (pi-style).
-pub const CONVERSATION_OUTPUT_TAIL: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
@@ -1010,22 +1007,6 @@ fn paint_intent_label(label: &str, caps: DisplayCaps) -> String {
     parts.join(&format!(" {} ", secondary(caps, "·")))
 }
 
-/// How many trailing output lines to show for a collapsed conversation step.
-pub fn conversation_preview_tail(
-    kind: crate::agent::intent::IntentKind,
-    returncode: i32,
-    timed_out: bool,
-) -> usize {
-    if timed_out || returncode != 0 {
-        return 12;
-    }
-    use crate::agent::intent::IntentKind::*;
-    match kind {
-        Read | List | Search | Edit => 0,
-        Test | Run | Build | Git => CONVERSATION_OUTPUT_TAIL,
-    }
-}
-
 /// One line inside an Explored tree (`└ Search …` / `  Read …`).
 pub fn conversation_explored_child(
     command: &str,
@@ -1343,25 +1324,24 @@ mod tests {
         )
         .join("\n");
         assert!(run.contains("Run"));
-        assert!(run.contains("run-20"), "run shows last 8 lines: {run}");
-        assert!(
-            !run.lines().any(|l| l.trim() == "run-1"),
-            "run hides earlier lines: {run}"
-        );
-        assert!(run.contains("… 12 earlier"), "{run}");
+        assert_eq!(run.lines().count(), 1, "run shows the header only: {run}");
+        assert!(run.ends_with("  20 lines"), "{run}");
+        assert!(!run.contains("run-"), "run body stays tucked away: {run}");
+        assert!(!run.contains("ctrl+o"), "{run}");
 
         let fail =
             conversation_collapsed_output("false", &run_out, 1, 10, false, DisplayCaps::plain())
                 .join("\n");
         assert!(fail.contains("exit 1"));
         assert!(
-            fail.lines().any(|l| l.trim() == "run-9"),
-            "non-zero shows last 12: {fail}"
+            fail.lines().any(|l| l.trim() == "run-18"),
+            "non-zero shows last 3: {fail}"
         );
         assert!(
-            !fail.lines().any(|l| l.trim() == "run-8"),
-            "non-zero hides line 8 when showing 12 of 20: {fail}"
+            !fail.lines().any(|l| l.trim() == "run-17"),
+            "non-zero hides line 17 when showing 3 of 20: {fail}"
         );
+        assert!(fail.ends_with("  … ctrl+o to expand"), "{fail}");
 
         let expanded = conversation_expanded_output("echo hi", "a\nb", DisplayCaps::ansi());
         assert!(expanded.iter().any(|l| l.contains("$")));

@@ -133,7 +133,7 @@ Assistant replies appear in ordinary scrollback. The final answer returns to the
 
 Local interactive runs show command progress and a unified diff of small text-file edits in the current Git worktree. The diff compares files immediately before and after the approved command, not against `HEAD`, so prior local edits do not appear as new changes. Bashcrab skips incomplete snapshots, symlinks, binary files and sensitive paths; it does not inspect the host repo for container or remote commands.
 
-Interactive output summarizes known commands. Ctrl+O opens a searchable viewer. Body text uses the terminal default foreground so light and dark themes stay readable. Piped runs do not write a separate screen-output file. Set `NO_COLOR=1` to disable colour.
+Interactive output shows one summary line for each successful command. Failed commands show a few lines of output. Ctrl+O opens a searchable viewer. Body text uses the terminal default foreground so light and dark themes stay readable. Piped runs do not write a separate screen-output file. Set `NO_COLOR=1` to disable colour.
 
 ## Config
 
