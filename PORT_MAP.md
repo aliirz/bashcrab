@@ -4,6 +4,8 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 
 **UI exception (only):** interactive presentation may use the Ledger TUI, risk line, and typed-`y` destructive gate instead of mini’s rich/prompt_toolkit/textual surfaces. **Behaviour must still match** mini’s `InteractiveAgent` (modes, slash commands, rejection messages, Ctrl+C).
 
+**Default cost limit exception:** bashcrab defaults `cost_limit` to 0 (no limit); mini defaults to 3.0. Explicit limits behave as in mini. See `PARITY.md`.
+
 **Intentionally not ported (mini v2 removed):** GitHub issue run mode; visual `-v` UI.
 
 **Status values:** `Done` | `Partial` | `Missing` | `Documented exception`. CI fails if any row uses another status.
@@ -53,7 +55,7 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 | `minisweagent` | method | `Agent.save` | `src/agent/mod.rs::save_trajectory` | Done |  |
 | `minisweagent.agents` | function | `get_agent_class` | `src/agent/mod.rs / factory` | Partial | agent-class flag validation on extras #3 |
 | `minisweagent.agents` | function | `get_agent` | `src/agent/mod.rs::DefaultAgent::new` | Partial |  |
-| `minisweagent.agents.default` | class | `AgentConfig` | `src/agent/mod.rs::AgentConfig` | Done |  |
+| `minisweagent.agents.default` | class | `AgentConfig` | `src/agent/mod.rs::AgentConfig` | Done | default `cost_limit` is 0, not 3.0 (see PARITY.md) |
 | `minisweagent.agents.default` | class | `DefaultAgent` | `src/agent/mod.rs::DefaultAgent` | Done |  |
 | `minisweagent.agents.default` | method | `DefaultAgent.__init__` | `src/agent/mod.rs::DefaultAgent::new` | Done | Runtime `ConfigProvider<AgentConfig>` constructor; see D258 |
 | `minisweagent.*.config_class` | kwarg | `config_class=` (agents/models/envs) | `src/config_provider.rs::ConfigProvider` | Done | **D258:** runtime-selected Rust construction, validation, template and serialization hooks; agent constructor and model/environment adapters; `tests/config_provider.rs`, `docs/CONFIG_PROVIDERS.md` |
@@ -338,8 +340,8 @@ bashcrab is a **100% Rust port** of [mini-swe-agent](https://github.com/SWE-agen
 | `minisweagent.config/benchmarks/swebench_xml.yaml` | asset | `swebench_xml.yaml` | `config/benchmarks/swebench_xml.yaml` | Partial | verbatim mini template/config; CI should diff |
 | `minisweagent.config/default.yaml` | asset | `default.yaml` | `config/default.yaml` | Partial | verbatim mini template/config; CI should diff |
 | `minisweagent.config/inspector.tcss` | asset | `inspector.tcss` | `src/inspector.rs styles / Documented exception` | Documented exception | textual CSS → ratatui styling |
-| `minisweagent.config/mini.yaml` | asset | `mini.yaml` | `config/mini.yaml` | Partial | verbatim mini template/config; CI should diff |
-| `minisweagent.config/mini_textbased.yaml` | asset | `mini_textbased.yaml` | `config/mini_textbased.yaml` | Partial | verbatim mini template/config; CI should diff |
+| `minisweagent.config/mini.yaml` | asset | `mini.yaml` | `config/mini.yaml` | Partial | diverges from mini; `cost_limit` is 0, not 3.0 (see PARITY.md) |
+| `minisweagent.config/mini_textbased.yaml` | asset | `mini_textbased.yaml` | `config/mini_textbased.yaml` | Partial | diverges from mini; `cost_limit` is 0, not 3.0 (see PARITY.md) |
 
 ## Test oracle (`tests/` → Rust)
 

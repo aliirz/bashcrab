@@ -75,12 +75,12 @@ struct Cli {
     #[arg(short = 'y', long = "yolo", global = true)]
     yolo: bool,
 
-    /// Cost limit. Set to 0 to disable.
+    /// Cost limit in dollars. No limit by default. Set to 0 to disable.
     #[arg(
         short = 'l',
         long = "cost-limit",
         global = true,
-        help = "Cost limit. Set to 0 to disable."
+        help = "Cost limit in dollars. No limit by default. Set to 0 to disable."
     )]
     cost_limit: Option<f64>,
 
@@ -92,7 +92,7 @@ struct Cli {
     #[arg(long, num_args=0..=1, default_missing_value="")]
     show_completion: Option<String>,
 
-    /// Step limit (0 disables)
+    /// Step limit for all providers. No limit by default. Set to 0 to disable.
     #[arg(long = "step-limit", global = true, hide = true)]
     step_limit: Option<u32>,
 

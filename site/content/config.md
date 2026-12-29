@@ -30,9 +30,19 @@ Later values win.
 | `model` | Model name, class, provider settings |
 | `environment` | Command execution, timeout |
 
+## Limits
+
+bashcrab sets no step limit and no cost limit by default. A run continues until the task ends or you stop it.
+
+- Use `--step-limit` or `agent.step_limit` to limit the number of model calls.
+- Use `--cost-limit` or `agent.cost_limit` to limit the cost in dollars.
+- Set a limit to `0` to disable it.
+
+When a run in a terminal reaches a limit, bashcrab asks for a new limit and continues. Without a terminal, the run stops with `LimitsExceeded`.
+
 ## ChatGPT plan (beta 2)
 
-The `chatgpt/` prefix uses the plan you authorized in your browser. Bashcrab sends requests directly to OpenAI. Custom gateways and API keys cannot override this route. Use a positive `--step-limit` to change the default of 30 model calls. Dollar limits do not apply to plan turns. Trajectories mark the model with `billing = chatgpt_plan`. The numeric cost total includes only metered API calls.
+The `chatgpt/` prefix uses the plan you authorized in your browser. Bashcrab sends requests directly to OpenAI. Custom gateways and API keys cannot override this route. Plan runs have no default step limit. Use `--step-limit` to set one. Dollar limits do not apply to plan turns. Trajectories mark the model with `billing = chatgpt_plan`. The numeric cost total includes only metered API calls.
 
 The OAuth connection lives in an owner-only file under the OS configuration directory, separate from the global `.env`. Review commands before running them because a shell running as your user can read private files.
 

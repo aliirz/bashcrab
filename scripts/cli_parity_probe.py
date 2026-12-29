@@ -89,7 +89,7 @@ def check_shipped_configs():
     assert not changed, f'Shipped assets differ from pinned mini: {changed}'
 
 
-def implicit_class_trajectories(binary, root, report_cost):
+def implicit_class_trajectories(binary, root, report_cost, cost_limit=None):
     # Despite its filename, pinned mini_textbased.yaml doesn't select a text parser.
     env = synthetic_env(root) | {'OPENAI_API_KEY': 'synthetic', 'LITELLM_LOCAL_MODEL_COST_MAP': 'True'}
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
@@ -100,6 +100,8 @@ def implicit_class_trajectories(binary, root, report_cost):
         args = ['-c', 'mini_textbased.yaml', '-c', f'model.model_kwargs.api_base={base}',
                 '-c', 'agent.instance_template={{task}}', '-m', 'openai/gpt-4o',
                 '--agent-class', 'default', '-t', 'test', '-o', 'run.json']
+        if cost_limit is not None:
+            args += ['-l', str(cost_limit)]
         try:
             histories = []
             for cli in ([sys.executable, '-m', 'minisweagent.run.mini'], [str(binary)]):
@@ -123,10 +125,17 @@ def run_probes(binary):
     with tempfile.TemporaryDirectory() as root:
         root = Path(root)
         check_shipped_configs()
-        for report_cost in (False, True):
-            mini, rust = implicit_class_trajectories(binary, root, report_cost)
+        for report_cost, cost_limit in ((False, None), (True, None), (True, 3.0)):
+            mini, rust = implicit_class_trajectories(binary, root, report_cost, cost_limit)
             # Independent harness: timeout defaults/cap intentionally differ.
             rust['info']['config']['agent'].pop('max_command_timeout', None)
+            if cost_limit is None:
+                # Independent harness: bashcrab has no default cost limit (PARITY.md).
+                assert mini['info']['config']['agent']['cost_limit'] == 3.0
+                assert rust['info']['config']['agent']['cost_limit'] == 0.0
+                rust['info']['config']['agent']['cost_limit'] = 3.0
+            else:
+                assert rust['info']['config']['agent']['cost_limit'] == cost_limit
             rust['info']['config']['environment']['timeout'] = mini['info']['config']['environment']['timeout']
             assert mini == rust, f'Implicit model class trajectories differ (usage.cost={report_cost})'
         for implementation in ('mini', 'bashcrab'):

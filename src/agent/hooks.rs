@@ -1594,11 +1594,20 @@ impl UiSink for PlainUi {
         if !self.stdin_is_tty {
             return LimitDecision::Stop;
         }
-        // Exact mini InteractiveAgent.query LimitsExceeded prompt.
-        println!(
-            "Limits exceeded. Limits: {step_limit} steps, ${cost_limit:?}.\n\
-             Current spend: {steps} steps, ${cost:.2}."
-        );
+        // ChatGPT plan usage has no dollar price, so ask only for a step limit.
+        let plan = self.model_name.starts_with("chatgpt/");
+        if plan {
+            println!(
+                "Limits exceeded. Limit: {step_limit} steps.\n\
+                 Current spend: {steps} steps. Enter 0 for no limit."
+            );
+        } else {
+            // Exact mini InteractiveAgent.query LimitsExceeded prompt.
+            println!(
+                "Limits exceeded. Limits: {step_limit} steps, ${cost_limit:?}.\n\
+                 Current spend: {steps} steps, ${cost:.2}."
+            );
+        }
         print!("New step limit: ");
         let _ = io::stdout().flush();
         let line = if self.conversation {
@@ -1624,6 +1633,12 @@ impl UiSink for PlainUi {
                 }
             }
         };
+        if plan {
+            return LimitDecision::Raise {
+                step_limit: new_steps,
+                cost_limit,
+            };
+        }
         print!("New cost limit: ");
         let _ = io::stdout().flush();
         let line = if self.conversation {
