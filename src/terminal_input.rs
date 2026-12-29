@@ -16,6 +16,8 @@ use unicode_width::UnicodeWidthChar;
 mod external;
 mod layout;
 mod picker;
+pub(crate) mod screen;
+pub use screen::LogWriter;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Input {
@@ -54,8 +56,10 @@ impl Approval {
 pub struct Editor {
     pub text: String,
     cursor: usize,
-    rows: usize,
-    cursor_row: usize,
+    screen: screen::ScreenHandle,
+    /// Keep the activity row while idle so the height does not change.
+    pub reserve_activity: bool,
+    parked: bool,
     width: usize,
     height: usize,
     history: Vec<String>,
@@ -89,6 +93,14 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(text: String, status: String) -> io::Result<Self> {
+        let mut editor = Self::open(text, status)?;
+        editor.draw()?;
+        Ok(editor)
+    }
+
+    /// Take the terminal without drawing, so the caller can set the state
+    /// of the first frame.
+    pub fn open(text: String, status: String) -> io::Result<Self> {
         enable_raw_mode()?;
         if let Err(error) = execute!(io::stderr(), EnableBracketedPaste) {
             let _ = disable_raw_mode();
@@ -96,7 +108,12 @@ impl Editor {
         }
         let mut editor = Self::state(text, status);
         editor.active = true;
-        editor.draw()?;
+        let sync =
+            editor.caps.interactive && screen::supports_sync(std::env::var("TERM").ok().as_deref());
+        editor.screen = screen::ScreenHandle::new(sync, true);
+        if editor.caps.interactive {
+            editor.screen.activate();
+        }
         Ok(editor)
     }
 
@@ -105,8 +122,9 @@ impl Editor {
         let mut editor = Self {
             cursor: 0,
             text: String::new(),
-            rows: 0,
-            cursor_row: 0,
+            screen: Default::default(),
+            reserve_activity: false,
+            parked: false,
             width: if width == 0 {
                 80
             } else {
@@ -151,44 +169,80 @@ impl Editor {
     }
 
     pub fn clear(&mut self) -> io::Result<()> {
-        if self.rows == 0 {
-            return Ok(());
+        self.screen.clear()
+    }
+
+    fn sync_size(&mut self) -> Option<(usize, usize)> {
+        if !self.active {
+            return None;
         }
-        let mut out = io::stderr();
-        write!(out, "\r")?;
-        if self.cursor_row > 0 {
-            write!(out, "\x1b[{}A", self.cursor_row)?;
-        }
-        for row in 0..self.rows {
-            write!(out, "\x1b[2K")?;
-            if row + 1 < self.rows {
-                write!(out, "\r\n")?;
+        let size = screen::terminal_size();
+        if let Some((w, h)) = size {
+            if self.screen.size_changed(size) {
+                self.width = w.max(8);
+                self.height = h.max(3);
             }
         }
-        if self.rows > 1 {
-            write!(out, "\x1b[{}A", self.rows - 1)?;
-        }
-        write!(out, "\r")?;
-        self.rows = 0;
-        self.cursor_row = 0;
-        out.flush()
+        size
     }
 
     pub fn draw(&mut self) -> io::Result<()> {
-        self.clear()?;
+        let size = self.sync_size();
         let (rows, cursor) = self.layout();
-        let mut out = io::stderr();
-        write!(out, "{}", rows.join("\r\n"))?;
-        if rows.len() - 1 > cursor.0 {
-            write!(out, "\x1b[{}A", rows.len() - 1 - cursor.0)?;
+        self.screen.draw(rows, cursor, size)
+    }
+
+    /// Overwrite every row in place at a phase boundary.
+    pub(crate) fn redraw(&mut self) -> io::Result<()> {
+        self.mark_repaint();
+        self.draw()
+    }
+
+    pub(crate) fn mark_repaint(&self) {
+        self.screen.get().mark_repaint();
+    }
+
+    pub(crate) fn screen(&self) -> Option<screen::ScreenHandle> {
+        (self.active && self.caps.interactive).then(|| self.screen.clone())
+    }
+
+    /// Between phases the region stays drawn, but Ctrl+C is a signal again,
+    /// as it was when each phase had its own editor.
+    pub(crate) fn park(&mut self, parked: bool) {
+        if self.active && self.parked != parked && set_signals(parked) {
+            self.parked = parked;
         }
-        write!(out, "\r")?;
-        if cursor.1 > 0 {
-            write!(out, "\x1b[{}C", cursor.1)?;
+    }
+
+    /// Prepare a live editor for the next prompt or phase.
+    pub(crate) fn reuse(&mut self, draft: String, status: String) {
+        self.park(false);
+        self.search = None;
+        if draft != self.draft() {
+            self.replace(draft);
+        } else {
+            self.selection = 0;
+            self.navigated = false;
+            self.dismissed = false;
         }
-        self.rows = rows.len();
-        self.cursor_row = cursor.0;
-        out.flush()
+        self.history =
+            crate::prompt_user::load_file_history(&crate::prompt_user::interactive_history_path());
+        self.history_index = None;
+        self.scratch.clear();
+        self.search_original.clear();
+        self.paths = Default::default();
+        self.notice = None;
+        self.overlay.clear();
+        self.activity.clear();
+        self.pending.clear();
+        self.allow_edit = true;
+        self.editing_command = false;
+        self.restoring = false;
+        self.follow_up = false;
+        self.approval = false;
+        self.approval_shortcuts = false;
+        self.yolo = status.contains("YOLO");
+        self.status = status;
     }
 
     pub fn replace(&mut self, text: String) {
@@ -269,6 +323,7 @@ impl Editor {
                 }
             }
             Event::Resize(width, height) => {
+                self.screen.get().mark_resized();
                 self.width = (width as usize).max(8);
                 self.height = (height as usize).max(3);
             }
@@ -625,6 +680,16 @@ pub fn prompt(draft: String, status: String) -> io::Result<Option<String>> {
             _ => std::thread::sleep(Duration::from_millis(20)),
         }
     }
+}
+
+fn set_signals(on: bool) -> bool {
+    use nix::sys::termios::{tcgetattr, tcsetattr, LocalFlags, SetArg};
+    let stdin = io::stdin();
+    let Ok(mut mode) = tcgetattr(&stdin) else {
+        return false;
+    };
+    mode.local_flags.set(LocalFlags::ISIG, on);
+    tcsetattr(&stdin, SetArg::TCSANOW, &mode).is_ok()
 }
 
 fn fit_width(text: &str, width: usize) -> String {

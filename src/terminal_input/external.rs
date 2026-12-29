@@ -75,13 +75,27 @@ fn clipboard_png() -> io::Result<String> {
 }
 
 impl Editor {
-    pub(super) fn open_external(&mut self) -> io::Result<()> {
+    /// Lend the terminal to another program or prompt.
+    pub(crate) fn suspend(&mut self) -> io::Result<()> {
         self.clear()?;
         execute!(io::stderr(), DisableBracketedPaste)?;
-        disable_raw_mode()?;
-        let result = edit(&self.text);
+        disable_raw_mode()
+    }
+
+    pub(crate) fn resume(&mut self) -> io::Result<()> {
         enable_raw_mode()?;
         execute!(io::stderr(), EnableBracketedPaste)?;
+        if let Some((w, h)) = screen::terminal_size() {
+            self.width = w.max(8);
+            self.height = h.max(3);
+        }
+        Ok(())
+    }
+
+    pub(super) fn open_external(&mut self) -> io::Result<()> {
+        self.suspend()?;
+        let result = edit(&self.text);
+        self.resume()?;
         match result {
             Ok(text) => self.replace(sanitize_terminal_text(&text)),
             Err(err) => self.notice = Some(format!("Could not edit draft: {err}")),

@@ -124,6 +124,14 @@ async fn text_answers_continue_same_conversation_without_prompt_echo() {
     }
     assert_eq!(sent, 2);
     let text = String::from_utf8_lossy(&output);
+    // One editor for the whole session, drawn in synchronized frames.
+    assert_eq!(text.matches("\x1b[?2004h").count(), 1, "{text}");
+    assert_eq!(text.matches("\x1b[?2004l").count(), 1, "{text}");
+    let frames = text.matches("\x1b[?2026h").count();
+    assert!(frames > 0, "{text}");
+    assert_eq!(frames, text.matches("\x1b[?2026l").count(), "{text}");
+    assert!(!text.contains("\x1b[2K"), "{text}");
+    assert!(text.rfind("\x1b[?25h") > text.rfind("\x1b[?25l"), "{text}");
     for hidden in [
         "System:",
         "User:",

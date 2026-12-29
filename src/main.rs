@@ -185,7 +185,7 @@ async fn run_cli() -> Result<()> {
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
         )
-        .with_writer(std::io::stderr)
+        .with_writer(|| bashcrab::terminal_input::LogWriter)
         .init();
 
     let mut command = Cli::command().disable_version_flag(true).arg(
@@ -604,8 +604,9 @@ async fn read_multiline_task(
                     workspace::location()
                 ));
             }
-            let mut editor = Editor::new(String::new(), status)?;
+            let mut editor = Editor::open(String::new(), status)?;
             workspace::configure(&mut editor, false);
+            editor.reserve_activity = true;
             editor.yolo = mode == "yolo";
             editor.draw()?;
             loop {

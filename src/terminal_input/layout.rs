@@ -127,6 +127,8 @@ impl Editor {
         let mut top = Vec::new();
         if !self.activity.is_empty() {
             top.push(paint(self.caps, "36", &self.label(&self.activity)))
+        } else if self.reserve_activity {
+            top.push(String::new())
         }
         let hidden = self.pending.len().saturating_sub(3);
         if hidden > 0 {
